@@ -47,6 +47,19 @@ stardome ignore <id>      descarta un aviso, con motivo
 
 La primera versión lleva `claves`, `trampas` y `agentes`.
 
+### Qué recibe y qué devuelve un módulo
+Recibe los archivos cambiados, cada uno con su antes, su después y las líneas añadidas y quitadas. En el proyecto entero, todo es nuevo y no hay antes. Devuelve avisos con archivo, tramo, gravedad, regla, explicación y arreglo, y la lista de lo que no ha podido revisar.
+
+- **No tiene que saber qué es nuevo.** Stardome lo llama otra vez con la versión anterior de esos archivos y descuenta los avisos que ya estaban.
+- **El tramo debe incluir lo que hace único al aviso.** En una prueba desactivada, la marca y también la función: si solo se señala la marca, desactivar otra prueba parecería el mismo aviso movido.
+- **Los archivos binarios también le llegan.** Un byte nulo no puede servir para esconder algo.
+- **Tiene un límite de tiempo.** Si lanza otro programa, debe pararlo antes de que se cumpla.
+
+## Avisos
+- **Huella.** Sale de la regla y del texto de las líneas señaladas, sin contar la sangría, los finales de línea ni las líneas vacías. Dos avisos iguales en un archivo se distinguen por su orden. No incluye el nombre del archivo, para aguantar que cambie: lo que identifica un aviso es el archivo más la huella.
+- **Nuevo.** Un aviso es nuevo si no tiene pareja en la versión anterior. Se busca primero en la misma línea, después en el mismo archivo y al final en los demás archivos cambiados. Copiar código con un aviso sí cuenta como nuevo.
+- **Bloqueo.** Hasta que exista la configuración, bloquean los avisos nuevos de gravedad alta. En el proyecto entero, todos los de gravedad alta.
+
 ## Configuración
 ```toml
 perfil = "recomendado"
@@ -73,6 +86,8 @@ Se puede extender de dos formas:
 
 ## Seguridad de la propia herramienta
 - Revisa código que puede ser hostil: no lo compila, no lo ejecuta y no confía en la configuración que traiga el cambio.
+- Lee el repositorio con órdenes básicas de `git`, que no ejecutan filtros ni programas de comparación, y anula lo que su configuración podría lanzar. Los archivos los lee Stardome, sin seguir enlaces.
+- Limpia el texto que viene del repositorio para que no pueda alterar la terminal ni cambiar el orden de lo que se lee.
 - Las herramientas externas van en versiones fijadas, y se comprueba que son las auténticas.
 - Las claves encontradas salen siempre tapadas.
 - Una revisión incompleta se cuenta como incompleta, no como limpia.
@@ -85,6 +100,8 @@ Stardust no depende de Stardome: entiende SARIF, venga de donde venga. Stardome 
 ## Límites conocidos
 - No encuentra bien fallos de lógica ni permisos mal pensados.
 - Puede dar avisos falsos y dejar problemas sin detectar.
+- Quien puede escribir en `.git` puede mover la rama base o esconder archivos nuevos con `.git/info/exclude`. Para evitar lo primero, se indica el commit con `--base`.
+- En Windows, la configuración del proyecto puede hacer que Git abra una ruta de red. Está sin resolver.
 - Un módulo propio aprobado por la persona es código que se ejecuta en su equipo. El aislamiento cambia según el sistema.
 
 ## Decisiones
@@ -92,6 +109,8 @@ Stardust no depende de Stardome: entiende SARIF, venga de donde venga. Stardome 
 |---|---|
 | Rust, un solo ejecutable | Fácil de instalar en Linux, macOS y Windows |
 | SARIF como salida | Es un estándar que ya leen y generan otras herramientas |
+| Usar el `git` instalado, blindado, y no una biblioteca | Entiende todos los tipos de repositorio con muchas menos dependencias. Las pruebas de ataque comprueban que no ejecuta nada del proyecto |
+| Los avisos que no bloquean terminan con código 0 | Otro código detendría los hooks y los scripts que usan Stardome |
 | Repositorio propio | Nadie está obligado a tenerlo, y publica a su ritmo |
 | Usar herramientas existentes para claves, dependencias y patrones | Ya lo hacen bien |
 

@@ -1,0 +1,91 @@
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+use crate::clean;
+use crate::content::Side;
+use crate::findings::Notice;
+use crate::module::Severity;
+use crate::outcome::{Outcome, Verdict};
+use crate::texts::Lang;
+
+const LISTED: usize = 20;
+const SHORT: usize = 12;
+
+pub fn render(outcome: &Outcome, lang: Lang, color: bool) -> String {
+    let mut text = format!("{}\n\n", lang.scope(outcome));
+    let paint = |code: &str, piece: &str| match color {
+        true => format!("\u{1b}[{code}m{piece}\u{1b}[0m"),
+        false => piece.to_string(),
+    };
+    for notice in outcome.relevant() {
+        let finding = &notice.finding;
+        let code = match finding.severity {
+            Severity::High => "1;31",
+            Severity::Medium => "1;33",
+            Severity::Low => "1;36",
+        };
+        let severity = paint(code, lang.severity(finding.severity));
+        let _ = writeln!(text, "{severity}  {}  {}", place(notice), clean::text(&finding.rule));
+        for detail in lang.origin(notice) {
+            let _ = writeln!(text, "  {detail}");
+        }
+        let _ = writeln!(text, "  {}", clean::text(&finding.explanation));
+        let _ = writeln!(text, "  {}: {}", lang.fix(), clean::text(&finding.fix));
+        let _ = writeln!(text, "  id: {}\n", &notice.fingerprint[..SHORT]);
+    }
+    if !outcome.unreviewed.is_empty() {
+        let _ = writeln!(text, "{}", lang.unreviewed_title(outcome.unreviewed.len()));
+        for item in outcome.unreviewed.iter().take(LISTED) {
+            let reason = lang.reason(&item.reason);
+            let _ = match &item.path {
+                Some(path) => writeln!(text, "  {}: {reason}", path.shown()),
+                None => writeln!(text, "  {reason}"),
+            };
+        }
+        if let Some(more) = outcome.unreviewed.len().checked_sub(LISTED).filter(|more| *more > 0) {
+            let _ = writeln!(text, "  {}", lang.and_more(more));
+        }
+        text.push('\n');
+    }
+    if outcome.modules.is_empty() {
+        let _ = writeln!(text, "{}", lang.no_modules());
+    } else {
+        let _ = writeln!(text, "{}:", lang.modules());
+        for (name, failures) in &outcome.modules {
+            let state = match failures.is_empty() {
+                true => lang.finished().to_string(),
+                false => failures.iter().map(|f| lang.failure(f)).collect::<Vec<_>>().join("; "),
+            };
+            let _ = writeln!(text, "  {}: {state}", clean::text(name));
+        }
+    }
+    let known = outcome.notices.len() - outcome.relevant().count();
+    if known > 0 {
+        let _ = writeln!(text, "{}", lang.already_known(known));
+    }
+    let mut counts = BTreeMap::new();
+    for notice in outcome.relevant() {
+        *counts.entry(notice.finding.severity).or_insert(0) += 1;
+    }
+    let verdict = outcome.verdict();
+    let code = match verdict {
+        Verdict::Clean => "1",
+        Verdict::Warnings | Verdict::Incomplete => "1;33",
+        Verdict::Blocking => "1;31",
+    };
+    let summary = lang.verdict(verdict, outcome.is_complete(), &counts);
+    let _ = writeln!(text, "\n{}\n{}", paint(code, &summary), lang.no_guarantee());
+    text
+}
+
+fn place(notice: &Notice) -> String {
+    let location = &notice.finding.location;
+    let sign = if location.side == Side::Before { "-" } else { "" };
+    match notice.place {
+        Some(place) => {
+            let (line, column) = place.start;
+            format!("{sign}{}:{line}:{column}", location.path.shown())
+        }
+        None => format!("{sign}{}", location.path.shown()),
+    }
+}

@@ -1,0 +1,12 @@
+[user]
+	name = Stardome
+	email = tests@example.invalid
+[init]
+	defaultBranch = main
+[core]
+	excludesFile =
+	autocrlf = false
+[commit]
+	gpgSign = false
+[protocol "file"]
+	allow = always
