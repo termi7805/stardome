@@ -20,6 +20,7 @@ pub trait Module: Send + Sync {
 pub struct Report {
     pub findings: Vec<Finding>,
     pub unreviewed: Vec<(RepoPath, String)>,
+    pub outside: Vec<RepoPath>,
 }
 
 #[derive(Clone, Debug)]
@@ -29,6 +30,7 @@ pub struct Finding {
     pub location: Location,
     pub explanation: String,
     pub fix: String,
+    pub was: Option<usize>,
 }
 
 #[derive(Clone, Debug)]

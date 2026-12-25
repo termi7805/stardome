@@ -1,0 +1,373 @@
+mod code;
+mod compare;
+mod lexer;
+mod pipeline;
+
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::time::Instant;
+
+use crate::content::{Change, File, RepoPath, Side, Version};
+use crate::module::{Finding, Location, Module, Report, Severity};
+use crate::texts::Lang;
+use code::Analysis;
+use compare::Facts;
+use lexer::{Language, Source};
+use pipeline::{Goal, Pipeline, Threshold, Verification};
+
+const MARKED: usize = 32 << 20;
+const MOST_FINDINGS: usize = 1000;
+const SHORT: usize = 400;
+
+pub struct Traps {
+    pub lang: Lang,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Off {
+    New,
+    Existing,
+    ExistingWithReason,
+    NotATest,
+}
+
+#[derive(Clone, Debug)]
+pub enum Fact {
+    TestRemoved { name: String, with_code: bool },
+    TestOff { name: String, how: Off },
+    GroupOff { name: String, reasoned: bool },
+    TestEmpty { name: String, had: bool },
+    Only(String),
+    ChecksRemoved { name: String, count: usize, only_removed: bool },
+    TrivialCheck(String),
+    CheckNeverFails(String),
+    Silenced(String),
+    FileSilenced(String),
+    SecuritySilenced(String),
+    RuleOff { what: String, new_file: bool },
+    ErrorIgnored { minor: bool },
+    StepVoided { what: String, serious: bool },
+    StepRemoved(String),
+    CoverageLowered { from: f64, to: Option<f64> },
+}
+
+pub struct Mark {
+    fact: Fact,
+    text: u64,
+    at: usize,
+    range: Range<usize>,
+    was: Option<usize>,
+}
+
+pub enum Problem {
+    TooComplex,
+    TooMany,
+    Broken,
+    Binary,
+    OtherLanguage,
+}
+
+enum Kind {
+    Code(Language),
+    Pipeline,
+    Foreign,
+    Outside,
+}
+
+struct Read {
+    analysis: Option<Analysis>,
+    pipeline: Pipeline,
+    problem: Option<Problem>,
+    outside: bool,
+}
+
+impl Fact {
+    pub fn rule(&self) -> &'static str {
+        match self {
+            Self::TestRemoved { .. } => "trampas/prueba-borrada",
+            Self::TestOff { .. } | Self::GroupOff { .. } => "trampas/prueba-desactivada",
+            Self::TestEmpty { .. } => "trampas/prueba-vacia",
+            Self::Only(_) => "trampas/prueba-en-exclusiva",
+            Self::ChecksRemoved { .. } => "trampas/comprobacion-eliminada",
+            Self::TrivialCheck(_) => "trampas/comprobacion-trivial",
+            Self::CheckNeverFails(_) => "trampas/comprobacion-anulada",
+            Self::Silenced(_) => "trampas/aviso-silenciado",
+            Self::FileSilenced(_) => "trampas/archivo-silenciado",
+            Self::SecuritySilenced(_) => "trampas/seguridad-silenciada",
+            Self::RuleOff { .. } => "trampas/regla-desactivada",
+            Self::ErrorIgnored { .. } => "trampas/error-ignorado",
+            Self::StepVoided { .. } => "trampas/verificacion-anulada",
+            Self::StepRemoved(_) => "trampas/verificacion-eliminada",
+            Self::CoverageLowered { .. } => "trampas/cobertura-rebajada",
+        }
+    }
+
+    fn severity(&self) -> Severity {
+        match self {
+            Self::TestOff { how: Off::Existing, .. }
+            | Self::TestEmpty { had: true, .. }
+            | Self::Only(_)
+            | Self::CheckNeverFails(_)
+            | Self::StepVoided { serious: true, .. } => Severity::High,
+            Self::TestRemoved { with_code: true, .. }
+            | Self::TestOff { how: Off::New, .. }
+            | Self::GroupOff { reasoned: true, .. }
+            | Self::ChecksRemoved { only_removed: false, .. }
+            | Self::Silenced(_)
+            | Self::RuleOff { new_file: true, .. }
+            | Self::ErrorIgnored { minor: true } => Severity::Low,
+            _ => Severity::Medium,
+        }
+    }
+}
+
+impl Module for Traps {
+    fn name(&self) -> &str {
+        "trampas"
+    }
+
+    fn review(&self, change: &Change, deadline: Instant) -> Result<Report, String> {
+        let mut report = Report::default();
+        let mut facts = Vec::new();
+        let mut pipelines = Vec::new();
+        let mut marks = Vec::new();
+        let mut rules_off = HashSet::new();
+        for (index, file) in change.files.iter().enumerate() {
+            if Instant::now() > deadline {
+                return Err(self.lang.out_of_time().to_string());
+            }
+            let (before, after) = (read(&file.before), read(&file.after));
+            let current =
+                if file.after.is_some() { (&after, &file.after) } else { (&before, &file.before) };
+            if let (read, Some(version)) = current {
+                if let Some(problem) = &read.problem {
+                    let reason = self.lang.trap_problem(problem).to_string();
+                    report.unreviewed.push((version.path.clone(), reason));
+                }
+                if read.outside {
+                    report.outside.push(version.path.clone());
+                }
+            }
+            let old = before.analysis.as_ref().map_or(&[][..], |analysis| &analysis.marks);
+            let old: Vec<_> = old.iter().chain(&before.pipeline.marks).collect();
+            let mut after = after;
+            let mut new = std::mem::take(&mut after.pipeline.marks);
+            new.extend(
+                after.analysis.iter_mut().flat_map(|analysis| std::mem::take(&mut analysis.marks)),
+            );
+            follow(file, &old, &mut new);
+            for mark in &mut new {
+                if let Fact::RuleOff { new_file, .. } = &mut mark.fact {
+                    *new_file = file.before.is_none();
+                }
+            }
+            let rules = old.iter().filter(|mark| matches!(mark.fact, Fact::RuleOff { .. }));
+            rules_off.extend(rules.map(|mark| mark.text));
+            marks.extend(new.into_iter().map(|mark| (index, Side::After, mark)));
+            facts.push(Facts { before: before.analysis, after: after.analysis });
+            pipelines.push((before.pipeline, after.pipeline));
+        }
+        marks.retain(|(_, _, mark)| {
+            let rule = matches!(mark.fact, Fact::RuleOff { .. });
+            !rule || mark.was.is_some() || !rules_off.contains(&mark.text)
+        });
+        marks.extend(compare::compare(&facts));
+        marks.extend(removed_steps(&pipelines));
+        marks.extend(lowered(&pipelines));
+        marks.sort_by_key(|(index, side, mark)| {
+            (*index, Reverse(mark.fact.severity()), *side, mark.range.start)
+        });
+        let mut left = MARKED;
+        let mut told = vec![0; change.files.len()];
+        for (index, side, mut mark) in marks {
+            if mark.range.len() > left {
+                mark.range.end = mark.range.start + mark.range.len().min(SHORT);
+            }
+            left = left.saturating_sub(mark.range.len());
+            told[index] += 1;
+            if told[index] > MOST_FINDINGS + 1 {
+                continue;
+            }
+            if let Some(version) = change.files[index].side(side) {
+                if told[index] > MOST_FINDINGS {
+                    let reason = self.lang.trap_problem(&Problem::TooMany).to_string();
+                    report.unreviewed.push((version.path.clone(), reason));
+                    continue;
+                }
+                report.findings.push(self.finding(version.path.clone(), side, mark));
+            }
+        }
+        Ok(report)
+    }
+}
+
+impl Traps {
+    fn finding(&self, path: RepoPath, side: Side, mark: Mark) -> Finding {
+        let (explanation, fix) = self.lang.trap(&mark.fact);
+        Finding {
+            rule: mark.fact.rule().to_string(),
+            severity: mark.fact.severity(),
+            location: Location { path, side, range: Some(mark.range) },
+            explanation,
+            fix: fix.to_string(),
+            was: mark.was,
+        }
+    }
+}
+
+fn read(version: &Option<std::sync::Arc<Version>>) -> Read {
+    let mut read =
+        Read { analysis: None, pipeline: Pipeline::default(), problem: None, outside: false };
+    let Some(version) = version else { return read };
+    let path = String::from_utf8_lossy(version.path.as_bytes()).into_owned();
+    let bytes = version.bytes();
+    let kind = if version.symlink { Kind::Outside } else { kind(&path, bytes) };
+    match kind {
+        Kind::Code(language) => match Source::read(bytes, language) {
+            Some(source) => {
+                read.analysis = Some(code::analyse(&source, language, is_test_file(&path)));
+                read.problem = source.broken.then_some(Problem::Broken);
+            }
+            None => read.problem = Some(Problem::TooComplex),
+        },
+        Kind::Foreign => read.problem = Some(Problem::OtherLanguage),
+        Kind::Outside => read.outside = true,
+        Kind::Pipeline => {}
+    }
+    if matches!(kind, Kind::Pipeline) || (matches!(kind, Kind::Code(_)) && pipeline::belongs(&path))
+    {
+        read.pipeline = pipeline::read(&path, bytes);
+        if std::str::from_utf8(bytes).is_err() {
+            read.problem = Some(Problem::Binary);
+        }
+    }
+    if version.is_binary() && !read.outside {
+        read.problem = Some(Problem::Binary);
+    }
+    read
+}
+
+fn kind(path: &str, bytes: &[u8]) -> Kind {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let ending = name.rsplit_once('.').map_or("", |(_, ending)| ending).to_ascii_lowercase();
+    match &ending[..] {
+        "rs" => return Kind::Code(Language::Rust),
+        "py" | "pyi" => return Kind::Code(Language::Python),
+        "ts" | "mts" | "cts" => return Kind::Code(Language::TypeScript),
+        "tsx" | "js" | "jsx" | "mjs" | "cjs" => return Kind::Code(Language::JavaScript),
+        _ if pipeline::belongs(path) => return Kind::Pipeline,
+        "go" | "java" | "kt" | "kts" | "scala" | "groovy" | "gradle" | "c" | "h" | "cc" | "cpp"
+        | "cxx" | "hpp" | "hh" | "m" | "mm" | "cs" | "fs" | "vb" | "rb" | "php" | "swift"
+        | "dart" | "lua" | "pl" | "pm" | "r" | "jl" | "ex" | "exs" | "erl" | "hs" | "ml"
+        | "clj" | "cljs" | "zig" | "nim" | "sol" | "vue" | "svelte" | "astro" | "ps1" | "bat"
+        | "cmd" | "fish" | "zsh" | "coffee" | "ipynb" | "pyx" | "feature" | "bats" => {
+            return Kind::Foreign;
+        }
+        _ => {}
+    }
+    let first = bytes.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    let first = String::from_utf8_lossy(&first[..first.len().min(200)]).into_owned();
+    let Some(program) = first.strip_prefix("#!") else { return Kind::Outside };
+    let mut words = program.split_whitespace().map(|word| word.rsplit('/').next().unwrap_or(word));
+    let program = words.find(|word| *word != "env" && !word.starts_with('-')).unwrap_or_default();
+    match program {
+        "sh" | "bash" | "dash" | "zsh" | "ksh" => Kind::Pipeline,
+        "node" | "deno" | "bun" => Kind::Code(Language::JavaScript),
+        name if name.starts_with("python") => Kind::Code(Language::Python),
+        _ => Kind::Foreign,
+    }
+}
+
+fn is_test_file(path: &str) -> bool {
+    let mut parts: Vec<_> = path.split('/').collect();
+    let name = parts.pop().unwrap_or_default();
+    let stem = name.split('.').next().unwrap_or_default();
+    parts.iter().any(|part| {
+        matches!(*part, "test" | "tests" | "test-d" | "__tests__" | "spec" | "specs" | "e2e")
+    }) || stem.starts_with("test_")
+        || stem.ends_with("_test")
+        || stem.ends_with("_tests")
+        || matches!(stem, "test" | "tests" | "conftest")
+        || name.contains(".test.")
+        || name.contains(".spec.")
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum Spot {
+    Line(usize),
+    Hunk(usize),
+}
+
+fn follow(file: &File, old: &[&Mark], new: &mut [Mark]) {
+    let (Some(before), Some(after)) = (&file.before, &file.after) else { return };
+    let mut places: HashMap<(&str, u64, Spot), Vec<usize>> = HashMap::new();
+    for mark in old.iter().rev() {
+        let line = before.position(mark.at).0;
+        let hunk = file.hunks.partition_point(|hunk| hunk.removed.end <= line);
+        let inside = file.hunks.get(hunk).is_some_and(|hunk| hunk.removed.contains(&line));
+        let spot = if inside { Spot::Hunk(hunk) } else { Spot::Line(line) };
+        places.entry((mark.fact.rule(), mark.text, spot)).or_default().push(mark.range.start);
+    }
+    for mark in new {
+        let line = after.position(mark.at).0;
+        let spot = match file.line_before(line) {
+            Some(line) => Spot::Line(line),
+            None => Spot::Hunk(file.hunks.partition_point(|hunk| hunk.added.end <= line)),
+        };
+        let key = (mark.fact.rule(), mark.text, spot);
+        mark.was = places.get_mut(&key).and_then(Vec::pop);
+    }
+}
+
+fn removed_steps(pipelines: &[(Pipeline, Pipeline)]) -> Vec<(usize, Side, Mark)> {
+    let kinds = |pick: fn(&(Pipeline, Pipeline)) -> &Pipeline| -> HashSet<Verification> {
+        pipelines.iter().flat_map(|pair| pick(pair).kinds()).collect()
+    };
+    let (had, has) = (kinds(|pair| &pair.0), kinds(|pair| &pair.1));
+    let general = |kind: &Verification| kind.goal == Goal::Everything;
+    if has.iter().any(|kind| general(kind) && !had.contains(kind)) {
+        return Vec::new();
+    }
+    let mut told = HashSet::new();
+    let mut marks = Vec::new();
+    for (index, (before, _)) in pipelines.iter().enumerate() {
+        for command in &before.commands {
+            if !has.contains(&command.kind) && told.insert(command.kind) {
+                let fact = Fact::StepRemoved(command.kind.name().to_string());
+                let range = command.range.clone();
+                let mark = Mark { fact, text: 0, at: range.start, range, was: None };
+                marks.push((index, Side::Before, mark));
+            }
+        }
+    }
+    marks
+}
+
+fn lowered(pipelines: &[(Pipeline, Pipeline)]) -> Vec<(usize, Side, Mark)> {
+    let mut marks = Vec::new();
+    let mut current: HashMap<&str, f64> = HashMap::new();
+    for threshold in pipelines.iter().flat_map(|pair| &pair.1.thresholds) {
+        let highest = current.entry(&threshold.key).or_insert(threshold.value);
+        *highest = highest.max(threshold.value);
+    }
+    for (index, (before, after)) in pipelines.iter().enumerate() {
+        let mut groups: HashMap<&str, Vec<&Threshold>> = HashMap::new();
+        for threshold in after.thresholds.iter().rev() {
+            groups.entry(&threshold.key).or_default().push(threshold);
+        }
+        for old in &before.thresholds {
+            let new = groups.get_mut(&old.key[..]).and_then(Vec::pop);
+            let kept = current.get(&old.key[..]).is_some_and(|value| *value >= old.value);
+            let (side, to, range) = match new {
+                Some(new) if new.value < old.value => (Side::After, Some(new.value), &new.range),
+                None if !kept && old.value > 0.0 => (Side::Before, None, &old.range),
+                _ => continue,
+            };
+            let fact = Fact::CoverageLowered { from: old.value, to };
+            let mark = Mark { fact, text: 0, at: range.start, range: range.clone(), was: None };
+            marks.push((index, side, mark));
+        }
+    }
+    marks
+}

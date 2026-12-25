@@ -73,6 +73,25 @@ pub fn mark_new(notices: &mut [Notice], before: &[Notice], change: &Change) {
     for notice in notices.iter_mut() {
         notice.new = Some(true);
     }
+    let mut places: HashMap<_, Vec<usize>> = HashMap::new();
+    for (index, old) in known.iter().enumerate().rev() {
+        let Finding { rule, location, .. } = &old.finding;
+        let start = location.range.as_ref().map(|range| range.start);
+        places.entry((&location.path, rule, start)).or_default().push(index);
+    }
+    let mut followed = HashSet::new();
+    for notice in notices.iter_mut().filter(|notice| notice.finding.was.is_some()) {
+        let Finding { rule, location, was, .. } = &notice.finding;
+        let file = change.file(location.side, &location.path);
+        let origin = file.and_then(|file| file.before.as_ref()).map(|before| &before.path);
+        let old = origin.and_then(|path| places.get_mut(&(path, rule, *was))?.pop());
+        if let Some(old) = old {
+            followed.insert(old);
+            notice.new = Some(false);
+        }
+    }
+    let mut index = 0..;
+    known.retain(|_| index.next().is_none_or(|index| !followed.contains(&index)));
     for closeness in [Closeness::Line, Closeness::File, Closeness::Anywhere] {
         let mut places: HashMap<_, Vec<_>> = HashMap::new();
         for old in known.drain(..).rev() {

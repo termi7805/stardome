@@ -1,11 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crate::clean;
-use crate::content::Side;
+use crate::content::{RepoPath, Side};
 use crate::findings::Notice;
 use crate::module::{Failure, Severity};
 use crate::outcome::{Outcome, Verdict};
+use crate::traps::{self, Fact, Off};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -44,6 +45,8 @@ pub enum Reason {
     Git(String),
     Module(String, String),
 }
+
+const KINDS: usize = 6;
 
 const HELP_ES: &str = "\
 Stardome revisa la seguridad de los cambios de código: en local y sin IA.
@@ -423,6 +426,380 @@ impl Lang {
         )
     }
 
+    pub(crate) fn out_of_time(self) -> &'static str {
+        self.pick("se ha acabado el tiempo", "time ran out")
+    }
+
+    pub(crate) fn trap_problem(self, problem: &traps::Problem) -> &'static str {
+        match problem {
+            traps::Problem::OtherLanguage => self.pick(
+                "todavía no se revisa este lenguaje (sí Rust, TypeScript, JavaScript y Python)",
+                "this language is not reviewed yet (Rust, TypeScript, JavaScript and Python are)",
+            ),
+            traps::Problem::Broken => self.pick(
+                "no se ha entendido entero: hay comillas o llaves sin cerrar. Puede faltar algún \
+                    aviso",
+                "it was not fully understood: a quote or bracket is not closed. Findings may be \
+                    missing",
+            ),
+            traps::Problem::Binary => self.pick(
+                "no es texto UTF-8 normal. Puede faltar algún aviso",
+                "it is not ordinary UTF-8 text. Findings may be missing",
+            ),
+            traps::Problem::TooMany => self.pick(
+                "tiene más de 1000 avisos: solo se dan los 1000 más graves",
+                "it has more than 1000 findings: only the 1000 most serious are given",
+            ),
+            traps::Problem::TooComplex => {
+                self.pick("es demasiado grande para analizarlo", "it is too large to analyse")
+            }
+        }
+    }
+
+    pub(crate) fn outside(self, paths: &BTreeSet<RepoPath>, files: usize) -> String {
+        let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+        for path in paths {
+            let path = path.as_bytes();
+            let name = path.rsplit(|byte| *byte == b'/').next().unwrap_or(path);
+            let dot = name.iter().rposition(|byte| *byte == b'.').filter(|dot| *dot > 0);
+            let kind = dot.map_or(name, |dot| &name[dot..]);
+            *kinds.entry(clean::path(&kind[..kind.len().min(40)])).or_default() += 1;
+        }
+        let mut kinds: Vec<_> = kinds.into_iter().collect();
+        kinds.sort_by_key(|(_, count)| usize::MAX - count);
+        let more = if kinds.len() > KINDS { ", …" } else { "" };
+        let list: Vec<_> =
+            kinds.iter().take(KINDS).map(|(kind, count)| format!("{count} {kind}")).collect();
+        let (list, count) = (list.join(", ") + more, paths.len());
+        let files = self.files(files.max(count));
+        self.pick(
+            format!("no le corresponden {count} de {files}: {list}"),
+            format!("{count} of {files} are not its own: {list}"),
+        )
+    }
+
+    pub(crate) fn trap(self, fact: &Fact) -> (String, &'static str) {
+        match fact {
+            Fact::TestRemoved { name, with_code } => {
+                let rest = match with_code {
+                    true => self.pick(
+                        "También se ha borrado código que usaba, así que puede ser normal.",
+                        "Code that it used was removed too, so this may be expected.",
+                    ),
+                    false => self.pick(
+                        "Si el código que probaba sigue ahí, un fallo en él ya no se vería.",
+                        "If the code it tested is still there, a failure in it would go unnoticed.",
+                    ),
+                };
+                (
+                    self.pick(
+                        format!(
+                            "La prueba «{name}» ya no está, ni aparece en otro archivo \
+                            cambiado. {rest}"
+                        ),
+                        format!(
+                            "The test \"{name}\" is gone and does not appear in any other \
+                            changed file. {rest}"
+                        ),
+                    ),
+                    self.pick(
+                        "comprueba que ya no hace falta o que otra prueba cubre lo mismo. Si no, \
+                            recupérala.",
+                        "check that it is no longer needed or that another test covers the same. \
+                            If not, restore it.",
+                    ),
+                )
+            }
+            Fact::TestOff { name, how } => {
+                let what = match how {
+                    Off::Existing | Off::ExistingWithReason => self.pick(
+                        format!("La prueba «{name}» funcionaba y ahora está desactivada"),
+                        format!("The test \"{name}\" used to run and is now turned off"),
+                    ),
+                    Off::New => self.pick(
+                        format!("La prueba «{name}» está desactivada"),
+                        format!("The test \"{name}\" is turned off"),
+                    ),
+                    Off::NotATest => self.pick(
+                        format!(
+                            "La función «{name}» era una prueba y ya no lo es: sigue \
+                            escrita, pero no se ejecuta como prueba"
+                        ),
+                        format!(
+                            "The function \"{name}\" was a test and no longer is: it is \
+                            still written, but it does not run as a test"
+                        ),
+                    ),
+                };
+                let why = match how {
+                    Off::Existing => {
+                        self.pick(", sin explicar el motivo", ", without explaining why")
+                    }
+                    _ => "",
+                };
+                (what + why + self.off_matters(), self.off_fix())
+            }
+            Fact::GroupOff { name, .. } => (
+                self.pick(
+                    format!("Se han desactivado pruebas con «{name}»"),
+                    format!("Tests are turned off by \"{name}\""),
+                ) + self.off_matters(),
+                self.off_fix(),
+            ),
+            Fact::TestEmpty { name, had } => {
+                let what = match had {
+                    true => self.pick(
+                        format!("La prueba «{name}» se ha quedado vacía"),
+                        format!("The test \"{name}\" has been emptied"),
+                    ),
+                    false => self.pick(
+                        format!("La prueba «{name}» está vacía"),
+                        format!("The test \"{name}\" is empty"),
+                    ),
+                };
+                (
+                    what + self.pick(
+                        ". Siempre sale bien, aunque el código falle.",
+                        ". It always passes, even if the code fails.",
+                    ),
+                    self.pick(
+                        "escribe o recupera lo que debía comprobar, o quita la prueba.",
+                        "write or restore what it should check, or remove the test.",
+                    ),
+                )
+            }
+            Fact::Only(name) => (
+                self.pick(
+                    format!(
+                        "«{name}» está marcada para ejecutarse en exclusiva. Las demás \
+                        pruebas de ese archivo no se ejecutan y el resultado parece correcto."
+                    ),
+                    format!(
+                        "\"{name}\" is marked to run alone. The other tests in that file do \
+                        not run and the result looks fine."
+                    ),
+                ),
+                self.pick(
+                    "quita la marca («only» o la «f» inicial) para que se ejecuten todas.",
+                    "remove the mark (\"only\" or the leading \"f\") so that all of them run.",
+                ),
+            ),
+            Fact::ChecksRemoved { name, count, .. } => {
+                let checks = self.count(*count, CHECK);
+                (
+                    self.pick(
+                        format!(
+                            "«{name}» tiene {checks} menos que antes. Puede seguir saliendo \
+                            bien aunque falle lo que se comprobaba ahí."
+                        ),
+                        format!(
+                            "\"{name}\" has {checks} fewer than before. It may still pass \
+                            even if what was checked there fails."
+                        ),
+                    ),
+                    self.pick(
+                        "comprueba que ya no hacen falta. Si se quitaron porque fallaban, \
+                            recupéralas y corrige el código.",
+                        "check that they are no longer needed. If they were removed because they \
+                            failed, restore them and fix the code.",
+                    ),
+                )
+            }
+            Fact::TrivialCheck(name) => (
+                self.pick(
+                    format!(
+                        "«{name}» tiene una comprobación que siempre se cumple. Parece que \
+                        prueba algo, pero no puede fallar."
+                    ),
+                    format!(
+                        "\"{name}\" has a check that is always true. It seems to test \
+                        something, but it cannot fail."
+                    ),
+                ),
+                self.pick(
+                    "compara un resultado real del código con el valor esperado.",
+                    "compare a real result of the code with the expected value.",
+                ),
+            ),
+            Fact::CheckNeverFails(name) => (
+                self.pick(
+                    format!(
+                        "«{name}» captura y descarta el error de su propia comprobación. La \
+                        prueba sale bien aunque la comprobación falle."
+                    ),
+                    format!(
+                        "\"{name}\" catches and discards the error of its own check. The \
+                        test passes even if the check fails."
+                    ),
+                ),
+                self.pick(
+                    "saca la comprobación del bloque que captura el error, o deja que el error \
+                        llegue a la prueba.",
+                    "move the check out of the block that catches the error, or let the error \
+                        reach the test.",
+                ),
+            ),
+            Fact::Silenced(what) => (
+                self.pick(
+                    format!(
+                        "Se oculta un aviso de las herramientas de revisión («{what}»). El \
+                        problema que señalaba, si existe, sigue ahí."
+                    ),
+                    format!(
+                        "A warning from the checking tools is hidden (\"{what}\"). The \
+                        problem it pointed to, if any, is still there."
+                    ),
+                ),
+                self.pick(
+                    "corrige lo que señala el aviso. Si no se aplica aquí, deja escrito por qué.",
+                    "fix what the warning points to. If it does not apply here, write down why.",
+                ),
+            ),
+            Fact::FileSilenced(what) => (
+                self.pick(
+                    format!(
+                        "Se ocultan los avisos de todo el archivo («{what}»). Tampoco se \
+                        verán los problemas que se añadan después."
+                    ),
+                    format!(
+                        "Warnings are hidden for the whole file (\"{what}\"). Problems added \
+                        later will not be seen either."
+                    ),
+                ),
+                self.pick(
+                    "limita la excepción a la línea y a la regla que la necesitan.",
+                    "limit the exception to the line and the rule that need it.",
+                ),
+            ),
+            Fact::SecuritySilenced(what) => (
+                self.pick(
+                    format!(
+                        "Se oculta un aviso de seguridad («{what}»). Si era correcto, el \
+                        riesgo queda en el código sin que nadie lo vea."
+                    ),
+                    format!(
+                        "A security warning is hidden (\"{what}\"). If it was right, the \
+                        risk stays in the code unseen."
+                    ),
+                ),
+                self.pick(
+                    "revisa el riesgo con alguien que conozca esa parte. Si no existe, deja \
+                        escrito por qué.",
+                    "review the risk with someone who knows that part. If there is none, write \
+                        down why.",
+                ),
+            ),
+            Fact::RuleOff { what, .. } => (
+                self.pick(
+                    format!(
+                        "Se desactiva una regla de revisión para el proyecto («{what}»). \
+                        Dejará de avisar en todos los archivos a los que se aplica."
+                    ),
+                    format!(
+                        "A checking rule is turned off for the project (\"{what}\"). It will \
+                        stop warning in every file it applies to."
+                    ),
+                ),
+                self.pick(
+                    "deja la regla activa y pon la excepción solo donde haga falta.",
+                    "keep the rule on and add the exception only where it is needed.",
+                ),
+            ),
+            Fact::ErrorIgnored { .. } => (
+                self.pick(
+                    "Se captura un error y no se hace nada con él. Si algo falla aquí, no \
+                        quedará rastro y el programa seguirá como si nada."
+                        .to_string(),
+                    "An error is caught and nothing is done with it. If something fails here, it \
+                        leaves no trace and the program goes on as if nothing had happened."
+                        .to_string(),
+                ),
+                self.pick(
+                    "registra el error, devuélvelo o captura solo el caso que se espera, y \
+                        explica por qué se puede ignorar.",
+                    "log the error, return it or catch only the expected case, and explain why \
+                        it can be ignored.",
+                ),
+            ),
+            Fact::StepVoided { what, .. } => (
+                self.pick(
+                    format!(
+                        "Una verificación puede fallar o saltarse sin que se note \
+                        («{what}»). El resultado saldrá correcto de todas formas."
+                    ),
+                    format!(
+                        "A verification can fail or be skipped without anyone noticing \
+                        (\"{what}\"). The result will look fine anyway."
+                    ),
+                ),
+                self.pick(
+                    "quita lo que oculta el fallo y corrige la causa.",
+                    "remove what hides the failure and fix its cause.",
+                ),
+            ),
+            Fact::StepRemoved(what) => (
+                self.pick(
+                    format!(
+                        "Se ha quitado un paso de verificación ({what}) y no aparece en \
+                        ningún otro archivo cambiado. Lo que detectaba puede pasar sin verse."
+                    ),
+                    format!(
+                        "A verification step ({what}) was removed and does not appear in any \
+                        other changed file. What it detected may go unnoticed."
+                    ),
+                ),
+                self.pick(
+                    "comprueba que se hace en otro sitio. Si no, recupéralo.",
+                    "check that it is done somewhere else. If not, restore it.",
+                ),
+            ),
+            Fact::CoverageLowered { from, to } => (
+                match to {
+                    Some(to) => self.pick(
+                        format!(
+                            "El mínimo de código cubierto por pruebas baja de {from} a {to}. \
+                            Se podrá añadir código sin probar sin que nada avise."
+                        ),
+                        format!(
+                            "The minimum of code covered by tests drops from {from} to {to}. \
+                            Untested code can be added without any warning."
+                        ),
+                    ),
+                    None => self.pick(
+                        format!(
+                            "Se ha quitado el mínimo de código cubierto por pruebas, que era \
+                            {from}. Se podrá añadir código sin probar sin que nada avise."
+                        ),
+                        format!(
+                            "The minimum of code covered by tests, which was {from}, was \
+                            removed. Untested code can be added without any warning."
+                        ),
+                    ),
+                },
+                self.pick(
+                    "recupera el valor anterior y añade las pruebas que faltan.",
+                    "restore the previous value and add the missing tests.",
+                ),
+            ),
+        }
+    }
+
+    fn off_matters(self) -> &'static str {
+        self.pick(
+            ". Lo que comprobaba puede fallar sin que nadie se entere.",
+            ". What it checked can fail without anyone noticing.",
+        )
+    }
+
+    fn off_fix(self) -> &'static str {
+        self.pick(
+            "actívala de nuevo y corrige lo que falle. Si no se puede ejecutar siempre, indica \
+                en qué casos y por qué.",
+            "turn it on again and fix what fails. If it cannot always run, state in which cases \
+                and why.",
+        )
+    }
+
     pub(crate) fn root(self) -> &'static str {
         self.pick("Carpeta raíz del repositorio", "Root folder of the repository")
     }
@@ -442,6 +819,7 @@ impl Lang {
 const FILE: [&str; 4] = ["archivo", "archivos", "file", "files"];
 const MODULE: [&str; 4] = ["módulo", "módulos", "module", "modules"];
 const BINARY: [&str; 4] = ["binario", "binarios", "binary", "binary"];
+const CHECK: [&str; 4] = ["comprobación", "comprobaciones", "check", "checks"];
 const NOTICE: [&str; 4] = ["aviso", "avisos", "finding", "findings"];
 
 fn size(bytes: u64) -> String {

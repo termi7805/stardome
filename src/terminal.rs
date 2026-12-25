@@ -5,7 +5,7 @@ use crate::clean;
 use crate::content::Side;
 use crate::findings::Notice;
 use crate::module::Severity;
-use crate::outcome::{Outcome, Verdict};
+use crate::outcome::{ModuleState, Outcome, Verdict};
 use crate::texts::Lang;
 
 const LISTED: usize = 20;
@@ -51,12 +51,15 @@ pub fn render(outcome: &Outcome, lang: Lang, color: bool) -> String {
         let _ = writeln!(text, "{}", lang.no_modules());
     } else {
         let _ = writeln!(text, "{}:", lang.modules());
-        for (name, failures) in &outcome.modules {
+        for ModuleState { name, failures, outside } in &outcome.modules {
             let state = match failures.is_empty() {
                 true => lang.finished().to_string(),
                 false => failures.iter().map(|f| lang.failure(f)).collect::<Vec<_>>().join("; "),
             };
             let _ = writeln!(text, "  {}: {state}", clean::text(name));
+            if !outside.is_empty() {
+                let _ = writeln!(text, "    {}", lang.outside(outside, outcome.files));
+            }
         }
     }
     let known = outcome.notices.len() - outcome.relevant().count();

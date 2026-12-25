@@ -11,22 +11,31 @@ fn stardome(project: &Project, args: &[&str]) -> Output {
 }
 
 #[test]
-fn without_modules_the_review_is_incomplete() {
-    let project = Project::with(&[("a.txt", "a\n")]);
+fn the_program_reviews_with_its_modules() {
+    let project = Project::with(&[("a.txt", "a\n"), ("src/a.rs", "fn a() {}\n")]);
     for args in [&["check"][..], &["check", "--changes"]] {
         let output = stardome(&project, args);
         let out = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(output.status.code(), Some(3));
-        assert!(!out.contains("Sin avisos") && !out.contains('\u{1b}'));
-        if cfg!(target_os = "linux") {
-            assert!(out.contains("no tiene ningún módulo"), "{out}");
-        }
+        assert_eq!(output.status.code(), Some(0), "{out}");
+        assert!(out.contains("trampas: ") && !out.contains('\u{1b}'), "{out}");
     }
-    let output = stardome(&project, &["check", "--format", "sarif"]);
+    project.write("tests/a.rs", "#[test]\nfn a() {}\n");
+    project.write("a.test.js", "it.only('a', () => run())\n");
+    let output = stardome(&project, &["check", "--changes", "--format", "sarif"]);
+    assert_eq!(output.status.code(), Some(1));
     let log = serde_json::from_slice(&output.stdout).unwrap();
     support::validate(&log);
-    assert_eq!(log["runs"][0]["invocations"][0]["executionSuccessful"], false);
+    assert_eq!(log["runs"][0]["results"].as_array().unwrap().len(), 2);
+    assert_eq!(log["runs"][0]["invocations"][0]["executionSuccessful"], true);
     assert!(!output.stderr.is_empty());
+}
+
+#[test]
+fn without_modules_the_review_is_incomplete() {
+    let project = Project::with(&[("a.txt", "a\n")]);
+    let answer = project.check(&[], &[]);
+    assert_eq!(answer.code, 3);
+    assert!(answer.out.contains("no tiene ningún módulo"), "{}", answer.out);
 }
 
 #[test]
