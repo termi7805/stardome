@@ -44,7 +44,7 @@ impl Trap {
             let output =
                 Command::new(binary).args(args).current_dir(&self.project.root).output().unwrap();
             let error = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(output.status.code(), Some(3), "{error}");
+            assert!(matches!(output.status.code(), Some(0 | 3)), "{error}");
         }
         assert!(!self.mark.exists(), "{}", fs::read_to_string(&self.mark).unwrap_or_default());
         assert_eq!(self.project.state(), before);
@@ -162,7 +162,7 @@ fn a_git_inside_the_project_is_not_used() {
         .env("PATH", path)
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(3), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(!trap.mark.exists());
 }
 

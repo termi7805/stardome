@@ -479,7 +479,7 @@ fn line_prints(version: &Version) -> Vec<u64> {
     prints
 }
 
-fn shared(one: &[u64], other: &[u64]) -> usize {
+pub fn shared(one: &[u64], other: &[u64]) -> usize {
     let (mut left, mut right, mut count) = (0, 0, 0);
     while left < one.len() && right < other.len() {
         match one[left].cmp(&other[right]) {

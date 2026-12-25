@@ -4,7 +4,7 @@ use crate::clean;
 use crate::content::{RepoPath, Side};
 use crate::findings::Notice;
 use crate::module::Severity;
-use crate::outcome::{Outcome, Verdict, blocks};
+use crate::outcome::{ModuleState, Outcome, Verdict, blocks};
 use crate::texts::Lang;
 
 const SCHEMA: &str =
@@ -24,7 +24,7 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
             notification("unreviewed", &lang.reason(&item.reason), locations)
         })
         .collect();
-    for (name, failures) in &outcome.modules {
+    for ModuleState { name, failures, .. } in &outcome.modules {
         for failure in failures {
             let message = format!("{}: {}", clean::text(name), lang.failure(failure));
             notifications.push(notification("module-failed", &message, Vec::new()));
@@ -36,7 +36,13 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
     let modules: Vec<_> = outcome
         .modules
         .iter()
-        .map(|(name, failures)| json!({"name": clean::text(name), "complete": failures.is_empty()}))
+        .map(|ModuleState { name, failures, outside }| {
+            json!({
+                "name": clean::text(name),
+                "complete": failures.is_empty(),
+                "notItsOwn": outside.iter().map(artifact).collect::<Vec<_>>(),
+            })
+        })
         .collect();
     let mut properties = json!({
         "verdict": match verdict {

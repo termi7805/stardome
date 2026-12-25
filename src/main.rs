@@ -8,18 +8,14 @@ use stardome::{Console, Limits};
 fn main() -> ExitCode {
     stardome::silence_module_panics();
     let color = io::stdout().is_terminal() && accepts_color();
-    let mut console = Console {
-        out: &mut io::stdout().lock(),
-        err: &mut io::stderr(),
-        color,
-        lang: Lang::system(),
-    };
+    let lang = Lang::system();
+    let mut console =
+        Console { out: &mut io::stdout().lock(), err: &mut io::stderr(), color, lang };
     let folder = env::current_dir().unwrap_or_default();
-    let modules = Vec::new();
     ExitCode::from(stardome::run(
         env::args_os().skip(1),
         &folder,
-        &modules,
+        &stardome::modules(lang),
         &Limits::default(),
         &mut console,
     ))

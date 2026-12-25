@@ -1,0 +1,269 @@
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+
+use super::code::{Analysis, Check, Function};
+use super::lexer::digest;
+use super::{Fact, Mark, Off};
+use crate::content::Side;
+
+const COMPARISONS: usize = 50_000_000;
+
+pub struct Facts {
+    pub before: Option<Analysis>,
+    pub after: Option<Analysis>,
+}
+
+#[derive(Clone, Copy)]
+struct Test<'a> {
+    file: usize,
+    function: &'a Function,
+}
+
+type Sample = (usize, Vec<u64>, Vec<u64>);
+
+struct Pairs<'a> {
+    before: Vec<Test<'a>>,
+    after: Vec<Test<'a>>,
+    partner: Vec<Option<usize>>,
+    taken: Vec<bool>,
+}
+
+pub fn compare(files: &[Facts]) -> Vec<(usize, Side, Mark)> {
+    let analyses = |side: Side| {
+        files.iter().enumerate().filter_map(move |(file, facts)| {
+            let analysis = if side == Side::Before { &facts.before } else { &facts.after };
+            analysis.as_ref().map(|analysis| (file, analysis))
+        })
+    };
+    let functions = |side: Side, is_test: bool| -> Vec<Test> {
+        let all = analyses(side).flat_map(|(file, found)| {
+            found.functions.iter().map(move |f| Test { file, function: f })
+        });
+        all.filter(|test| test.function.is_test == is_test).collect()
+    };
+    let mut tests = Pairs::new(functions(Side::Before, true), functions(Side::After, true));
+    tests.pair_tests();
+    let mut helpers = Pairs::new(functions(Side::Before, false), functions(Side::After, false));
+    helpers.pair_by(|test| Some((test.file, &test.function.name)));
+
+    let checks = |side: Side| {
+        let mut counts: HashMap<u64, usize> = HashMap::new();
+        let functions = analyses(side).flat_map(|(_, found)| &found.functions);
+        for check in functions.flat_map(|function| &function.checks) {
+            *counts.entry(check.text).or_default() += 1;
+        }
+        counts
+    };
+    let (had, has) = (checks(Side::Before), checks(Side::After));
+    let is_lost = |text: &u64| has.get(text).copied().unwrap_or(0) < had[text];
+    let defined = |side: Side| -> HashSet<u64> {
+        analyses(side).flat_map(|(_, found)| found.defined.iter().copied()).collect()
+    };
+    let (known, kept) = (defined(Side::Before), defined(Side::After));
+    let mut plain: HashMap<(usize, u64), &Function> = HashMap::new();
+    for test in &helpers.after {
+        for key in [digest(&test.function.name), test.function.body] {
+            plain.entry((test.file, key)).or_insert(test.function);
+        }
+    }
+
+    let bodies: HashSet<_> = tests.after.iter().map(|test| test.function.body).collect();
+    let mut marks = Vec::new();
+    for (test, partner) in tests.before.iter().zip(&tests.partner) {
+        let Test { file, function } = *test;
+        let copied = bodies.contains(&function.body);
+        if partner.is_some() || copied || function.empty || function.off.is_some() {
+            continue;
+        }
+        let name = function.name.clone();
+        let mark = |fact, range: std::ops::Range<usize>| Mark {
+            fact,
+            text: function.body,
+            at: range.start,
+            range,
+            was: None,
+        };
+        let idle = [digest(&function.name), function.body].map(|key| plain.get(&(file, key)));
+        if let Some(idle) = idle.into_iter().flatten().next() {
+            let fact = Fact::TestOff { name, how: Off::NotATest };
+            marks.push((file, Side::After, mark(fact, idle.start..idle.head)));
+        } else if function.checks.is_empty() || function.checks.iter().any(|c| is_lost(&c.text)) {
+            let gone = |word: &u64| known.contains(word) && !kept.contains(word);
+            let with_code = function.uses.iter().any(gone);
+            let fact = Fact::TestRemoved { name, with_code };
+            marks.push((file, Side::Before, mark(fact, function.start..function.end)));
+        }
+    }
+    for (one, other) in tests.matched().chain(helpers.matched()) {
+        let (before, after) = (one.function, other.function);
+        if after.empty || !(before.is_test || before.in_tests) {
+            continue;
+        }
+        let count = |function: &Function| {
+            let mut counts: HashMap<u64, usize> = HashMap::new();
+            for check in function.checks.iter().filter(|check| !check.trivial) {
+                *counts.entry(check.text).or_default() += 1;
+            }
+            counts
+        };
+        let mut kept = count(after);
+        let mut lost: Vec<&Check> = Vec::new();
+        for check in before.checks.iter().filter(|check| !check.trivial) {
+            match kept.get_mut(&check.text).filter(|left| **left > 0) {
+                Some(left) => *left -= 1,
+                None if is_lost(&check.text) => lost.push(check),
+                None => {}
+            }
+        }
+        let real_checks =
+            |function: &Function| function.checks.iter().filter(|c| !c.trivial).count();
+        let fewer = real_checks(before).saturating_sub(real_checks(after)).min(lost.len());
+        let lines: HashSet<_> = before.lines.iter().collect();
+        let only_removed = after.lines.iter().all(|line| lines.contains(line));
+        if fewer > 0 && (only_removed || real_checks(after) * 2 <= real_checks(before)) {
+            let fact =
+                Fact::ChecksRemoved { name: before.name.clone(), count: fewer, only_removed };
+            let end = lost.iter().map(|check| check.range.end).max().unwrap_or(before.end);
+            let range = before.start..end;
+            let mark = Mark { fact, text: before.body, at: range.start, range, was: None };
+            marks.push((one.file, Side::Before, mark));
+        }
+    }
+    let mut origin: Vec<Option<&Function>> = vec![None; tests.after.len()];
+    for (index, partner) in tests.partner.iter().enumerate() {
+        if let Some(partner) = partner {
+            origin[*partner] = Some(tests.before[index].function);
+        }
+    }
+    for (test, before) in tests.after.iter().zip(origin) {
+        let function = test.function;
+        let name = &function.name;
+        let mut add = |fact, text, at, range, was| {
+            marks.push((test.file, Side::After, Mark { fact, text, at, range, was }));
+        };
+        if let Some(off) = &function.off {
+            let was = before.and_then(|before| before.off.as_ref());
+            let how = match before {
+                Some(before) if before.off.is_none() && !off.reasoned => Off::Existing,
+                Some(before) if before.off.is_none() => Off::ExistingWithReason,
+                _ => Off::New,
+            };
+            if !off.pending || how != Off::New {
+                let was = was.map(|off| off.range.start);
+                let fact = Fact::TestOff { name: name.clone(), how };
+                add(fact, digest(name), off.range.start, off.range.clone(), was);
+            }
+        } else if function.empty {
+            let had = before.is_some_and(|before| !before.empty);
+            let was = before.filter(|before| before.empty).map(|before| before.start);
+            let fact = Fact::TestEmpty { name: name.clone(), had };
+            add(fact, digest(name), function.start, function.start..function.end, was);
+        }
+        let trivial = |function: &'_ Function| -> HashSet<u64> {
+            function.checks.iter().filter(|check| check.trivial).map(|check| check.text).collect()
+        };
+        let known = before.map(trivial).unwrap_or_default();
+        for check in function.checks.iter().filter(|check| check.trivial) {
+            let was = before.filter(|_| known.contains(&check.text)).map(|before| before.start);
+            let range = function.start..check.range.end;
+            let fact = Fact::TrivialCheck(name.clone());
+            add(fact, digest((name, check.text)), check.range.start, range, was);
+        }
+    }
+    marks
+}
+
+impl<'a> Pairs<'a> {
+    fn new(before: Vec<Test<'a>>, after: Vec<Test<'a>>) -> Self {
+        let (partner, taken) = (vec![None; before.len()], vec![false; after.len()]);
+        Self { before, after, partner, taken }
+    }
+
+    fn matched(&self) -> impl Iterator<Item = (Test<'a>, Test<'a>)> {
+        let pairs = self.before.iter().zip(&self.partner);
+        pairs.filter_map(|(before, partner)| partner.map(|partner| (*before, self.after[partner])))
+    }
+
+    fn pair_by<K: Hash + Eq>(&mut self, key: impl Fn(&Test<'a>) -> Option<K>) {
+        let mut places: HashMap<K, Vec<usize>> = HashMap::new();
+        for (index, test) in self.after.iter().enumerate().rev() {
+            if let Some(key) = key(test).filter(|_| !self.taken[index]) {
+                places.entry(key).or_default().push(index);
+            }
+        }
+        for (index, test) in self.before.iter().enumerate() {
+            if self.partner[index].is_none()
+                && let Some(found) = key(test).and_then(|key| places.get_mut(&key)?.pop())
+            {
+                self.partner[index] = Some(found);
+                self.taken[found] = true;
+            }
+        }
+    }
+
+    fn pair_tests(&mut self) {
+        let body = |test: &Test| (!test.function.empty).then_some(test.function.body);
+        self.pair_by(|test| Some((test.file, test.function.name.as_str(), test.function.body)));
+        self.pair_by(|test| Some((test.file, body(test)?)));
+        self.pair_by(body);
+        self.pair_by(|test| Some((test.file, test.function.name.as_str())));
+        if !self.pair_similar() {
+            self.pair_by(|test| Some(test.function.name.as_str()));
+        }
+    }
+
+    fn pair_similar(&mut self) -> bool {
+        let sorted = |tests: &[Test], used: &dyn Fn(usize) -> bool| -> Vec<Sample> {
+            let free = tests.iter().enumerate().filter(|(index, _)| !used(*index));
+            free.map(|(index, test)| {
+                let mut lines = test.function.lines.clone();
+                lines.sort_unstable();
+                (index, lines, words(&test.function.name))
+            })
+            .collect()
+        };
+        let old = sorted(&self.before, &|index| self.partner[index].is_some());
+        let new = sorted(&self.after, &|index| self.taken[index]);
+        let total = |tests: &[Sample]| {
+            tests.iter().map(|(_, lines, words)| lines.len() + words.len() + 1).sum::<usize>()
+        };
+        let work = total(&old)
+            .saturating_mul(new.len())
+            .saturating_add(total(&new).saturating_mul(old.len()));
+        if work > COMPARISONS {
+            return false;
+        }
+        let mut matches = Vec::new();
+        for (from, before, before_words) in &old {
+            for (to, after, after_words) in &new {
+                let apart = self.before[*from].file != self.after[*to].file;
+                let longest = before.len().max(after.len()).max(1);
+                let score = crate::scope::shared(before, after) * 1000 / longest;
+                let words = crate::scope::shared(before_words, after_words) * 3;
+                let alike = words >= before_words.len().max(after_words.len()) * 2;
+                let needed = if alike { 250 } else { 500 };
+                if score >= needed {
+                    matches.push((1000 - score, apart, *from, *to));
+                }
+            }
+        }
+        matches.sort_unstable();
+        for (_, _, from, to) in matches {
+            if self.partner[from].is_none() && !self.taken[to] {
+                self.partner[from] = Some(to);
+                self.taken[to] = true;
+            }
+        }
+        true
+    }
+}
+
+fn words(name: &str) -> Vec<u64> {
+    let mut words: Vec<_> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(digest)
+        .collect();
+    words.sort_unstable();
+    words
+}

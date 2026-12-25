@@ -170,6 +170,7 @@ pub fn finding(rule: &str, severity: Severity, side: Side, version: &Version) ->
         location: Location { path: version.path.clone(), side, range: None },
         explanation: format!("Explicación de {rule}"),
         fix: format!("Arreglo de {rule}"),
+        was: None,
     }
 }
 

@@ -45,13 +45,16 @@ stardome ignore <id>      descarta un aviso, con motivo
 | `patrones` | Inyección, criptografía débil y similares | Opengrep |
 | `paquetes` | Dependencias nuevas que no existen, muy recientes o con nombre engañoso | Propio, con internet |
 
-La primera versión lleva `claves`, `trampas` y `agentes`.
+La primera versión lleva `claves`, `trampas` y `agentes`. De momento funciona `trampas`; sus reglas están en el [README](../README.md#módulo-trampas).
 
 ### Qué recibe y qué devuelve un módulo
-Recibe los archivos cambiados, cada uno con su antes, su después y las líneas añadidas y quitadas. En el proyecto entero, todo es nuevo y no hay antes. Devuelve avisos con archivo, tramo, gravedad, regla, explicación y arreglo, y la lista de lo que no ha podido revisar.
+Recibe los archivos cambiados, cada uno con su antes, su después y las líneas añadidas y quitadas. En el proyecto entero, todo es nuevo y no hay antes. Devuelve avisos con archivo, tramo, gravedad, regla, explicación y arreglo, la lista de lo que no ha podido revisar y la de lo que no le corresponde.
 
 - **No tiene que saber qué es nuevo.** Stardome lo llama otra vez con la versión anterior de esos archivos y descuenta los avisos que ya estaban.
 - **El tramo debe incluir lo que hace único al aviso.** En una prueba desactivada, la marca y también la función: si solo se señala la marca, desactivar otra prueba parecería el mismo aviso movido.
+- **Puede decir de dónde viene un aviso.** Si la línea ha cambiado pero el aviso es el mismo, el módulo indica dónde estaba (`was`). Stardome solo lo acepta si en la versión anterior había un aviso de esa regla en ese punto.
+- **Lo que desaparece se señala en la versión anterior.** Una prueba borrada solo se ve al comparar. En la segunda llamada no hay antes, así que ese aviso es siempre nuevo.
+- **Lo que no ha podido revisar y lo que no le corresponde son cosas distintas.** Lo primero deja la revisión incompleta. Lo segundo se cuenta en el resultado, para que un documento no la deje incompleta ni parezca revisado.
 - **Los archivos binarios también le llegan.** Un byte nulo no puede servir para esconder algo.
 - **Tiene un límite de tiempo.** Si lanza otro programa, debe pararlo antes de que se cumpla.
 
@@ -111,6 +114,8 @@ Stardust no depende de Stardome: entiende SARIF, venga de donde venga. Stardome 
 | SARIF como salida | Es un estándar que ya leen y generan otras herramientas |
 | Usar el `git` instalado, blindado, y no una biblioteca | Entiende todos los tipos de repositorio con muchas menos dependencias. Las pruebas de ataque comprueban que no ejecuta nada del proyecto |
 | Los avisos que no bloquean terminan con código 0 | Otro código detendría los hooks y los scripts que usan Stardome |
+| Lector propio para `trampas`, y no tree-sitter | Las reglas necesitan distinguir código, comentarios y cadenas, y saber dónde empieza y acaba cada bloque, no el árbol completo. Un lector propio no añade dependencias ni código en C que lea texto hostil, y no pide un compilador de C en cada sistema. A cambio, no entiende la gramática entera: si algo no cuadra, lo dice |
+| `trampas` da como mucho 1000 avisos por archivo, primero los graves | Un archivo hostil de 3 MB producía cientos de miles y agotaba la memoria. Si se llega al límite, la revisión queda incompleta |
 | Repositorio propio | Nadie está obligado a tenerlo, y publica a su ritmo |
 | Usar herramientas existentes para claves, dependencias y patrones | Ya lo hacen bien |
 

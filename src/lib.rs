@@ -8,6 +8,7 @@ mod sarif;
 mod scope;
 mod terminal;
 pub mod texts;
+mod traps;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -21,6 +22,10 @@ pub use outcome::Verdict;
 
 use scope::Request;
 use texts::{Lang, Problem};
+
+pub fn modules(lang: Lang) -> Vec<Arc<dyn Module>> {
+    vec![Arc::new(traps::Traps { lang })]
+}
 
 pub const COULD_NOT_START: u8 = 2;
 
