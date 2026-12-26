@@ -2,12 +2,15 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::config::{self, Action, Mistake, Profile, Settings, Source};
-use crate::dependencies::toolbox::{self, Toolbox};
+use crate::dependencies::download::{self, Event};
+use crate::dependencies::toolbox::{self, Offer, Toolbox};
 use crate::dependencies::{self, ECOSYSTEMS};
 use crate::dismissals::{self, Entry};
 use crate::git::{self, Repo};
@@ -200,72 +203,156 @@ fn rewritten(text: &str, change: impl FnOnce(&mut DocumentMut)) -> Result<String
     Ok(if text.contains("\r\n") { plain.replace('\n', "\r\n") } else { plain })
 }
 
-pub fn tools(lang: Lang) -> String {
+pub fn tools(folder: &Path, limits: &Limits, lang: Lang) -> String {
     let toolbox = Toolbox::system();
-    let missing = toolbox.scanner().err();
-    let data = ECOSYSTEMS.iter().filter_map(|name| {
-        let data = toolbox.record(name).ok()?;
-        Some(json!({
+    let missing_scanner = toolbox.scanner().err();
+    let present: Vec<_> = ECOSYSTEMS.into_iter().filter(|name| toolbox.has(name)).collect();
+    let ready: Vec<_> = present.iter().map(|name| toolbox.data(name)).collect();
+    let needed = needed(folder, limits).ok();
+    let asked = needed.iter().flatten().copied();
+    let missing: Vec<_> = asked.filter(|name| !present.contains(name)).collect();
+    let damaged = present.iter().zip(&ready).filter(|(_, data)| data.is_err());
+    let lacking: Vec<_> = missing.iter().chain(damaged.map(|(name, _)| name)).copied().collect();
+    let is_complete = lacking.is_empty() && (missing_scanner.is_none() || present.is_empty());
+    let data = present.iter().zip(&ready).map(|(name, data)| {
+        let data = data.as_ref().ok();
+        json!({
             "ecosystem": name,
-            "size": data.size,
-            "date": dismissals::day(data.day()).to_string(),
-            "days": data.days(),
-            "old": data.days() > dependencies::OLD,
-        }))
+            "ready": data.is_some(),
+            "size": data.map(|data| data.size),
+            "date": data.map(|data| dismissals::day(data.day()).to_string()),
+            "days": data.map(|data| data.days()),
+            "old": data.is_some_and(|data| data.days() > dependencies::OLD),
+        })
     });
+    let all: Vec<_> = present.iter().chain(&missing).copied().collect();
     let told = json!({
         "format": FORMAT,
         "folder": toolbox.folder.as_ref().map(|folder| folder.display().to_string()),
+        "from": toolbox::HOSTS,
+        "ready": toolbox.is_set_up(),
         "scanner": {
             "name": "OSV-Scanner",
             "version": toolbox::VERSION,
-            "ready": missing.is_none(),
-            "detail": missing.map(|missing| lang.scanner_state(&missing)),
+            "ready": missing_scanner.is_none(),
+            "detail": missing_scanner.map(|missing| lang.scanner_state(&missing)),
             "download": toolbox.release.map(|release| release.size),
         },
         "data": data.collect::<Vec<_>>(),
+        "needed": needed,
+        "missing": lacking,
+        "install": if is_complete { Some(0) } else { toolbox.missing_size(&lacking) },
+        "update": toolbox.missing_size(&all),
+        "size": toolbox.size(),
     });
     format!("{told}\n")
 }
 
+fn needed(folder: &Path, limits: &Limits) -> Result<BTreeSet<&'static str>, Problem> {
+    let repo = Repo::find(folder, limits.git)?;
+    let paths = repo.index()?.entries.into_keys().chain(repo.untracked()?.files);
+    Ok(paths.filter_map(|path| dependencies::ecosystem(&path)).collect())
+}
+
 pub fn download(
     asked: &[String],
+    json: bool,
     folder: &Path,
     limits: &Limits,
     console: &mut Console,
 ) -> Result<String, Problem> {
+    let done = fetch(asked, json, folder, limits, console);
+    if !json {
+        return done.map(|place| console.lang.downloaded(&place));
+    }
+    if let Err(problem) = &done {
+        let kind = match problem {
+            Problem::Download(trouble) => trouble.kind(),
+            _ => "other",
+        };
+        let text = console.lang.problem(problem);
+        say(console, &json!({"event": "error", "kind": kind, "text": text}));
+    }
+    done.map(|_| format!("{}\n", json!({"event": "done"})))
+}
+
+fn fetch(
+    asked: &[String],
+    json: bool,
+    folder: &Path,
+    limits: &Limits,
+    console: &mut Console,
+) -> Result<String, Problem> {
+    let toolbox = Toolbox::system();
     let mut chosen = BTreeSet::new();
     for name in asked {
         let known = ECOSYSTEMS.iter().find(|known| known.eq_ignore_ascii_case(name));
         chosen.insert(*known.ok_or_else(|| Problem::UnknownEcosystem(name.clone()))?);
     }
     if chosen.is_empty() {
-        let repo = Repo::find(folder, limits.git)?;
-        let paths = repo.index()?.entries.into_keys().chain(repo.untracked()?.files);
-        chosen.extend(paths.filter_map(|path| dependencies::ecosystem(&path)));
+        chosen.extend(ECOSYSTEMS.into_iter().filter(|name| toolbox.has(name)));
+        match needed(folder, limits) {
+            Err(problem) if chosen.is_empty() => return Err(problem),
+            needed => chosen.extend(needed.into_iter().flatten()),
+        }
     }
     if chosen.is_empty() {
         return Err(Problem::NoEcosystem);
     }
     let failed = Problem::Download;
-    let toolbox = Toolbox::system();
-    let release = toolbox.release.ok_or(toolbox::Trouble::Missing(toolbox::Missing::NoBuild));
-    let release = release.map_err(failed)?;
     let root = git::root(folder).unwrap_or(folder);
     let curl = programs::find("curl", root).ok_or(failed(toolbox::Trouble::NoCurl))?;
-    let offers = chosen.into_iter().map(|name| toolbox.offer(&curl, name));
-    let offers = offers.collect::<Result<Vec<_>, _>>().map_err(failed)?;
-    let lacks_scanner = toolbox.scanner().is_err();
-    let plan = console.lang.download_plan(lacks_scanner.then_some(release.size), &offers);
-    let _ = write!(console.err, "{plan}");
-    if lacks_scanner {
-        toolbox.take_scanner(&curl).map_err(failed)?;
+    let closed = Arc::new(AtomicBool::new(false));
+    if json {
+        let closed = closed.clone();
+        thread::spawn(move || {
+            let _ = io::copy(&mut io::stdin(), &mut io::sink());
+            closed.store(true, Ordering::Relaxed);
+        });
     }
-    for offer in &offers {
-        toolbox.take(&curl, offer).map_err(failed)?;
-    }
-    let place = toolbox.folder.unwrap_or_default();
-    Ok(console.lang.downloaded(&place.display().to_string()))
+    let mut last = None;
+    let mut tell = |event: Event| {
+        match event {
+            Event::Plan { scanner, offers, total } if json => {
+                let offer = |offer: &Offer| {
+                    json!({
+                        "ecosystem": offer.ecosystem,
+                        "size": offer.size,
+                        "current": offer.is_current,
+                    })
+                };
+                let data: Vec<_> = offers.iter().map(offer).collect();
+                let plan =
+                    json!({"event": "plan", "scanner": scanner, "data": data, "total": total});
+                say(console, &plan);
+            }
+            Event::Plan { scanner, offers, .. } => {
+                let plan = console.lang.download_plan(scanner, offers);
+                let _ = write!(console.err, "{plan}");
+            }
+            Event::Progress { what, done, total } if json && last != Some(done) => {
+                last = Some(done);
+                let progress =
+                    json!({"event": "progress", "what": what, "done": done, "total": total});
+                say(console, &progress);
+            }
+            Event::Progress { .. } => {}
+        }
+        !closed.load(Ordering::Relaxed)
+    };
+    download::download(&toolbox, &curl, chosen, &mut tell).map_err(failed)?;
+    Ok(toolbox.folder.unwrap_or_default().display().to_string())
+}
+
+fn say(console: &mut Console, event: &Value) {
+    let _ = writeln!(console.out, "{event}").and_then(|()| console.out.flush());
+}
+
+pub fn remove_downloads(lang: Lang) -> Result<String, Problem> {
+    let toolbox = Toolbox::system();
+    let place = toolbox.folder.clone().unwrap_or_default().display().to_string();
+    toolbox.remove().map_err(Problem::NotRemoved)?;
+    Ok(lang.downloads_removed(&place))
 }
 
 pub fn restore(

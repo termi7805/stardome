@@ -126,14 +126,20 @@ pub fn render(outcome: &Outcome, lang: Lang, color: bool) -> String {
         let _ = writeln!(text, "{}", lang.no_modules());
     } else {
         let _ = writeln!(text, "{}:", lang.modules());
-        for ModuleState { name, level, runs, failures, outside, remarks } in &outcome.modules {
+        for ModuleState { name, level, runs, failures, outside, remarks, asleep, pending } in
+            &outcome.modules
+        {
             let state = match failures.is_empty() {
+                true if *asleep => lang.asleep().to_string(),
                 true => lang.finished(*level, *runs).to_string(),
                 false => failures.iter().map(|f| lang.failure(f)).collect::<Vec<_>>().join("; "),
             };
             let _ = writeln!(text, "  {}: {state}", clean::text(name));
             if !outside.is_empty() {
                 let _ = writeln!(text, "    {}", lang.outside(outside, outcome.files));
+            }
+            if let Some(pending) = pending {
+                let _ = writeln!(text, "    {}", clean::text(&pending.need.text));
             }
             for remark in remarks {
                 let _ = writeln!(text, "    {}", clean::text(remark));

@@ -88,7 +88,8 @@ enum Order {
     Explain(String),
     Dismiss(Asked),
     Tools,
-    Download(Vec<String>),
+    Download { asked: Vec<String>, json: bool },
+    RemoveDownloads,
     Settings,
     Set { key: String, value: String },
     Restore { finding: String, file: Option<String> },
@@ -153,8 +154,11 @@ fn execute(
         }
         Order::Dismiss(asked) => (dismiss(&asked, folder, modules, limits, console)?, 0),
         Order::Init => (create(folder, modules, limits, console.lang)?, 0),
-        Order::Tools => (manage::tools(console.lang), 0),
-        Order::Download(asked) => (manage::download(&asked, folder, limits, console)?, 0),
+        Order::Tools => (manage::tools(folder, limits, console.lang), 0),
+        Order::Download { asked, json } => {
+            (manage::download(&asked, json, folder, limits, console)?, 0)
+        }
+        Order::RemoveDownloads => (manage::remove_downloads(console.lang)?, 0),
         Order::Settings => (manage::settings(folder, modules, limits, console.lang)?, 0),
         Order::Set { key, value } => {
             (manage::set((&key, &value), folder, modules, limits, console.lang)?, 0)
@@ -181,7 +185,7 @@ fn examine(
 ) -> Result<Outcome, Problem> {
     let collected = scope::collect(folder, request, modules, limits)?;
     let settings = &collected.config.settings;
-    let running: Vec<_> = modules.iter().filter(|one| settings.runs(one.name())).collect();
+    let running: Vec<_> = modules.iter().filter(|one| settings.works(&***one)).collect();
     let files = collected.scope.files();
     let _ = writeln!(console.err, "{}", console.lang.progress(files, running.len()));
     Ok(outcome::review(collected, modules, limits.module, console.lang))
@@ -309,7 +313,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
     let (mut reason, mut until, mut file) = (None, None, None);
     let (mut changes, mut base) = (false, None);
     let mut format = Format::Text;
-    let mut ecosystems = Vec::new();
+    let (mut ecosystems, mut json, mut remove) = (Vec::new(), false, false);
     let text = |parser: &mut lexopt::Parser| {
         let value = parser.value().map_err(usage)?;
         Ok::<_, Problem>(value.to_string_lossy().into_owned())
@@ -318,6 +322,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
         let check = word == Some(Word::Check);
         let ignore = word == Some(Word::Ignore);
         let restore = word == Some(Word::Restore);
+        let download = word == Some(Word::Download);
         let takes_one = ignore || restore || matches!(word, Some(Word::Explain | Word::Set));
         match arg {
             Short('h') | Long("help") => return Ok(Order::Help),
@@ -338,7 +343,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
                     _ => return Err(usage(Value(value).unexpected())),
                 });
             }
-            Value(value) if word == Some(Word::Download) => {
+            Value(value) if download => {
                 ecosystems.push(value.to_string_lossy().into_owned());
             }
             Value(value) if takes_one && rule.is_none() => {
@@ -361,6 +366,15 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
                     _ => return Err(Problem::UnknownFormat(value.to_string_lossy().into_owned())),
                 };
             }
+            Long("remove") if download => remove = true,
+            Long("format") if download => {
+                let value = text(&mut parser)?;
+                json = match &value[..] {
+                    "json" => true,
+                    "text" => false,
+                    _ => return Err(Problem::UnknownFormat(value)),
+                };
+            }
             other => return Err(usage(other.unexpected())),
         }
     }
@@ -370,7 +384,11 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
         (Some(Word::Info), ..) => Ok(Order::Info),
         (Some(Word::Licenses), ..) => Ok(Order::Licenses),
         (Some(Word::Tools), ..) => Ok(Order::Tools),
-        (Some(Word::Download), ..) => Ok(Order::Download(ecosystems)),
+        (Some(Word::Download), ..) if remove => match ecosystems.pop() {
+            Some(extra) => Err(usage(Value(extra.into()).unexpected())),
+            None => Ok(Order::RemoveDownloads),
+        },
+        (Some(Word::Download), ..) => Ok(Order::Download { asked: ecosystems, json }),
         (Some(Word::Settings), ..) => Ok(Order::Settings),
         (Some(Word::Set), ..) => {
             Ok(Order::Set { key: rule.unwrap_or_default(), value: value.unwrap_or_default() })

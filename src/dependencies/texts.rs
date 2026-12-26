@@ -287,6 +287,44 @@ impl Lang {
         }
     }
 
+    pub(super) fn waiting(self, kinds: &[&str], bytes: Option<u64>) -> String {
+        let kinds = kinds.join(", ");
+        match bytes.map(size) {
+            Some(bytes) => self.pick(
+                format!(
+                    "Dependencias sin revisar ({kinds}): falta descargar lo necesario, unos {bytes}, \
+                    con «stardome download»."
+                ),
+                format!(
+                    "Dependencies not reviewed ({kinds}): what is needed has to be downloaded, \
+                    about {bytes}, with \"stardome download\"."
+                ),
+            ),
+            None => self.pick(
+                format!(
+                    "Dependencias sin revisar ({kinds}): OSV-Scanner no se puede usar en este sistema."
+                ),
+                format!(
+                    "Dependencies not reviewed ({kinds}): OSV-Scanner cannot be used on this system."
+                ),
+            ),
+        }
+    }
+
+    pub(crate) fn asleep(self) -> &'static str {
+        self.pick("sin usar: necesita una descarga", "not in use: it needs a download")
+    }
+
+    pub(crate) fn downloads_removed(self, folder: &str) -> String {
+        let folder = clean::text(folder);
+        self.pick(
+            format!("Borrado lo descargado en {folder}. Las dependencias dejan de revisarse.\n"),
+            format!(
+                "Deleted what was downloaded to {folder}. Dependencies are no longer reviewed.\n"
+            ),
+        )
+    }
+
     pub(crate) fn data_ages(self, ages: &[(&str, &Data)]) -> String {
         let age = |(ecosystem, data): &(&str, &Data)| {
             let (day, days) = (dismissals::day(data.day()), data.days());
@@ -367,6 +405,19 @@ impl Lang {
             toolbox::Trouble::NoCurl => {
                 self.pick("falta el programa curl", "the program curl is missing").to_string()
             }
+            toolbox::Trouble::Stopped => {
+                self.pick("se ha parado la descarga", "the download was stopped").to_string()
+            }
+            toolbox::Trouble::Download(_, Some(5..=7)) => self
+                .pick(
+                    "no hay conexión con el servidor. Comprueba si hay internet",
+                    "there is no connection with the server. Check the internet connection",
+                )
+                .to_string(),
+            toolbox::Trouble::Download(what, Some(23)) => self.pick(
+                format!("no se ha podido guardar {what}. Comprueba si queda espacio en el disco"),
+                format!("{what} could not be saved. Check whether there is room on the disk"),
+            ),
             toolbox::Trouble::Download(what, Some(code)) => self.pick(
                 format!("la descarga de {what} ha fallado (error {code} de curl)"),
                 format!("the download of {what} failed (curl error {code})"),

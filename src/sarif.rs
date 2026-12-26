@@ -39,15 +39,17 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
     let modules: Vec<_> = outcome
         .modules
         .iter()
-        .map(|ModuleState { name, level, runs, failures, outside, remarks }| {
+        .map(|state| {
+            let ModuleState { name, level, runs, failures, outside, remarks, .. } = state;
             json!({
                 "name": clean::text(name),
-                "complete": *runs && failures.is_empty(),
+                "complete": *runs && !state.asleep && failures.is_empty(),
                 "level": match level {
                     Action::Off => "off",
                     Action::Warn => "warn",
                     Action::Block => "block",
                 },
+                "pending": state.pending.as_ref().map(|pending| summary::pending_of(name, pending, lang)),
                 "remarks": remarks.iter().map(|one| clean::text(one)).collect::<Vec<_>>(),
                 "notItsOwn": outside.iter().map(artifact).collect::<Vec<_>>(),
             })
