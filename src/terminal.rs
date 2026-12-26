@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::clean;
@@ -144,17 +144,13 @@ pub fn render(outcome: &Outcome, lang: Lang, color: bool) -> String {
     if outcome.turned_off > 0 {
         let _ = writeln!(text, "{}", lang.turned_off(outcome.turned_off));
     }
-    let mut counts = BTreeMap::new();
-    for notice in outcome.relevant() {
-        *counts.entry(notice.finding.severity).or_insert(0) += 1;
-    }
     let verdict = outcome.verdict();
     let code = match verdict {
         Verdict::Clean => "1",
         Verdict::Warnings | Verdict::Incomplete => "1;33",
         Verdict::Blocking => "1;31",
     };
-    let summary = lang.verdict(verdict, outcome.is_complete(), &counts, dismissed.len());
+    let summary = lang.result(outcome);
     let _ = writeln!(text, "\n{}\n{}", paint(code, &summary), lang.no_guarantee());
     text
 }

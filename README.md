@@ -21,8 +21,10 @@ stardome check                          reviews the whole project
 stardome check --changes                reviews only what has changed
 stardome check --changes --base <ref>   chooses the branch or commit to compare with
 stardome check --format sarif           gives the result in SARIF 2.1.0
+stardome check --format summary         gives a short result in JSON, for other programs
 stardome init                           creates the settings, stardome.toml
 stardome explain <rule>                 explains a finding
+stardome info                           shows the version and the modules, in JSON
 stardome ignore <id> --reason <text>    dismisses a finding, with the reason
 ```
 
@@ -63,6 +65,42 @@ Stardome looks for the files of the [`stardome:agents`](#the-stardomeagents-modu
 | 3 | Incomplete review |
 
 To tell the two cases of 0 apart, SARIF has `clean`, `warnings`, `blocking` or `incomplete` in `runs[0].properties.verdict`. Separately, `complete` says whether everything was reviewed, `configuration` which settings were used, and `dismissals` which dismissals were applied.
+
+### Using it from another program
+`stardome check --changes --base <ref> --format summary`, run in the folder of the project, gives one line of JSON that is ready to show. Findings that say the same are grouped, the serious ones come first, and the text is clean and in the language of the system (`LC_ALL` chooses another).
+
+```json
+{
+  "format": 1,
+  "version": "0.1.0",
+  "verdict": "warnings",
+  "complete": true,
+  "base": "1920df8549…",
+  "title": "1 finding (1 medium). Not blocking.",
+  "findings": [
+    {
+      "rule": "stardome:traps/lowered-coverage",
+      "severity": "medium",
+      "blocks": false,
+      "text": "What happened.",
+      "fix": "What to do.",
+      "places": [{ "id": "a77e8fac68c4", "path": "codecov.yml", "line": 4, "removed": false }],
+      "morePlaces": 0
+    }
+  ],
+  "moreFindings": 0,
+  "notes": [],
+  "moreNotes": 0
+}
+```
+
+- **`severity`** is `high`, `medium` or `low`, and **`verdict`** is `clean`, `warnings`, `blocking` or `incomplete`.
+- **`line`** is `null` if the finding is about the whole file. With `removed`, the line is the one it had before the change.
+- **`notes`** says what could not be reviewed.
+- **Limits:** up to 100 findings, 20 places in each and 20 notes. `more…` counts the rest. Each text has up to 1000 characters.
+- **Compatibility:** `format` changes only if a field is removed or changes its meaning. New fields can appear at any time and must be ignored. `stardome info` gives the format in `summaryFormat` without reviewing anything.
+
+Exit codes are the same. With code 2 there is no result: the reason goes to standard error.
 
 ### What it does not review
 Whatever could not be reviewed is shown in the result and makes the review incomplete: files over 10 MiB, anything beyond 256 MiB in total, unreadable files, submodules and other repositories inside the project.
