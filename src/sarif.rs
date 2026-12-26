@@ -3,6 +3,7 @@ use serde_json::{Map, Value, json};
 use crate::clean;
 use crate::config::{Action, Profile, Source};
 use crate::content::{RepoPath, Side};
+use crate::dismissals::{Dismissal, Entry, State};
 use crate::findings::{Notice, Origin};
 use crate::module::Severity;
 use crate::outcome::{ModuleState, Outcome, Verdict};
@@ -77,6 +78,18 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
             "otherInFolder": outcome.config.other_in_folder,
             "turnedOff": outcome.turned_off,
         },
+        "dismissals": {
+            "source": match outcome.dismissals.source {
+                _ if !outcome.dismissals.found => "none",
+                Source::Folder => "folder",
+                Source::Base(_) | Source::NoCommits => "base",
+            },
+            "valid": outcome.dismissals.mistakes.is_empty(),
+            "otherInFolder": outcome.dismissals.other_in_folder,
+            "applied": outcome.dismissed().count(),
+            "expired": entries(&outcome.expired),
+            "unmatched": entries(&outcome.unmatched),
+        },
     });
     if let Some(base) = &outcome.base {
         properties["base"] = json!({"name": clean::text(&base.name), "commit": base.commit});
@@ -147,10 +160,48 @@ fn result(notice: &Notice, lang: Lang) -> Value {
             "ignored": ignored,
         },
     });
+    result["suppressions"] = notice.dismissal.iter().map(suppression).collect();
     if let Some(new) = notice.new {
         result["baselineState"] = json!(if new { "new" } else { "unchanged" });
     }
     result
+}
+
+fn suppression(dismissal: &Dismissal) -> Value {
+    let mut suppression = json!({
+        "kind": "external",
+        "status": if dismissal.is_applied() { "accepted" } else { "underReview" },
+        "justification": clean::text(&dismissal.reason),
+        "properties": {
+            "state": match dismissal.state {
+                State::Applied => "applied",
+                State::Expired => "expired",
+                State::Pending => "notInBase",
+            },
+        },
+    });
+    if let Some(date) = dismissal.expires {
+        suppression["properties"]["expires"] = json!(date.to_string());
+    }
+    if let Some(path) = &dismissal.was_in {
+        suppression["properties"]["dismissedIn"] = artifact(&RepoPath::new(path.as_str()));
+    }
+    suppression
+}
+
+fn entries(entries: &[Entry]) -> Vec<Value> {
+    let entry = |entry: &Entry| {
+        let mut shown = json!({
+            "ruleId": clean::text(&entry.rule),
+            "artifactLocation": artifact(&RepoPath::new(entry.path.as_str())),
+            "justification": clean::text(&entry.reason),
+        });
+        if let Some(date) = entry.expires {
+            shown["expires"] = json!(date.to_string());
+        }
+        shown
+    };
+    entries.iter().map(entry).collect()
 }
 
 fn notification(id: &str, text: &str, locations: Vec<Value>) -> Value {

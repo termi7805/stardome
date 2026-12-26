@@ -40,6 +40,8 @@ pub struct Finding {
     pub explanation: String,
     pub fix: String,
     pub was: Option<usize>,
+    pub context: Option<Range<usize>>,
+    pub detail: String,
 }
 
 #[derive(Clone, Debug)]

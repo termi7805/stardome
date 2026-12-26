@@ -54,9 +54,12 @@ impl Desk {
     }
 
     fn check(&self, args: &[&str]) -> Answer {
+        self.run(&[&["check"], args].concat())
+    }
+
+    fn run(&self, args: &[&str]) -> Answer {
         let home = self.project.home.path();
         let output = Command::new(env!("CARGO_BIN_EXE_stardome"))
-            .arg("check")
             .args(args)
             .current_dir(&self.project.root)
             .env("PATH", &self.path)
@@ -125,6 +128,39 @@ fn a_key_is_found_and_never_repeated() {
             assert!(!text.contains(&key[..12]) && !text.contains(&key[13..]), "{text}");
         }
     }
+    desk.leaves_nothing_behind();
+}
+
+#[test]
+fn a_dismissed_key_is_not_written_anywhere() {
+    let (key, other) = (fake(), fake());
+    let desk = Desk::new(Project::with(&[("b.py", "b\n")]), SIMULATED);
+    desk.project.write("a.py", format!("k = '{key}'\n"));
+    let file = "stardome-dismissals.toml";
+    let id = |log: &Value| {
+        let print = &log["runs"][0]["results"][0]["partialFingerprints"]["stardome/v1"];
+        print.as_str().unwrap().to_string()
+    };
+    let id = id(&desk.sarif(&["--changes"]));
+    let early = desk.run(&["ignore", &id, "--reason", "Es de ejemplo"]);
+    assert!(early.code == 2 && early.err.contains("Haz antes el commit"), "{}", early.err);
+    desk.project.commit("key");
+    let told = desk.run(&["ignore", &id, "--reason", &format!("{key} es de ejemplo")]);
+    assert!(told.code == 2 && told.err.contains("repite la clave"), "{}", told.err);
+    assert!(!desk.project.root.join(file).exists());
+    let answer = desk.run(&["ignore", &id, "--reason", "Es de ejemplo"]);
+    assert_eq!(answer.code, 0, "{}", answer.err);
+    let text = fs::read_to_string(desk.project.root.join(file)).unwrap();
+    for text in [&text, &answer.out, &answer.err, &told.out, &told.err] {
+        assert!(!text.contains(&key[5..]) && !text.contains(&id), "{text}");
+    }
+    desk.project.git(&["checkout", "--quiet", "main"]);
+    desk.project.git(&["checkout", "--quiet", "--", "."]);
+    desk.project.commit("accepted");
+    desk.project.git(&["checkout", "--quiet", "work"]);
+    assert_eq!(desk.check(&["--changes"]).code, 0);
+    desk.project.write("a.py", format!("k = '{other}'\n"));
+    assert_eq!(desk.check(&["--changes"]).code, 1);
     desk.leaves_nothing_behind();
 }
 

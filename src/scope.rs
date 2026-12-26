@@ -11,10 +11,12 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
 use crate::Limits;
-use crate::config::{self, Source, Written, Wrong};
+use crate::config::{self, Applied, Source, Written, Wrong};
 use crate::content::{Change, Content, File, RepoPath, Version};
+use crate::dismissals::{self, Dismissals};
 use crate::git::{Entry, Kind, Repo};
 use crate::ignored::{self, Rules};
+use crate::module::Module;
 use crate::texts::{Problem, Reason};
 
 const COMPARISONS: usize = 100_000_000;
@@ -81,11 +83,22 @@ struct Collector<'a> {
     unreviewed: BTreeSet<Unreviewed>,
 }
 
+pub struct Collected {
+    pub scope: Scope,
+    pub config: Applied,
+    pub dismissals: Dismissals,
+}
+
+pub fn dismissals_in_folder(repo: &Repo, limits: &Limits) -> Result<Option<Vec<u8>>, Wrong> {
+    Collector::new(repo, limits).in_folder(dismissals::FILE, dismissals::LARGEST)
+}
+
 pub fn collect(
     folder: &Path,
     request: &Request,
+    modules: &[Arc<dyn Module>],
     limits: &Limits,
-) -> Result<(Scope, Written), Problem> {
+) -> Result<Collected, Problem> {
     let repo = Repo::find(folder, limits.git)?;
     let (only_changes, base) = match request {
         Request::Everything => (false, None),
@@ -97,7 +110,11 @@ pub fn collect(
     };
     let mut collector = Collector::new(&repo, limits);
     let mut scope = compare(&mut collector, &tree)?;
-    let written = collector.configuration(only_changes, base.as_ref())?;
+    let written = |file| collector.written(file, only_changes, base.as_ref());
+    let config = Applied::new(written((config::FILE, config::LARGEST))?, modules);
+    let accepted = written((dismissals::FILE, dismissals::LARGEST))?;
+    let proposed = collector.in_folder(dismissals::FILE, dismissals::LARGEST);
+    let dismissals = Dismissals::new(accepted, proposed, &repo);
     let [now_ignored, ignored] = collector.ignored(only_changes.then_some(&tree))?;
     scope.now_ignored = now_ignored;
     scope.ignored = ignored;
@@ -105,7 +122,7 @@ pub fn collect(
     scope.unreviewed.append(&mut collector.unreviewed);
     scope.only_changes = only_changes;
     scope.base = base;
-    Ok((scope, written))
+    Ok(Collected { scope, config, dismissals })
 }
 
 fn find_base(repo: &Repo, asked: Option<&OsStr>) -> Result<Option<Base>, Problem> {
@@ -259,7 +276,12 @@ impl<'a> Collector<'a> {
         Self { repo, limits, used: 0, unreviewed: BTreeSet::new() }
     }
 
-    fn configuration(&self, only_changes: bool, base: Option<&Base>) -> Result<Written, Problem> {
+    fn written(
+        &self,
+        (file, largest): (&str, u64),
+        only_changes: bool,
+        base: Option<&Base>,
+    ) -> Result<Written, Problem> {
         let (name, tip) = match base {
             Some(base) => (base.name.clone(), base.tip.clone()),
             None if only_changes => {
@@ -274,27 +296,27 @@ impl<'a> Collector<'a> {
                 Err(Problem::NoBase | Problem::SeveralBases(_)) => {
                     return Ok(Written {
                         source: Source::Folder,
-                        text: self.configuration_in_folder(),
+                        text: self.in_folder(file, largest),
                         other_in_folder: false,
                     });
                 }
                 Err(problem) => return Err(problem),
             },
         };
-        let entry = self.repo.entry(&tip, config::FILE)?;
-        let disk = self.read(&RepoPath::new(config::FILE), true);
+        let entry = self.repo.entry(&tip, file)?;
+        let disk = self.read(&RepoPath::new(file), true);
         let same = match &entry {
             Some(entry) => disk.is(entry),
             None => matches!(disk, Disk::Missing),
         };
         let text = match entry {
             None => Ok(None),
-            Some(entry) => self.configuration_in_base(entry)?.map(Some),
+            Some(entry) => self.in_base(entry, largest)?.map(Some),
         };
         Ok(Written { source: Source::Base(name), text, other_in_folder: !only_changes && !same })
     }
 
-    fn configuration_in_base(&self, entry: Entry) -> Result<Result<Vec<u8>, Wrong>, Problem> {
+    fn in_base(&self, entry: Entry, largest: u64) -> Result<Result<Vec<u8>, Wrong>, Problem> {
         let unread = |reason| Ok(Err(Wrong::Unread(Box::new(reason))));
         match entry.kind {
             Kind::File => {}
@@ -303,8 +325,8 @@ impl<'a> Collector<'a> {
         }
         match self.repo.sizes(&BTreeSet::from([entry.id.clone()]))?.get(&entry.id) {
             None => return unread(Reason::NotInClone),
-            Some(size) if *size > config::LARGEST => {
-                return unread(Reason::TooLarge(config::LARGEST));
+            Some(size) if *size > largest => {
+                return unread(Reason::TooLarge(largest));
             }
             Some(_) => {}
         }
@@ -312,13 +334,13 @@ impl<'a> Collector<'a> {
         blobs.remove(&entry.id).map_or_else(|| unread(Reason::NotInClone), |bytes| Ok(Ok(bytes)))
     }
 
-    fn configuration_in_folder(&self) -> Result<Option<Vec<u8>>, Wrong> {
-        match self.read(&RepoPath::new(config::FILE), false) {
+    fn in_folder(&self, file: &str, largest: u64) -> Result<Option<Vec<u8>>, Wrong> {
+        match self.read(&RepoPath::new(file), false) {
             Disk::Missing => Ok(None),
             Disk::Held { symlink: true, .. } => Err(Wrong::Link),
             Disk::Held { content, .. } => Ok(Some(content.bytes.clone())),
             Disk::Large { .. } | Disk::Unread(Reason::TooLarge(_)) => {
-                Err(Wrong::Unread(Box::new(Reason::TooLarge(config::LARGEST))))
+                Err(Wrong::Unread(Box::new(Reason::TooLarge(largest))))
             }
             Disk::Unread(reason) => Err(Wrong::Unread(Box::new(reason))),
         }

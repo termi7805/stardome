@@ -14,6 +14,7 @@ sha1 = "0.11"
 sha2 = "0.11"
 sys-locale = "0.3"
 toml = { version = "1", default-features = false, features = ["parse", "std"] }
+toml_datetime = { version = "1", default-features = false }
 
 [dev-dependencies]
 jsonschema = { version = "0.67", default-features = false }

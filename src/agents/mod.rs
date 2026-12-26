@@ -143,6 +143,16 @@ impl Fact {
         matches!(self, Self::File { kind, how, .. } if *kind == Kind::Plugin || *how == How::Linked)
     }
 
+    fn detail(&self) -> String {
+        match self {
+            Self::File { who, kind, .. } => format!("{who:?} {kind:?}"),
+            Self::Permit { who, rule, brief, .. } => format!("{who:?} {rule:?} {brief}"),
+            Self::WallGone { who, wall, subject, .. } => format!("{who:?} {wall:?} {subject:?}"),
+            Self::Installed(fact) => format!("installed {}", fact.detail()),
+            fact => format!("{fact:?}"),
+        }
+    }
+
     fn severity(&self) -> Severity {
         match self {
             Self::Hidden { severity, .. } | Self::Moved { severity, .. } => *severity,
@@ -178,6 +188,12 @@ impl Fact {
             Self::File { .. } => Severity::Low,
             _ => Severity::Medium,
         }
+    }
+}
+
+impl Mark {
+    fn detail(&self) -> String {
+        format!("{} {}", self.fact.detail(), self.seed)
     }
 }
 
@@ -293,6 +309,7 @@ impl Module for Agents {
 impl Agents {
     fn finding(&self, path: RepoPath, side: Side, mark: Mark) -> Finding {
         let (explanation, fix) = self.lang.agent(&mark.fact);
+        let detail = mark.detail();
         Finding {
             rule: mark.fact.rule().to_string(),
             severity: mark.fact.severity(),
@@ -300,6 +317,8 @@ impl Agents {
             explanation,
             fix: fix.to_string(),
             was: mark.was,
+            context: None,
+            detail,
         }
     }
 

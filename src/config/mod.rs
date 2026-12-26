@@ -7,7 +7,8 @@ use std::sync::Arc;
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
-use crate::content::{Change, RepoPath, Side, Version};
+use crate::content::{Change, File, RepoPath, Side, Version};
+use crate::dismissals;
 use crate::module::{Finding, Location, Module, Severity};
 use crate::texts::{Lang, Reason};
 use pattern::Pattern;
@@ -91,6 +92,13 @@ pub enum Wrong {
     AlwaysOn,
     OwnRules,
     OwnModule(String),
+    Missing(&'static str),
+    Version(String),
+    Date(String),
+    Severity(String),
+    Fingerprint(String),
+    Conflict,
+    Repeated,
 }
 
 pub enum Source {
@@ -264,7 +272,7 @@ impl Settings {
     }
 }
 
-fn owner(rule: &str) -> &str {
+pub fn owner(rule: &str) -> &str {
     rule.split_once('/').map_or(rule, |(module, _)| module)
 }
 
@@ -272,22 +280,38 @@ fn is_available(modules: Modules, name: &str) -> bool {
     modules.iter().any(|module| module.name() == name)
 }
 
-pub fn parse(bytes: &[u8], modules: Modules) -> Result<Settings, Vec<Mistake>> {
-    let whole = |bytes: &[u8]| bytes.iter().filter(|byte| **byte == b'\n').count() + 1;
-    if bytes.len() as u64 > LARGEST {
-        let what = Wrong::Unread(Box::new(Reason::TooLarge(LARGEST)));
+pub fn text(bytes: &[u8], largest: u64) -> Result<&str, Vec<Mistake>> {
+    if bytes.len() as u64 > largest {
+        let what = Wrong::Unread(Box::new(Reason::TooLarge(largest)));
         return Err(vec![Mistake { line: None, what }]);
     }
     let text = str::from_utf8(bytes).map_err(|error| {
-        let line = Some(whole(&bytes[..error.valid_up_to()]));
+        let line = Some(line_at(bytes, error.valid_up_to()));
         vec![Mistake { line, what: Wrong::NotText }]
     })?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let line = |at: usize| Some(whole(&text.as_bytes()[..at.min(text.len())]));
-    let table = DeTable::parse(text).map_err(|error| {
-        let line = error.span().and_then(|span| line(span.start));
-        vec![Mistake { line, what: Wrong::Syntax(error.message().to_string()) }]
-    })?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(text))
+}
+
+pub fn table(text: &str) -> Result<Spanned<DeTable<'_>>, Vec<Mistake>> {
+    DeTable::parse(text).map_err(|error| {
+        let line = error.span().map(|span| line_at(text.as_bytes(), span.start));
+        let written = line.and_then(|line| text.lines().nth(line - 1)).unwrap_or_default();
+        let conflict = ["<<<<<<<", "=======", ">>>>>>>", "|||||||"];
+        let what = match conflict.iter().any(|mark| written.starts_with(mark)) {
+            true => Wrong::Conflict,
+            false => Wrong::Syntax(error.message().to_string()),
+        };
+        vec![Mistake { line, what }]
+    })
+}
+
+pub fn line_at(bytes: &[u8], at: usize) -> usize {
+    bytes[..at.min(bytes.len())].iter().filter(|byte| **byte == b'\n').count() + 1
+}
+
+pub fn parse(bytes: &[u8], modules: Modules) -> Result<Settings, Vec<Mistake>> {
+    let text = text(bytes, LARGEST)?;
+    let table = table(text)?;
     let mut reader = Reader { text, modules, wrong: Vec::new() };
     let settings = reader.settings(table.get_ref());
     if reader.wrong.is_empty() {
@@ -295,7 +319,9 @@ pub fn parse(bytes: &[u8], modules: Modules) -> Result<Settings, Vec<Mistake>> {
     }
     reader.wrong.sort_by_key(|(at, _)| *at);
     let mistakes = reader.wrong.into_iter();
-    Err(mistakes.map(|(at, what)| Mistake { line: line(at), what }).collect())
+    Err(mistakes
+        .map(|(at, what)| Mistake { line: Some(line_at(text.as_bytes(), at)), what })
+        .collect())
 }
 
 struct Reader<'a> {
@@ -380,7 +406,7 @@ impl Reader<'_> {
         let known = MODULES.contains(&name) || is_available(self.modules, name);
         match (known, name) {
             (true, _) => {}
-            (false, NAME) => self.wrong.push((at, Wrong::AlwaysOn)),
+            (false, NAME | dismissals::NAME) => self.wrong.push((at, Wrong::AlwaysOn)),
             (false, _) => self.wrong.push((at, Wrong::Module(name.to_string()))),
         }
         known
@@ -388,7 +414,7 @@ impl Reader<'_> {
 
     fn is_rule(&mut self, rule: &str, at: usize) -> bool {
         let name = owner(rule);
-        if name == NAME {
+        if [NAME, dismissals::NAME].contains(&name) {
             self.wrong.push((at, Wrong::AlwaysOn));
             return false;
         }
@@ -457,10 +483,17 @@ impl Reader<'_> {
     }
 }
 
-pub fn review(change: &Change, modules: Modules, lang: Lang) -> Option<Finding> {
-    let path = RepoPath::new(FILE);
-    let before = change.file(Side::Before, &path).and_then(|file| file.before.as_ref());
-    let file = change.file(Side::After, &path);
+pub struct Edited<'a> {
+    pub how: How,
+    pub side: Side,
+    pub file: Option<&'a File>,
+    pub before: Option<&'a Arc<Version>>,
+    pub after: Option<&'a Arc<Version>>,
+}
+
+pub fn edited<'a>(change: &'a Change, path: &RepoPath) -> Option<Edited<'a>> {
+    let before = change.file(Side::Before, path).and_then(|file| file.before.as_ref());
+    let file = change.file(Side::After, path);
     let after = file.and_then(|file| file.after.as_ref());
     let (how, side) = match (before, after) {
         (None, None) => return None,
@@ -468,6 +501,12 @@ pub fn review(change: &Change, modules: Modules, lang: Lang) -> Option<Finding> 
         (Some(_), Some(_)) => (How::Changed, Side::After),
         (Some(_), None) => (How::Removed, Side::Before),
     };
+    Some(Edited { how, side, file, before, after })
+}
+
+pub fn review(change: &Change, modules: Modules, lang: Lang) -> Option<Finding> {
+    let path = RepoPath::new(FILE);
+    let Edited { how, side, file, before, after } = edited(change, &path)?;
     let read = |version: Option<&Arc<Version>>| match version {
         None => Ok(Settings::default()),
         Some(version) if version.symlink => Err(vec![Mistake { line: None, what: Wrong::Link }]),
@@ -495,7 +534,16 @@ pub fn review(change: &Change, modules: Modules, lang: Lang) -> Option<Finding> 
     let (explanation, fix) = lang.configuration_changed(&Fact { how, lowered, mistakes, missing });
     let location = Location { path, side, range };
     let (rule, fix) = (rule.to_string(), fix.to_string());
-    Some(Finding { rule, severity, location, explanation, fix, was: None })
+    Some(Finding {
+        rule,
+        severity,
+        location,
+        explanation,
+        fix,
+        was: None,
+        context: None,
+        detail: String::new(),
+    })
 }
 
 #[cfg(test)]

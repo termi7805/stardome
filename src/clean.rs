@@ -47,7 +47,7 @@ pub fn path(source: &[u8]) -> String {
     if clean.is_empty() || clean.contains(ambiguous) { format!("\"{clean}\"") } else { clean }
 }
 
-fn deceives(character: char) -> bool {
+pub fn deceives(character: char) -> bool {
     character.is_control()
         || matches!(character,
             '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'

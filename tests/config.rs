@@ -470,7 +470,7 @@ fn written_rules(folder: &Path, names: &[&str], rules: &mut BTreeSet<String>) {
 fn every_rule_is_explained() {
     let modules = stardome::modules(Lang::Es);
     let mut names: Vec<_> = modules.iter().map(|module| module.name()).collect();
-    names.push("configuracion");
+    names.extend(["configuracion", "dismissals"]);
     let mut written = BTreeSet::new();
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     written_rules(&source, &names, &mut written);

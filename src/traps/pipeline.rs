@@ -221,13 +221,17 @@ fn commands(found: &mut Pipeline, line: &Line) {
             };
             let conditional = piece.trim_start().starts_with("if ");
             if quiet && !conditional && matches!(after, "||" | ";") {
-                let fact =
-                    Fact::StepVoided { what: shorten(text.as_bytes()), serious: kind.is_serious() };
+                let fact = Fact::StepVoided {
+                    what: shorten(text.as_bytes()),
+                    serious: kind.is_serious(),
+                    step: None,
+                };
                 found.add(fact, line, "quiet");
             }
             let flags = ["--exit-zero", "--passWithNoTests", "--pass-with-no-tests"];
             if piece.split_whitespace().any(|word| flags.contains(&word)) {
-                let fact = Fact::StepVoided { what: shorten(text.as_bytes()), serious: false };
+                let fact =
+                    Fact::StepVoided { what: shorten(text.as_bytes()), serious: false, step: None };
                 found.add(fact, line, "flag");
             }
         }
@@ -240,7 +244,8 @@ fn commands(found: &mut Pipeline, line: &Line) {
         let hooks_off = piece.contains("core.hooksPath /dev/null")
             || piece.split_whitespace().any(|word| word == "HUSKY=0");
         if hook || hooks_off {
-            let fact = Fact::StepVoided { what: shorten(text.as_bytes()), serious: false };
+            let fact =
+                Fact::StepVoided { what: shorten(text.as_bytes()), serious: false, step: None };
             found.add(fact, line, "hooks");
         }
     }
@@ -442,7 +447,8 @@ fn step(found: &mut Pipeline, lines: &[Line], at: usize) {
     let serious = checks.iter().any(|check| check.is_serious());
     let end = lines[at.max(first + 1).min(last - 1)].range.end;
     let range = lines[first].range.start..end.max(line.range.end);
-    let fact = Fact::StepVoided { what: shorten(text.as_bytes()), serious };
+    let step = Some(lines[first].range.start..lines[last - 1].range.end);
+    let fact = Fact::StepVoided { what: shorten(text.as_bytes()), serious, step };
     found.marks.push(Mark { fact, text: digest(text), at: line.range.start, range, was: None });
 }
 
