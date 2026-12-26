@@ -98,6 +98,25 @@ fn a_permission_is_measured_by_what_it_gives() {
 }
 
 #[test]
+fn many_similar_permissions_are_shown_together() {
+    let rules = ["Bash(npm run lint)", "Bash", "Bash(npm test)", "Bash(git log *)"];
+    let show = |rules: &[&str]| {
+        let project = Project::with(&[("a.txt", "a\n")]);
+        project.write(SETTINGS, allow(rules));
+        project.check(&["--changes"], &support::own(Lang::En)).out
+    };
+    let text = show(&rules);
+    let rule = "stardome:agents/widened-permission";
+    assert_eq!(text.matches(rule).count(), 2, "{text}");
+    assert!(text.contains(&format!("{SETTINGS}  {rule}  ×3")), "{text}");
+    assert_eq!(text.matches("id: ").count(), 4, "{text}");
+    for rule in ["npm run lint", "npm test", "git log *"] {
+        assert!(text.contains(rule), "{text}");
+    }
+    assert_eq!(show(&rules[..3]).matches(rule).count(), 3);
+}
+
+#[test]
 fn only_what_is_new_is_told() {
     let before = allow(&["Bash(ls *)", "Bash(git log *)"]);
     let after = allow(&["Bash(ls *)", "Bash", "Bash(git log *)"]);

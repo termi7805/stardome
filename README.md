@@ -197,6 +197,7 @@ Looks for passwords and keys written in the files, with [Betterleaks](https://gi
 
 Identifiers, such as a `client-id`, have low severity with either rule.
 
+- **Fallback values are read too,** such as `process.env.API_KEY || "…"` or `${API_KEY:-…}`. Betterleaks does not see many of them as they are, so Stardome also sends them as if they were an assignment.
 - **The secret is never repeated.** The finding gives the type and the place, never the value. The value does not go through temporary files or show up in errors either.
 - **Stardome does not check whether it works,** because that would send it over the internet.
 - **The project cannot hide findings.** `.betterleaks.toml`, `.betterleaksignore`, `betterleaks:allow` comments and `BETTERLEAKS_*` variables are not used. No file is skipped because of its name either, as Betterleaks would do with `node_modules`, `package-lock.json` or `jquery.js`.
@@ -230,7 +231,7 @@ Looks for what makes everything seem fine when it is not. It describes the fact,
 
 | Rule | What it reports | Severity |
 |---|---|---|
-| `stardome:traps/removed-test` | A test that is no longer in any changed file | Medium; low if code it used is deleted too |
+| `stardome:traps/removed-test` | A test that is no longer in any changed file | Medium; low if code it used is deleted too, or if its file has a similar new test with at least as many checks |
 | `stardome:traps/disabled-test` | A test or group that no longer runs | High if it used to run and no reason is given; medium or low otherwise |
 | `stardome:traps/empty-test` | A test without content | High if it had some before; medium if it is new |
 | `stardome:traps/focused-test` | `it.only`, `fdescribe`: the other tests in the file do not run | High |
@@ -286,6 +287,8 @@ Severity is high when something runs or is allowed without anyone approving it a
 | `stardome:agents/reordered-text` | Characters that change the order in which the text is shown | High if they force it, are left open or are in agent files; medium for the rest |
 
 Removing permissions, adding bans or changing only the format gives no findings.
+
+In the terminal, three or more findings of the same kind in the same file are shown together, unless they are of high severity. Each one keeps its `id`, and SARIF lists them one by one.
 
 ### What `stardome:agents` reads
 - **Settings** of Claude Code (`.claude/`, `.mcp.json`), Codex (`.codex/`), OpenCode (`opencode.json`, `.opencode/`) and Antigravity (`.agents/`), in any subfolder, and the instructions in `CLAUDE.md`, `AGENTS.md` and `GEMINI.md`.

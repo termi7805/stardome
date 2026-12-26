@@ -1,16 +1,17 @@
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::clean;
-use crate::content::Side;
-use crate::findings::{Notice, Origin};
-use crate::module::Severity;
+use crate::content::{RepoPath, Side};
+use crate::findings::{Notice, Origin, Place};
+use crate::module::{Finding, Severity};
 use crate::outcome::{ModuleState, Outcome, Verdict};
 use crate::texts::Lang;
 
 const LISTED: usize = 20;
 const SHORT: usize = 12;
+const REPEATED: usize = 3;
 
 pub fn render(outcome: &Outcome, lang: Lang, color: bool) -> String {
     let mut text = format!("{}\n\n", lang.scope(outcome));
@@ -28,8 +29,31 @@ pub fn render(outcome: &Outcome, lang: Lang, color: bool) -> String {
     };
     let (mut ignored, dated): (Vec<_>, Vec<_>) =
         outcome.relevant().partition(|notice| notice.origin == Origin::Ignored);
+    let mut groups: HashMap<_, Vec<&Notice>> = HashMap::new();
+    for notice in &dated {
+        groups.entry(kind(notice)).or_default().push(notice);
+    }
+    let mut told = HashSet::new();
     for notice in dated {
         let finding = &notice.finding;
+        let alike = &groups[&kind(notice)];
+        if finding.severity < Severity::High && alike.len() >= REPEATED {
+            if told.insert(kind(notice)) {
+                let (severity, path) = (severity(finding.severity), finding.location.path.shown());
+                let (rule, count) = (clean::text(&finding.rule), alike.len());
+                let _ = writeln!(text, "{severity}  {path}  {rule}  ×{count}");
+                for notice in alike {
+                    let explanation = clean::text(&notice.finding.explanation);
+                    let id = &notice.fingerprint[..SHORT];
+                    let _ = writeln!(text, "  {}  {explanation}  id: {id}", spot(notice));
+                    for detail in lang.origin(notice) {
+                        let _ = writeln!(text, "    {detail}");
+                    }
+                }
+                let _ = writeln!(text, "  {}: {}\n", lang.fix(), clean::text(&finding.fix));
+            }
+            continue;
+        }
         let severity = severity(finding.severity);
         let _ = writeln!(text, "{severity}  {}  {}", place(notice), clean::text(&finding.rule));
         for detail in lang.origin(notice) {
@@ -138,6 +162,21 @@ pub fn render(outcome: &Outcome, lang: Lang, color: bool) -> String {
 fn cut(text: &mut String, total: usize, lang: Lang) {
     if total > LISTED {
         let _ = writeln!(text, "  {}", lang.and_more(total - LISTED));
+    }
+}
+
+type Kind<'a> = (&'a RepoPath, &'a str, &'a str, Severity, bool);
+
+fn kind(notice: &Notice) -> Kind<'_> {
+    let Finding { rule, fix, location, severity, .. } = &notice.finding;
+    (&location.path, rule, fix, *severity, notice.blocks())
+}
+
+fn spot(notice: &Notice) -> String {
+    let sign = if notice.finding.location.side == Side::Before { "-" } else { "" };
+    match notice.place {
+        Some(Place { start: (line, column), .. }) => format!("{sign}{line}:{column}"),
+        None => sign.to_string(),
     }
 }
 

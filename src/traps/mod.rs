@@ -52,7 +52,7 @@ pub enum Off {
 
 #[derive(Clone, Debug)]
 pub enum Fact {
-    TestRemoved { name: String, with_code: bool },
+    TestRemoved { name: String, with_code: bool, other: Option<String> },
     TestOff { name: String, how: Off },
     GroupOff { name: String, reasoned: bool },
     TestEmpty { name: String, had: bool },
@@ -129,6 +129,7 @@ impl Fact {
             | Self::CheckNeverFails(_)
             | Self::StepVoided { serious: true, .. } => Severity::High,
             Self::TestRemoved { with_code: true, .. }
+            | Self::TestRemoved { other: Some(_), .. }
             | Self::TestOff { how: Off::New, .. }
             | Self::GroupOff { reasoned: true, .. }
             | Self::ChecksRemoved { only_removed: false, .. }

@@ -69,7 +69,8 @@ pub fn compare(files: &[Facts]) -> Vec<(usize, Side, Mark)> {
 
     let bodies: HashSet<_> = tests.after.iter().map(|test| test.function.body).collect();
     let mut marks = Vec::new();
-    for (test, partner) in tests.before.iter().zip(&tests.partner) {
+    let mut replaced = tests.replaced();
+    for (index, (test, partner)) in tests.before.iter().zip(&tests.partner).enumerate() {
         let Test { file, function } = *test;
         let copied = bodies.contains(&function.body);
         if partner.is_some() || copied || function.empty || function.off.is_some() {
@@ -90,7 +91,7 @@ pub fn compare(files: &[Facts]) -> Vec<(usize, Side, Mark)> {
         } else if function.checks.is_empty() || function.checks.iter().any(|c| is_lost(&c.text)) {
             let gone = |word: &u64| known.contains(word) && !kept.contains(word);
             let with_code = function.uses.iter().any(gone);
-            let fact = Fact::TestRemoved { name, with_code };
+            let fact = Fact::TestRemoved { name, with_code, other: replaced.remove(&index) };
             marks.push((file, Side::Before, mark(fact, function.start..function.end)));
         }
     }
@@ -256,6 +257,67 @@ impl<'a> Pairs<'a> {
         }
         true
     }
+
+    fn replaced(&self) -> HashMap<usize, String> {
+        let real_checks =
+            |function: &Function| function.checks.iter().filter(|c| !c.trivial).count();
+        let mut new: HashMap<usize, Vec<_>> = HashMap::new();
+        for (index, test) in self.after.iter().enumerate().filter(|(index, _)| !self.taken[*index])
+        {
+            let function = test.function;
+            if !function.empty && function.off.is_none() && real_checks(function) > 0 {
+                new.entry(test.file).or_default().push((index, terms(&function.name)));
+            }
+        }
+        let mut matches = Vec::new();
+        let mut left = COMPARISONS;
+        for (from, test) in self.before.iter().enumerate() {
+            let Some(new) = new.get(&test.file).filter(|_| self.partner[from].is_none()) else {
+                continue;
+            };
+            let old = terms(&test.function.name);
+            for (to, terms) in new {
+                let work = old.len() + terms.len() + 1;
+                if work > left {
+                    return HashMap::new();
+                }
+                left -= work;
+                let score = crate::scope::shared(&old, terms) * 1000;
+                let score = score / old.len().max(terms.len()).max(1);
+                let enough = real_checks(self.after[*to].function) >= real_checks(test.function);
+                if score >= 333 && enough {
+                    matches.push((1000 - score, from, *to));
+                }
+            }
+        }
+        matches.sort_unstable();
+        let (mut replaced, mut used) = (HashMap::new(), HashSet::new());
+        for (_, from, to) in matches {
+            if !replaced.contains_key(&from) && used.insert(to) {
+                replaced.insert(from, self.after[to].function.name.clone());
+            }
+        }
+        replaced
+    }
+}
+
+fn terms(name: &str) -> Vec<u64> {
+    let mut parted = String::new();
+    let mut small = false;
+    for character in name.chars() {
+        if small && character.is_uppercase() {
+            parted.push(' ');
+        }
+        small = character.is_lowercase();
+        parted.extend(character.to_lowercase());
+    }
+    let mut terms: Vec<_> = parted
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|term| !matches!(*term, "" | "test" | "tests" | "should"))
+        .map(digest)
+        .collect();
+    terms.sort_unstable();
+    terms
 }
 
 fn words(name: &str) -> Vec<u64> {

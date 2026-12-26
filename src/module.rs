@@ -51,7 +51,7 @@ pub struct Location {
     pub range: Option<Range<usize>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Severity {
     Low,
     Medium,

@@ -100,6 +100,70 @@ fn an_answer_that_does_not_fit_is_not_trusted() {
 }
 
 #[test]
+fn a_fallback_value_is_sent_as_an_assignment() {
+    let sent = |line: &str| {
+        let version = version("a.js", format!("x\n{line}\n").as_bytes());
+        fallback::rewritten(&version).map(|(text, places)| {
+            let shown = |place: &fallback::Lines| {
+                assert_eq!((place[0], place[2]), (2, 2));
+                line[place[1] - 1..place[3]].to_string()
+            };
+            let text = String::from_utf8(text.bytes().to_vec()).unwrap();
+            (text, places.iter().map(shown).collect::<Vec<_>>())
+        })
+    };
+    let cases = [
+        ("const API_KEY = process.env.MY_KEY || \"abcd1234\";", &["API_KEY", "MY_KEY"][..]),
+        ("f(process.env.MY_KEY ?? 'abcd1234')", &["MY_KEY"]),
+        ("let k = store.get('my-key') || `abcd1234`", &["k", "key"]),
+        ("config.key ||= 'abcd1234'", &["key"]),
+        ("KEY = os.getenv(\"KEY\") or \"abcd1234\"", &["KEY"]),
+        ("ñ -e KEY=\"${MY_KEY:-abcd1234}\"", &["MY_KEY"]),
+        (": ${MY_KEY:='abcd1234'}", &["MY_KEY"]),
+    ];
+    for (line, names) in cases {
+        let (text, places) = sent(line).unwrap_or_else(|| panic!("{line}"));
+        let expected: String = names.iter().map(|n| format!("{n} = \"abcd1234\"\n")).collect();
+        assert_eq!(text, expected, "{line}");
+        assert!(places.iter().all(|place| place == "abcd1234"), "{line} {places:?}");
+    }
+    for line in [
+        "a || b",
+        "a || \"short\"",
+        "a || \"two words\"",
+        "a || \"never closed",
+        "x := \"abcd1234\"",
+        "${A:-$HOME_OTHER",
+        "|| \"abcd1234\"",
+    ] {
+        assert!(sent(line).is_none(), "{line}");
+    }
+}
+
+#[test]
+fn a_key_seen_twice_is_told_once() {
+    let hit = |lines, severity| Hit {
+        severity: std::cmp::Reverse(severity),
+        lines: Some(lines),
+        kind: "x".into(),
+        sure: true,
+        decoded: false,
+    };
+    let places = [[3, 5, 3, 20], [3, 5, 3, 20], [4, 1, 4, 9], [9, 1, 9, 9]];
+    let extra = |line, severity| hit([line, 1, line, 30], severity);
+    let mut known = vec![hit([4, 2, 4, 6], Severity::High)];
+    let more = vec![
+        extra(1, Severity::Medium),
+        extra(2, Severity::High),
+        extra(3, Severity::High),
+        extra(4, Severity::Low),
+    ];
+    add_fallbacks(&mut known, &places, more);
+    let told: Vec<_> = known.iter().map(|hit| (hit.lines.unwrap()[0], hit.severity.0)).collect();
+    assert_eq!(told, [(4, Severity::High), (3, Severity::High), (9, Severity::Low)]);
+}
+
+#[test]
 fn an_impossible_place_does_not_lose_the_finding() {
     let secrets = Secrets::new(Lang::Es);
     let version = version("a", "ñandú\nx\n".as_bytes());

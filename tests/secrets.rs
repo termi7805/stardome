@@ -209,7 +209,25 @@ fn what_is_not_read_is_said() {
 
 #[test]
 #[ignore = "needs the real Betterleaks in the PATH"]
-fn the_real_tool_finds_what_the_project_tries_to_hide() {
+fn the_real_tool_finds_a_key_used_as_a_fallback() {
+    let keys: Vec<_> = (0..3).map(|_| random(40)).collect();
+    let project = Project::with(&[("a.js", "a\n")]);
+    project.write("a.js", format!("const API_KEY = process.env.API_KEY || \"{}\";\n", keys[0]));
+    project.write("b.sh", format!("run -e API_KEY=\"${{API_KEY:-{}}}\"\n", keys[1]));
+    project.write("c.js", format!("const API_KEY = \"{}\";\n", keys[2]));
+    project.write("d.js", "const TOKEN_URL = process.env.TOKEN_URL || \"http://localhost\";\n");
+    let desk = Desk::new(project, "");
+    fs::remove_file(desk.project.home.path().join("bin/betterleaks")).unwrap();
+    let log = desk.sarif(&["--changes"]);
+    let found: Vec<_> = results(&log).into_iter().map(|(_, path, line)| (path, line)).collect();
+    assert_eq!(found, ["a.js", "b.sh", "c.js"].map(|path| (path.to_string(), 1)));
+    assert!(keys.iter().all(|key| !log.to_string().contains(&key[5..25])));
+    desk.leaves_nothing_behind();
+}
+
+#[test]
+#[ignore = "needs the real Betterleaks in the PATH"]
+fn the_real_tool_finds_what_tool_finds_what_the_project_tries_to_hide() {
     let token = format!("{}{}", "gh", "p_") + &random(36);
     let line = format!("const ñ = 'é', t = '{token}'; // betterleaks:allow gitleaks:allow\n");
     let begin = format!("-----BEGIN RSA {}-----", "PRIVATE KEY");

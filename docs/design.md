@@ -117,6 +117,7 @@ Stardome sends it the files through standard input, as if they were a Git change
 - **Without its environment.** It receives no variables, and starts in the folder where it is installed, not in the project.
 - **Without network.** Version 2 only checks whether secrets work if it is asked to. Even so, it is told not to with `--validate=false` and `--analyze=false`.
 - **Stardome checks that it has read everything.** It must say that it has finished and give the same number of findings and bytes that were sent to it. If something does not add up, the module fails and the review is incomplete.
+- **Fallback values go twice.** Each file with values such as `a || "…"` or `${A:-…}` is followed by another one that only has those values, written as `A = "…"`. The findings are taken back to their place in the first one, and a value seen in both is reported once.
 - **Only the type and the position are used.** The rest of its answer, which includes the secret, is discarded in memory. Its `--redact` option is of no use: it leaves base64-encoded secrets in sight and can mask pieces of other fields.
 
 To move to another version, update the sums in `src/secrets/tool.rs` and pass the test with the real program in the `PATH`: `cargo test --test secrets -- --ignored`.
