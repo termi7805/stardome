@@ -13,6 +13,9 @@ const STACK: usize = 8 << 20;
 
 pub trait Module: Send + Sync {
     fn name(&self) -> &str;
+    fn reads_ignored(&self) -> bool {
+        false
+    }
     fn review(&self, change: &Change, deadline: Instant) -> Result<Report, String>;
 }
 

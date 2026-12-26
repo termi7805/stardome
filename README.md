@@ -37,9 +37,19 @@ Sin `--base`, la rama base es la primera de estas que exista:
 Si no hay ninguna, o existen las dos de un mismo paso, Stardome lo dice y pide `--base`. Sin ningún commit, todo cuenta como nuevo.
 
 No cuentan como cambio:
-- Los archivos ignorados por Git.
+- Los archivos ignorados por Git, salvo [la configuración de agentes](#configuración-que-git-ignora).
 - Los cambios que solo tocan los finales de línea o los permisos del archivo.
 - Las otras carpetas de trabajo (`git worktree`) del mismo repositorio, que se revisan por su cuenta.
+
+### Configuración que Git ignora
+Los permisos que se van concediendo a un agente suelen acabar en un archivo ignorado, como `.claude/settings.local.json`. Stardome también lo revisa, con `--changes` y en el proyecto entero. Como Git no guarda su versión anterior, no se sabe cuándo se añadió cada cosa:
+
+- **Lo normal:** todo lo que haya sale en cada revisión, en un apartado propio, y **no bloquea**. Tampoco se puede dar por visto. Los avisos altos salen siempre todos.
+- **Si el archivo se ignora desde este cambio** (porque cambia un `.gitignore`, o porque antes estaba en Git), cuenta como nuevo y puede bloquear. Si Git tiene una versión anterior, se compara con ella.
+
+En SARIF, estos avisos llevan `ignored: true` en `properties`, y el mensaje lo explica.
+
+Se buscan los archivos del módulo [`agentes`](#módulo-agentes) en las carpetas del proyecto que no están ignoradas, y dentro de las carpetas de agentes aunque lo estén, hasta 100 000 archivos. Si se llega al límite, sale en «Sin revisar».
 
 ### Códigos de salida
 | Código | Resultado |
@@ -122,12 +132,14 @@ Quitar permisos, añadir prohibiciones o cambiar solo el formato no da avisos.
 - **Configuración** de Claude Code (`.claude/`, `.mcp.json`), Codex (`.codex/`), OpenCode (`opencode.json`, `.opencode/`) y Antigravity (`.agents/`), en cualquier subcarpeta, y las instrucciones `CLAUDE.md`, `AGENTS.md` y `GEMINI.md`.
 - **Texto oculto:** todos los archivos de texto. Los emojis, el persa, el árabe, el hebreo, las lenguas de la India o el tailandés usan algunos de esos caracteres con normalidad, y eso no se señala.
 
-El texto oculto se enseña con su código, como `[U+202E]`, y no se descifra: el informe también lo puede leer un agente. De las claves y contraseñas de la configuración sale el nombre, no el valor.
+El texto oculto se enseña con su código, como `[U+202E]`, y no se descifra: el informe también lo puede leer un agente. De las claves y contraseñas de la configuración sale el nombre, no el valor. En las órdenes permitidas se tapan las que se reconocen por su nombre, su forma o su opción; una contraseña suelta y corta puede no reconocerse.
 
 Una configuración con errores, con claves repetidas, de más de 1 MiB o que es un enlace sale en «Sin revisar».
 
 ### Qué se le escapa
-- La configuración que Git ignora, como suele pasar con `.claude/settings.local.json`: los permisos que se añadan ahí no se ven ([#21](https://github.com/termi7805/stardome/issues/21)).
+- Un permiso nuevo en un archivo que Git ya ignoraba se ve, pero no bloquea ni se distingue de los que ya estaban.
+- La configuración dentro de otra carpeta ignorada entera, como `node_modules/x/.claude/` o `tools/.claude/` si se ignora `tools`.
+- En los archivos ignorados, que haya instrucciones o programas de hooks: solo se señala lo que permiten y el texto oculto. Los programas de las habilidades no se leen.
 - Unas instrucciones dañinas escritas a la vista: avisa de que el archivo ha cambiado, no de lo que dice.
 - Un programa que usa un hook y está fuera de las carpetas del agente, o un archivo que se incluye con `@`.
 - Lo que ya permitan la configuración personal o archivos que no han cambiado. Tampoco sabe si una prohibición quitada sigue en uno de ellos: avisa sin necesidad.

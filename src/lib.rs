@@ -3,6 +3,7 @@ mod clean;
 mod content;
 mod findings;
 mod git;
+mod ignored;
 mod module;
 mod outcome;
 mod sarif;
@@ -33,6 +34,7 @@ pub const COULD_NOT_START: u8 = 2;
 pub struct Limits {
     pub file: u64,
     pub total: u64,
+    pub ignored: usize,
     pub module: Duration,
     pub git: Duration,
 }
@@ -42,6 +44,7 @@ impl Default for Limits {
         Self {
             file: 10 << 20,
             total: 256 << 20,
+            ignored: 100_000,
             module: Duration::from_secs(120),
             git: Duration::from_secs(120),
         }
@@ -89,7 +92,7 @@ fn execute(
         Order::Version => (format!("stardome {}\n", env!("CARGO_PKG_VERSION")), 0),
         Order::Check { request, sarif } => {
             let scope = scope::collect(folder, &request, limits)?;
-            let progress = console.lang.progress(scope.worktree.files.len(), modules.len());
+            let progress = console.lang.progress(scope.files(), modules.len());
             let _ = writeln!(console.err, "{progress}");
             let outcome = outcome::review(scope, modules, limits.module);
             let text = if sarif {

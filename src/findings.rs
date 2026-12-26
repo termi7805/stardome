@@ -4,7 +4,7 @@ use std::ops::Range;
 use sha2::{Digest, Sha256};
 
 use crate::content::{Change, RepoPath, Side, Version};
-use crate::module::{Finding, Location};
+use crate::module::{Finding, Location, Severity};
 use crate::scope::hex;
 
 const NEARBY: usize = 2048;
@@ -16,8 +16,24 @@ pub struct Notice {
     pub place: Option<Place>,
     pub fingerprint: String,
     pub new: Option<bool>,
-    pub staged: bool,
+    pub origin: Origin,
     anchor: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Current,
+    Staged,
+    NowIgnored,
+    Ignored,
+}
+
+impl Notice {
+    pub fn blocks(&self) -> bool {
+        self.finding.severity == Severity::High
+            && self.new != Some(false)
+            && self.origin != Origin::Ignored
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -40,8 +56,8 @@ pub fn prepare(found: Vec<(String, Finding)>, change: &Change) -> Vec<Notice> {
             let range = location.range.clone();
             let place = version.zip(range).map(|(version, range)| place(version, &range));
             let anchor = anchor(&finding, version.map(|version| &**version));
-            let fingerprint = String::new();
-            Notice { module, finding, place, fingerprint, new: None, staged: false, anchor }
+            let (fingerprint, origin) = (String::new(), Origin::Current);
+            Notice { module, finding, place, fingerprint, new: None, origin, anchor }
         })
         .collect();
     notices.sort_by(|one, other| {
@@ -140,13 +156,13 @@ impl Closeness {
     }
 }
 
-pub fn add_staged(notices: &mut Vec<Notice>, staged: Vec<Notice>) {
+pub fn add(notices: &mut Vec<Notice>, more: Vec<Notice>, origin: Origin) {
     let identity = |notice: &Notice| {
         (notice.finding.location.path.clone(), notice.fingerprint.clone(), notice.new)
     };
     let known: HashSet<_> = notices.iter().map(identity).collect();
-    let only_staged = staged.into_iter().filter(|notice| !known.contains(&identity(notice)));
-    notices.extend(only_staged.map(|notice| Notice { staged: true, ..notice }));
+    let more = more.into_iter().filter(|notice| !known.contains(&identity(notice)));
+    notices.extend(more.map(|notice| Notice { origin, ..notice }));
     notices.sort_by(|one, other| order(one).cmp(&order(other)));
 }
 

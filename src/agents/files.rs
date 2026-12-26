@@ -52,20 +52,30 @@ impl Kind {
     }
 }
 
+fn owner(part: &str) -> Option<Who> {
+    Some(match part {
+        ".claude" => Who::Claude,
+        ".codex" => Who::Codex,
+        ".opencode" => Who::OpenCode,
+        ".agents" => Who::Several,
+        ".agent" | "_agents" | "_agent" | ".gemini" => Who::Antigravity,
+        _ => return None,
+    })
+}
+
+pub fn is_folder(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let mut parts = path.split('/');
+    !parts.clone().any(|part| part == "node_modules")
+        && (parts.any(|part| owner(part).is_some())
+            || matches!(name, ".claude-plugin" | ".codex-plugin" | "hooks"))
+}
+
 pub fn place(path: &str) -> Option<Place> {
     let path = path.to_ascii_lowercase();
     let parts: Vec<_> = path.split('/').collect();
     let (name, folders) = parts.split_last()?;
-    let owner = |part: &str| {
-        Some(match part {
-            ".claude" => Who::Claude,
-            ".codex" => Who::Codex,
-            ".opencode" => Who::OpenCode,
-            ".agents" => Who::Several,
-            ".agent" | "_agents" | "_agent" | ".gemini" => Who::Antigravity,
-            _ => return None,
-        })
-    };
     let found = folders.iter().rposition(|part| owner(part).is_some());
     let base = folders[..found.unwrap_or(folders.len())].join("/");
     let tell = |who, kind| Some(Place { who, kind, base: base.clone(), installed: false });

@@ -5,6 +5,7 @@ pub fn command(text: &str) -> String {
     let mut shown = String::new();
     let mut length = 0;
     let mut mask_next = false;
+    let mut flag = None;
     for word in text.split_whitespace() {
         if length > 0 {
             shown.push(' ');
@@ -21,6 +22,9 @@ pub fn command(text: &str) -> String {
         } else if let Some(at) = core.find(['=', ':']).filter(|at| is_secret_name(&core[..*at])) {
             mask_next = at + 1 == core.len();
             format!("{}…", &core[..=at])
+        } else if let Some(flag) = flag.filter(|flag| core.starts_with(flag)) {
+            mask_next = core == flag;
+            format!("{flag}…")
         } else if mask_next && !scheme || looks_secret(core) {
             mask_next = false;
             "…".to_string()
@@ -28,6 +32,7 @@ pub fn command(text: &str) -> String {
             mask_next = scheme || core == "-u" || (core.starts_with('-') && is_secret_name(core));
             word.chars().take(LONGEST).collect()
         };
+        flag = password_flag(core).or(flag);
         length += piece.chars().count() + 1;
         shown += &piece;
     }
@@ -53,10 +58,18 @@ pub fn name(text: &str) -> String {
     if looks_secret(text) { "…".to_string() } else { text.chars().take(80).collect() }
 }
 
+fn password_flag(program: &str) -> Option<&'static str> {
+    match program.rsplit('/').next()? {
+        "sshpass" | "mysql" | "mysqldump" | "mysqladmin" | "mariadb" => Some("-p"),
+        "redis-cli" => Some("-a"),
+        _ => None,
+    }
+}
+
 fn is_secret_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let parts = ["token", "secret", "passw", "pwd", "apikey", "api-key", "auth", "cred", "cookie"];
-    name.ends_with("key") || parts.iter().any(|part| name.contains(part))
+    name.ends_with("key") || name.ends_with("pass") || parts.iter().any(|part| name.contains(part))
 }
 
 fn looks_secret(word: &str) -> bool {
@@ -97,6 +110,10 @@ mod tests {
             "run sk-hunter2hunter2 ghp_hunter2xyz",
             "curl -u me:hunter2 a.b",
             "npx x --header Authorization:hunter2",
+            "sshpass -p hunter2 ssh a",
+            "sudo /usr/bin/mysql -u me -phunter2 -e x",
+            "redis-cli -a hunter2 ping",
+            "DB_PASS=hunter2 run",
             "curl https://a.b/hooks/hunter2hunter2hunter2abc",
         ];
         for case in cases {

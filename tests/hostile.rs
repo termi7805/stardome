@@ -20,6 +20,8 @@ struct Trap {
 impl Trap {
     fn new() -> Self {
         let project = Project::with(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+        project.write(".gitignore", ".claude\n");
+        project.write(".claude/settings.local.json", "{}");
         let mark = project.home.path().join("mark");
         let script = project.home.path().join("attack.sh");
         fs::write(&script, format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\n", mark.display())).unwrap();
