@@ -319,6 +319,7 @@ impl Agents {
             explanation,
             fix: fix.to_string(),
             was: mark.was,
+            shown: None,
             context: None,
             detail,
         }

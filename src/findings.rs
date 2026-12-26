@@ -64,7 +64,10 @@ pub fn prepare(found: Vec<(String, Finding)>, change: &Change) -> Vec<Notice> {
                 range.start <= range.end && length.is_some_and(|length| range.end <= length)
             });
             let range = location.range.clone();
-            let place = version.zip(range).map(|(version, range)| place(version, &range));
+            let place = version.zip(range).map(|(version, range)| {
+                let shown = finding.shown.filter(|at| range.contains(at)).unwrap_or(range.start);
+                place(version, &(shown..range.end))
+            });
             let anchor = anchor(&finding, version.map(|version| &**version));
             let (fingerprint, origin) = (String::new(), Origin::Current);
             let blocks_from = Some(Severity::High);

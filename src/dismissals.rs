@@ -294,7 +294,17 @@ pub fn review(change: &Change, dismissals: &Dismissals, lang: Lang) -> Option<Fi
     let (rule, fix) = (rule.to_string(), fix.to_string());
     let location = Location { path, side, range };
     let (context, detail) = (None, String::new());
-    Some(Finding { rule, severity, location, explanation, fix, was: None, context, detail })
+    Some(Finding {
+        rule,
+        severity,
+        location,
+        explanation,
+        fix,
+        shown: None,
+        was: None,
+        context,
+        detail,
+    })
 }
 
 fn read(bytes: &[u8]) -> Result<Vec<Entry>, Vec<Mistake>> {

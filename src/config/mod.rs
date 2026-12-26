@@ -594,6 +594,7 @@ pub fn review(change: &Change, modules: Modules, lang: Lang) -> Option<Finding> 
         location,
         explanation,
         fix,
+        shown: None,
         was: None,
         context: None,
         detail: String::new(),

@@ -148,6 +148,7 @@ impl Secrets {
             },
             explanation,
             fix: fix.to_string(),
+            shown: None,
             was: None,
             context: None,
             detail: format!("{} {}", hit.kind, hit.decoded),

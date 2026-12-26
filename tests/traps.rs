@@ -658,7 +658,7 @@ fn the_place_is_where_the_person_has_to_look() {
         (rule.to_string(), level.to_string(), path.to_string(), line)
     };
     let expected = [
-        place("swallowed-error", "medium", "a.py", 3),
+        place("swallowed-error", "medium", "a.py", 4),
         place("disabled-test", "high", "tests/a.rs", 3),
     ];
     assert_eq!(found(&report(&project, &["--changes"])), expected);
@@ -795,4 +795,16 @@ fn nested_blocks_do_not_overflow_the_stack() {
     project.write("test_a.py", python);
     let log = report(&project, &["--changes"]);
     assert_eq!(log["runs"][0]["properties"]["modules"][0]["complete"], true);
+}
+
+#[test]
+fn an_ignored_error_is_shown_where_it_is_ignored() {
+    let project = Project::with(&[]);
+    project.write("a.js", "function a() {\n  try {\n    run()\n  } catch {}\n}\n");
+    project.write("b.py", "try:\n    run()\nexcept Exception:\n    pass\n");
+    let shown: Vec<_> = found(&report(&project, &["--changes"]))
+        .into_iter()
+        .map(|(rule, _, path, line)| format!("{path} {rule}:{line}"))
+        .collect();
+    assert_eq!(shown, ["a.js swallowed-error:4", "b.py swallowed-error:3"]);
 }
