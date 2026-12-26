@@ -1,4 +1,5 @@
 mod fallback;
+mod shapes;
 mod tool;
 
 use std::collections::{BTreeMap, HashSet};
@@ -205,6 +206,9 @@ impl Module for Secrets {
         for ((index, lines), hits) in places.iter().zip(more) {
             add_fallbacks(&mut found[*index], lines, hits);
         }
+        for (hits, version) in found.iter_mut().zip(&versions) {
+            add_unseen(hits, shapes::find(version));
+        }
         for (version, mut hits) in versions.iter().zip(found) {
             hits.sort();
             if hits.len() > MOST_FINDINGS {
@@ -222,6 +226,10 @@ fn add_fallbacks(known: &mut Vec<Hit>, places: &[fallback::Lines], mut more: Vec
     for hit in &mut more {
         hit.lines = hit.lines.and_then(|[line, ..]| places.get(line.checked_sub(1)?).copied());
     }
+    add_unseen(known, more);
+}
+
+fn add_unseen(known: &mut Vec<Hit>, mut more: Vec<Hit>) {
     more.sort();
     let mut told = HashSet::new();
     let mut direct: Vec<_> = known.iter().filter_map(|hit| hit.lines).collect();

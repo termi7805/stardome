@@ -12,6 +12,8 @@ pub struct Analysis {
     pub functions: Vec<Function>,
     pub marks: Vec<Mark>,
     pub defined: HashSet<u64>,
+    pub loaded: HashSet<u64>,
+    pub unloaded: Vec<(String, Range<usize>)>,
 }
 
 pub struct Function {
@@ -19,6 +21,7 @@ pub struct Function {
     pub is_test: bool,
     pub in_tests: bool,
     pub off: Option<Off>,
+    pub conditions: Vec<Condition>,
     pub empty: bool,
     pub start: usize,
     pub head: usize,
@@ -36,6 +39,13 @@ pub struct Off {
     pub range: Range<usize>,
     pub reasoned: bool,
     pub pending: bool,
+}
+
+#[derive(Clone)]
+pub struct Condition {
+    pub text: u64,
+    pub range: Range<usize>,
+    pub in_ci: bool,
 }
 
 pub struct Check {
@@ -59,6 +69,7 @@ struct Reader<'a> {
     analysis: Analysis,
     regions: Vec<Range<usize>>,
     swallowed: Vec<Swallowed>,
+    inner: Vec<(usize, Condition)>,
 }
 
 pub fn analyse(source: &Source, language: Language, test_file: bool) -> Analysis {
@@ -69,6 +80,7 @@ pub fn analyse(source: &Source, language: Language, test_file: bool) -> Analysis
         analysis: Analysis::default(),
         regions: Vec::new(),
         swallowed: Vec::new(),
+        inner: Vec::new(),
     };
     match language {
         Language::Rust => reader.rust(),
@@ -76,6 +88,7 @@ pub fn analyse(source: &Source, language: Language, test_file: bool) -> Analysis
         Language::TypeScript | Language::JavaScript => reader.javascript(),
     }
     reader.measure();
+    reader.inner_conditions();
     reader.errors();
     reader.silences();
     reader.analysis
@@ -89,6 +102,7 @@ impl Reader<'_> {
             is_test: false,
             in_tests: false,
             off: None,
+            conditions: Vec::new(),
             empty: false,
             start,
             head: start,
@@ -219,6 +233,14 @@ impl Reader<'_> {
                 let reasoned = source.is(start + 1, b'=') || self.has_reason(range.start);
                 function.off = Some(Off { range, reasoned, pending: false });
             }
+            if source.is_word(start, "cfg_attr") {
+                let ignored = (start..attribute.end.min(start + NEAR))
+                    .find(|at| source.is(*at, b',') && source.is_word(at + 1, "ignore"));
+                if let Some(comma) = ignored.filter(|_| function.off.is_none()) {
+                    let range = source.range(start.saturating_sub(2)).start..function.head;
+                    function.conditions.push(self.condition(start + 2..comma, range));
+                }
+            }
             if source.is_word(start, "should_panic") {
                 let range = source.range(start).start..source.range(attribute.end).start;
                 function.checks.push(Check {
@@ -232,6 +254,76 @@ impl Reader<'_> {
             self.define(at + 1);
         }
         self.analysis.functions.push(function);
+    }
+
+    fn inner_conditions(&mut self) {
+        let source = self.source;
+        if self.language == Language::Python {
+            let ways = ["pytest . skip (", "self . skipTest (", "raise unittest . SkipTest"];
+            for at in 0..source.len() {
+                if source.word(at).is_some() && ways.iter().any(|way| source.follows(at, way)) {
+                    let mut line = at;
+                    while line > 0 && !matches!(source.kind(line), Some(Kind::Line(_))) {
+                        line -= 1;
+                    }
+                    let mut first = line;
+                    while first > 0
+                        && line - first < NEAR
+                        && (first == line || !matches!(source.kind(first), Some(Kind::Line(_))))
+                    {
+                        first -= 1;
+                    }
+                    if source.is_word(first + 1, "if") || source.is_word(line + 1, "if") {
+                        let from = if source.is_word(line + 1, "if") { line } else { first };
+                        let range = source.range(from + 1).start..source.range(at + 3).end;
+                        self.inner.push((at, self.condition(from + 1..at, range)));
+                    }
+                }
+            }
+        }
+        let inner = std::mem::take(&mut self.inner);
+        if inner.is_empty() {
+            return;
+        }
+        let mut tests: Vec<_> =
+            self.analysis.functions.iter_mut().filter(|function| function.is_test).collect();
+        tests.sort_by_key(|test| test.content.start);
+        for (at, condition) in inner {
+            let after = tests.partition_point(|test| test.content.start <= at);
+            if let Some(test) = after.checked_sub(1).map(|index| &mut tests[index])
+                && test.content.contains(&at)
+                && test.off.is_none()
+            {
+                test.conditions.push(condition);
+            }
+        }
+    }
+
+    fn condition(&self, tokens: Range<usize>, range: Range<usize>) -> Condition {
+        let near = tokens.start..tokens.end.min(tokens.start + NEAR);
+        let is_ci = |at: usize| {
+            let text = self.source.text(at).trim_ascii().to_ascii_lowercase();
+            let text = text.trim_ascii_start();
+            let inner = text.strip_prefix(b"\"").or(text.strip_prefix(b"'")).unwrap_or(text);
+            let inner = inner.strip_suffix(b"\"").or(inner.strip_suffix(b"'")).unwrap_or(inner);
+            let ways = [
+                "ci",
+                "github_actions",
+                "isci",
+                "is_ci",
+                "in_ci",
+                "on_ci",
+                "running_in_ci",
+                "in_github",
+                "in_github_actions",
+            ];
+            ways.iter().any(|way| inner == way.as_bytes())
+        };
+        let inverted = near.clone().any(|at| {
+            matches!(self.source.text(at), b"not" | b"!" | b"None" | b"undefined" | b"null")
+        });
+        let in_ci = !inverted && near.clone().any(is_ci);
+        Condition { text: self.hash(near), range, in_ci }
     }
 
     fn allow(&mut self, attribute: Range<usize>, first: usize, item: usize) {
@@ -362,6 +454,9 @@ impl Reader<'_> {
             source.text(def + 1).starts_with(b"test") && (self.test_file || cases) && !nested;
         if function.is_test {
             function.off = self.python_off(decorators, def + 1);
+            if function.off.is_none() {
+                function.conditions = self.python_conditions(decorators, def + 1);
+            }
         } else {
             self.define(def + 1);
         }
@@ -400,6 +495,25 @@ impl Reader<'_> {
             }
             None
         })
+    }
+
+    fn python_conditions(&self, places: &[Range<usize>], name: usize) -> Vec<Condition> {
+        let source = self.source;
+        let found = places.iter().filter_map(|place| {
+            let at = (place.clone().take(NEAR)).find(|at| source.is(at + 1, b'('))?;
+            let inside = at + 2..source.close(at + 1);
+            let conditional = match source.word(at)? {
+                b"skipif" | b"skipIf" | b"skipUnless" => true,
+                b"xfail" => inside.start < inside.end && !source.is(inside.start + 1, b'='),
+                b"flaky" => source.follows(inside.start, "condition = True"),
+                _ => false,
+            };
+            let range = source.range(place.start).start..source.range(name).end;
+            let mut condition = self.condition(inside, range);
+            condition.in_ci &= !source.is_word(at, "skipUnless");
+            conditional.then_some(condition)
+        });
+        found.collect()
     }
 
     fn skip_inside(&mut self, index: usize, first: usize) {
@@ -497,6 +611,9 @@ impl Reader<'_> {
                     self.define(at + 1);
                 }
                 b"catch" => self.javascript_catch(at, member),
+                b"import" if self.test_file && source.kind(at + 1) == Some(Kind::Text) => {
+                    self.analysis.loaded.insert(digest(shorten(source.text(at + 1))));
+                }
                 word if self.test_file
                     && !member
                     && source.is(at + 1, b'(')
@@ -519,13 +636,15 @@ impl Reader<'_> {
     fn javascript_test(&mut self, at: usize) {
         let source = self.source;
         let base = source.text(at);
-        let group = matches!(
+        let mut group = matches!(
             base,
             b"describe" | b"suite" | b"context" | b"xdescribe" | b"fdescribe" | b"xcontext"
         );
         let mut off = matches!(base, b"xit" | b"xtest" | b"xspecify" | b"xdescribe" | b"xcontext");
         let mut only = matches!(base, b"fit" | b"fdescribe");
         let mut pending = false;
+        let mut explained = false;
+        let mut conditions: Vec<Range<usize>> = Vec::new();
         let mut open = at + 1;
         while source.is(open, b'.') {
             let Some(word) = source.word(open + 1) else { return };
@@ -534,21 +653,32 @@ impl Reader<'_> {
                 b"skip" => off = true,
                 b"only" => only = true,
                 b"todo" => pending = true,
-                b"concurrent" | b"serial" | b"sequential" | b"failing" | b"fails" | b"parallel" => {
-                }
+                b"concurrent" | b"serial" | b"sequential" | b"failing" | b"fails" | b"parallel"
+                | b"effect" | b"live" | b"scoped" => {}
+                b"describe" => group = true,
                 b"each" | b"for" | b"skipIf" | b"runIf" | b"if" => {
                     let fixed = (word == b"skipIf" && source.is_word(open + 1, "true"))
                         || (word == b"runIf" && source.is_word(open + 1, "false"));
                     off |= fixed && source.is(open + 2, b')');
                     if source.is(open, b'(') {
-                        open = source.close(open) + 1;
+                        let close = source.close(open);
+                        if !fixed && matches!(word, b"skipIf" | b"runIf" | b"if") {
+                            conditions.push(open + 1..close);
+                        }
+                        open = close + 1;
                     }
                     while source.kind(open) == Some(Kind::Text) || source.is(open, b'{') {
                         open =
                             if source.is(open, b'{') { source.close(open) + 1 } else { open + 1 };
                     }
                 }
-                _ => return,
+                _ => {
+                    let marked = source.is(open, b'.')
+                        && (source.is_word(open + 1, "skip") || source.is_word(open + 1, "only"));
+                    if !(self.test_file && marked) {
+                        return;
+                    }
+                }
             }
         }
         if !source.is(open, b'(') {
@@ -563,6 +693,15 @@ impl Reader<'_> {
             let line = self.line_end(end);
             let reasoned = title != close || self.has_reason(start);
             self.mark(Fact::GroupOff { name, reasoned }, digest("inline"), start, start..line);
+            return;
+        }
+        let conditional = off
+            && !group
+            && source.kind(title) != Some(Kind::Text)
+            && self.arguments(title..close).is_none_or(|(_, callback)| callback.is_none());
+        if conditional {
+            let first = (title..close).find(|at| source.is(*at, b',')).unwrap_or(close);
+            self.inner.push((at, self.condition(title..first, start..end)));
             return;
         }
         let usual = matches!(base, b"it" | b"test" | b"specify" | b"fit") || off || group;
@@ -586,7 +725,27 @@ impl Reader<'_> {
         }
         let head = source.range(comma).start;
         let name = source.range(title).start..head;
-        let named = Off { range: start..head, reasoned: self.has_reason(start), pending };
+        if source.is(comma + 1, b'{') && source.is(source.close(comma + 1) + 1, b',') {
+            let options = comma + 2..source.close(comma + 1);
+            for (key, value) in self.options(options) {
+                let on = source.is_word(value.start, "true") && value.len() == 1;
+                let text = value.len() == 1 && source.kind(value.start) == Some(Kind::Text);
+                let never = matches!(source.text(value.start), b"false" | b"undefined" | b"null")
+                    && value.len() == 1;
+                match key {
+                    b"skip" if on || text => {
+                        off = true;
+                        explained |= text;
+                    }
+                    b"skip" if !never => conditions.push(value),
+                    b"todo" if on || text => pending = true,
+                    b"only" if on => only = true,
+                    _ => {}
+                }
+            }
+        }
+        let reasoned = explained || self.has_reason(start);
+        let named = Off { range: start..head, reasoned, pending };
         if only {
             let text = digest(("only", &source.bytes[name.clone()]));
             self.mark(Fact::Only(shorten(&source.bytes[name.clone()])), text, start, start..head);
@@ -606,8 +765,31 @@ impl Reader<'_> {
         test.can_be_empty = callback.is_some();
         test.head = head;
         test.end = end;
+        if !(off || pending) {
+            let of = |tokens: Range<usize>| self.condition(tokens, start..head);
+            test.conditions = conditions.into_iter().map(of).collect();
+        }
         test.off = (off || pending).then_some(named);
         self.analysis.functions.push(test);
+    }
+
+    fn options(&self, inside: Range<usize>) -> Vec<(&[u8], Range<usize>)> {
+        let source = self.source;
+        let mut found = Vec::new();
+        let mut at = inside.start;
+        while at < inside.end {
+            let start = at;
+            while at < inside.end && !source.is(at, b',') {
+                let opens = matches!(source.kind(at), Some(Kind::Sign(b'(' | b'[' | b'{')));
+                at = if opens { source.close(at) + 1 } else { at + 1 };
+            }
+            let end = at.min(inside.end);
+            if source.is(start + 1, b':') && start + 2 < end {
+                found.push((source.text(start), start + 2..end));
+            }
+            at += 1;
+        }
+        found
     }
 
     fn arguments(&self, inside: Range<usize>) -> Option<(usize, Option<Range<usize>>)> {
@@ -783,6 +965,9 @@ impl Reader<'_> {
         let source = self.source;
         for comment in &source.comments {
             let text = &source.bytes[comment.clone()];
+            if let Some(path) = unloaded(text).filter(|_| self.test_file) {
+                self.analysis.unloaded.push((path, comment.clone()));
+            }
             let Some(fact) = silence(text, self.language) else { continue };
             let line = source.bytes[..comment.start].iter().rev().take(400);
             let alone =
@@ -1024,6 +1209,14 @@ pub fn shorten(name: &[u8]) -> String {
         return text.to_string();
     }
     text.chars().take(LONGEST_NAME).chain(['…']).collect()
+}
+
+fn unloaded(comment: &[u8]) -> Option<String> {
+    let rest = comment.strip_prefix(b"//")?.trim_ascii();
+    let rest = rest.strip_prefix(b"import")?.trim_ascii();
+    let quote = *rest.first().filter(|byte| matches!(byte, b'"' | b'\''))?;
+    let end = rest[1..].iter().position(|byte| *byte == quote)? + 1;
+    rest[1..end].starts_with(b".").then(|| shorten(&rest[1..end]))
 }
 
 fn silence(comment: &[u8], language: Language) -> Option<Fact> {

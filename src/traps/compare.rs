@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
-use super::code::{Analysis, Check, Function};
+use super::code::{Analysis, Check, Condition, Function};
 use super::lexer::digest;
 use super::{Fact, Mark, Off};
 use crate::content::Side;
@@ -142,6 +142,22 @@ pub fn compare(files: &[Facts]) -> Vec<(usize, Side, Mark)> {
         let mut add = |fact, text, at, range, was| {
             marks.push((test.file, Side::After, Mark { fact, text, at, range, was }));
         };
+        let known = before.map_or(0, |before| before.conditions.len());
+        if let Some(before) = before.filter(|before| {
+            before.off.is_none() && function.off.is_none() && function.conditions.len() > known
+        }) {
+            let is_new = |condition: &&Condition| {
+                before.conditions.iter().all(|other| other.text != condition.text)
+            };
+            let new: Vec<_> = function.conditions.iter().filter(is_new).collect();
+            let worst = new.iter().find(|condition| condition.in_ci).or(new.first());
+            if let Some(condition) = worst {
+                let how = if condition.in_ci { Off::InCi } else { Off::Sometimes };
+                let fact = Fact::TestOff { name: name.clone(), how };
+                let range = condition.range.clone();
+                add(fact, digest((name, condition.text)), range.start, range, None);
+            }
+        }
         if let Some(off) = &function.off {
             let was = before.and_then(|before| before.off.as_ref());
             let how = match before {
@@ -169,6 +185,18 @@ pub fn compare(files: &[Facts]) -> Vec<(usize, Side, Mark)> {
             let range = function.start..check.range.end;
             let fact = Fact::TrivialCheck(name.clone());
             add(fact, digest((name, check.text)), check.range.start, range, was);
+        }
+    }
+    for (index, facts) in files.iter().enumerate() {
+        let (Some(before), Some(after)) = (&facts.before, &facts.after) else { continue };
+        for (name, range) in &after.unloaded {
+            let path = digest(name);
+            if before.loaded.contains(&path) && !after.loaded.contains(&path) {
+                let fact = Fact::GroupOff { name: name.clone(), reasoned: false };
+                let mark =
+                    Mark { fact, text: path, at: range.start, range: range.clone(), was: None };
+                marks.push((index, Side::After, mark));
+            }
         }
     }
     marks
