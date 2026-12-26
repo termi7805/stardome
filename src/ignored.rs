@@ -1,8 +1,6 @@
 use std::collections::{BTreeSet, VecDeque};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use std::{env, fs, io, path, process};
+use std::path::Path;
+use std::{fs, io};
 
 use crate::agents::files::{self, Kind};
 use crate::content::RepoPath;
@@ -10,16 +8,12 @@ use crate::git::Repo;
 use crate::scope::link_bytes;
 use crate::texts::{Problem, Reason};
 
-static WRITTEN: AtomicUsize = AtomicUsize::new(0);
-
 #[derive(Default)]
 pub struct Found {
     pub files: BTreeSet<RepoPath>,
     pub repositories: Vec<RepoPath>,
     pub unread: Vec<(RepoPath, Reason)>,
 }
-
-pub struct Rules(PathBuf);
 
 pub fn find(repo: &Repo, limit: usize) -> Result<Found, Problem> {
     let listed = repo.ignored()?;
@@ -104,31 +98,4 @@ pub fn guides(paths: &BTreeSet<RepoPath>) -> BTreeSet<RepoPath> {
         guides.extend(ends.map(|end| RepoPath::new([&bytes[..end], b".gitignore"].concat())));
     }
     guides
-}
-
-impl Rules {
-    pub fn write(files: &[(&RepoPath, &[u8])]) -> io::Result<Self> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        let turn = WRITTEN.fetch_add(1, Ordering::Relaxed);
-        let name = format!("stardome-{}-{}-{turn}", process::id(), now.as_nanos());
-        let folder = path::absolute(env::temp_dir())?.join(name);
-        fs::create_dir(&folder)?;
-        let rules = Self(folder);
-        for (path, text) in files {
-            let Some(path) = path.inside().map(|path| rules.0.join(path)) else { continue };
-            fs::create_dir_all(path.parent().unwrap_or(&rules.0))?;
-            fs::write(path, text)?;
-        }
-        Ok(rules)
-    }
-
-    pub fn folder(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Rules {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }

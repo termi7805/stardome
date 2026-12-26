@@ -41,7 +41,7 @@ fn without_a_file_the_usual_settings_are_told() {
     let project = Project::with(&[("a.txt", "a\n")]);
     let told = settings(&project);
     assert_eq!(told["modules"][0]["name"], "stardome:secrets");
-    assert_eq!(actions(&told), [("block", false); 3]);
+    assert_eq!(actions(&told), [("block", false); 4]);
     for (key, value) in [
         ("format", json!(1)),
         ("exists", json!(false)),
@@ -68,10 +68,13 @@ fn a_change_keeps_the_rest_of_the_file() {
     let told = settings(&project);
     assert_eq!((&told["profile"], &told["applied"]), (&json!("strict"), &json!(false)));
     assert_eq!(told["exceptions"], json!([{"target": "a/**", "action": "off"}]));
-    assert_eq!(actions(&told), [("block", false), ("warn", true), ("block", false)]);
+    assert_eq!(
+        actions(&told),
+        [("block", false), ("warn", true), ("block", false), ("block", false)]
+    );
 
     assert_eq!(run(&project, &["set", "stardome:traps", "default"]).0, 0);
-    assert_eq!(actions(&settings(&project)), [("block", false); 3]);
+    assert_eq!(actions(&settings(&project)), [("block", false); 4]);
     assert_eq!(run(&project, &["set", "ignored_settings", "block"]).0, 0);
     assert_eq!(settings(&project)["ignoredSettings"], "block");
     assert_eq!(run(&project, &["set", "ignored_settings", "warn"]).0, 0);
@@ -125,7 +128,10 @@ fn the_first_change_creates_the_file() {
     assert_eq!(run(&project, &["set", "stardome:agents", "off"]).0, 0);
     let told = settings(&project);
     assert_eq!((&told["exists"], &told["applied"]), (&json!(true), &json!(false)));
-    assert_eq!(actions(&told), [("block", false), ("block", false), ("off", true)]);
+    assert_eq!(
+        actions(&told),
+        [("block", false), ("block", false), ("off", true), ("block", false)]
+    );
     assert!(written(&project).starts_with("# Stardome settings."));
 }
 

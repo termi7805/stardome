@@ -39,7 +39,7 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
     let modules: Vec<_> = outcome
         .modules
         .iter()
-        .map(|ModuleState { name, level, runs, failures, outside }| {
+        .map(|ModuleState { name, level, runs, failures, outside, remarks }| {
             json!({
                 "name": clean::text(name),
                 "complete": *runs && failures.is_empty(),
@@ -48,6 +48,7 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
                     Action::Warn => "warn",
                     Action::Block => "block",
                 },
+                "remarks": remarks.iter().map(|one| clean::text(one)).collect::<Vec<_>>(),
                 "notItsOwn": outside.iter().map(artifact).collect::<Vec<_>>(),
             })
         })

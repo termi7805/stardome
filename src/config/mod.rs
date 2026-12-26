@@ -734,7 +734,8 @@ mod tests {
         }
         assert!(MODULES.iter().all(|name| renamed::name(name).is_none()));
         assert!(rules.clone().all(|rule| renamed::name(rule).is_none()));
-        assert!(rules.clone().all(|rule| renamed::NAMES.iter().any(|(_, new)| new == rule)));
+        let mut old = rules.filter(|rule| owner(rule) != "stardome:dependencies");
+        assert!(old.all(|rule| renamed::NAMES.iter().any(|(_, new)| new == rule)));
     }
 
     #[test]

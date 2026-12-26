@@ -37,6 +37,7 @@ pub struct Report {
     pub findings: Vec<Finding>,
     pub unreviewed: Vec<(RepoPath, String)>,
     pub outside: Vec<RepoPath>,
+    pub remarks: Vec<String>,
 }
 
 #[derive(Clone, Debug)]

@@ -50,6 +50,7 @@ fn the_format_is_stable() {
         "moreFindings": 0,
         "notes": [],
         "moreNotes": 0,
+        "remarks": [],
     });
     assert_eq!((code, shown), (0, expected));
 }
@@ -88,7 +89,8 @@ fn info_tells_the_format_and_the_modules() {
     let args = ["info".into()];
     let code = stardome::run(args, &project.root, &modules, &Limits::default(), &mut console);
     let info: Value = serde_json::from_slice(&out).unwrap();
-    let modules = ["stardome:secrets", "stardome:traps", "stardome:agents"];
+    let modules =
+        ["stardome:secrets", "stardome:traps", "stardome:agents", "stardome:dependencies"];
     let version = env!("CARGO_PKG_VERSION");
     assert_eq!(code, 0);
     assert_eq!(info, json!({"version": version, "summaryFormat": 1, "modules": modules}));

@@ -15,8 +15,9 @@ use crate::config::{self, Applied, Source, Written, Wrong};
 use crate::content::{Change, Content, File, RepoPath, Version};
 use crate::dismissals::{self, Dismissals};
 use crate::git::{Entry, Kind, Repo};
-use crate::ignored::{self, Rules};
+use crate::ignored;
 use crate::module::Module;
+use crate::temporary::Temporary;
 use crate::texts::{Problem, Reason};
 
 const COMPARISONS: usize = 100_000_000;
@@ -440,7 +441,8 @@ impl<'a> Collector<'a> {
                 files.push((path, &content.bytes));
             }
         }
-        let rules = Rules::write(&files).map_err(|error| Problem::Temporary(error.to_string()))?;
+        let rules =
+            Temporary::write(&files).map_err(|error| Problem::Temporary(error.to_string()))?;
         let before = self.repo.ignores_with_rules_in(rules.folder(), paths)?;
         Ok(paths.difference(&before).cloned().collect())
     }
