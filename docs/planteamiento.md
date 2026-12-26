@@ -45,7 +45,7 @@ stardome ignore <id>      descarta un aviso, con motivo
 | `patrones` | Inyección, criptografía débil y similares | Opengrep |
 | `paquetes` | Dependencias nuevas que no existen, muy recientes o con nombre engañoso | Propio, con internet |
 
-La primera versión lleva `claves`, `trampas` y `agentes`. De momento funcionan [`trampas`](../README.md#módulo-trampas) y [`agentes`](../README.md#módulo-agentes); sus reglas están en el README.
+La primera versión lleva `claves`, `trampas` y `agentes`. Ya funcionan los tres: [`claves`](../README.md#módulo-claves), [`trampas`](../README.md#módulo-trampas) y [`agentes`](../README.md#módulo-agentes). Sus reglas están en el README.
 
 ### Qué recibe y qué devuelve un módulo
 Recibe los archivos cambiados, cada uno con su antes, su después y las líneas añadidas y quitadas. En el proyecto entero, todo es nuevo y no hay antes. Devuelve avisos con archivo, tramo, gravedad, regla, explicación y arreglo, la lista de lo que no ha podido revisar y la de lo que no le corresponde.
@@ -57,7 +57,8 @@ Recibe los archivos cambiados, cada uno con su antes, su después y las líneas 
 - **Lo que no ha podido revisar y lo que no le corresponde son cosas distintas.** Lo primero deja la revisión incompleta. Lo segundo se cuenta en el resultado, para que un documento no la deje incompleta ni parezca revisado.
 - **Declara sus reglas** (`rules`). Con ellas se comprueba la configuración, y una prueba falla si a alguna le falta su explicación. Para añadir un módulo basta con una línea en el registro, `modules()`, y los textos de sus reglas.
 - **Los archivos binarios también le llegan.** Un byte nulo no puede servir para esconder algo.
-- **Tiene un límite de tiempo.** Si lanza otro programa, debe pararlo antes de que se cumpla.
+- **Tiene un límite de tiempo.** Si lanza otro programa, debe pararlo cuando se cumpla.
+- **Puede prepararse antes de empezar** (`prepare`). Es el único momento en que puede preguntar algo a la persona, y no cuenta para el límite de tiempo.
 
 ## Avisos
 - **Huella.** Sale de la regla y del texto de las líneas señaladas, sin contar la sangría, los finales de línea ni las líneas vacías. Dos avisos iguales en un archivo se distinguen por su orden. No incluye el nombre del archivo, para aguantar que cambie: lo que identifica un aviso es el archivo más la huella.
@@ -81,6 +82,17 @@ Un `.gitignore` que a su vez está ignorado no tiene fecha, igual que `.git/info
 **Aparte de lo demás.** Los archivos ignorados se comparan por separado de los que sigue Git. Una prohibición quitada de un archivo versionado se señala aunque esté en uno ignorado, porque los demás la pierden.
 
 **Qué se busca.** Git da los archivos ignorados y las carpetas ignoradas enteras, sin entrar en ellas. Stardome solo entra en las de agentes, sin seguir enlaces ni pasar a otros repositorios ni a `node_modules`, primero lo menos profundo y con un límite de 100 000 archivos.
+
+## Cómo se usa Betterleaks
+Stardome le envía los archivos por la entrada estándar, como si fueran un cambio de Git en el que todo es nuevo (`stdin --git-diff`), y lee la respuesta en JSON. Así no se escribe ninguna clave en el disco.
+
+- **Con un nombre neutro.** Cada archivo va como `7/file.js`: solo se conserva el tipo. Un nombre raro no puede confundirlo, ni uno como `jquery.js` hacer que lo salte.
+- **Sin su entorno.** No recibe variables, y arranca en la carpeta donde está instalado, no en el proyecto.
+- **Sin red.** La versión 2 solo comprueba claves si se le pide. Aun así, se le dice que no con `--validate=false` y `--analyze=false`.
+- **Se comprueba que lo ha leído todo.** Tiene que decir que ha terminado y dar el mismo número de avisos y de bytes que se le han enviado. Si algo no cuadra, el módulo falla y la revisión queda incompleta.
+- **Solo se usan el tipo y la posición.** El resto de su respuesta, que incluye la clave, se descarta en memoria. Su opción `--redact` no sirve: deja a la vista las claves codificadas en base64 y puede tapar trozos de otros campos.
+
+Para cambiar de versión hay que actualizar las sumas de `src/secrets/tool.rs` y pasar la prueba con el programa real en el `PATH`: `cargo test --test secrets -- --ignored`.
 
 ## Configuración
 Los perfiles, los módulos y las excepciones ya funcionan; están en el [README](../README.md#configuración). Las reglas y los módulos propios todavía no: usarlos da un error claro.
@@ -153,6 +165,8 @@ Stardust no depende de Stardome: entiende SARIF, venga de donde venga. Stardome 
 | Un error en la configuración no detiene la revisión: se usa el perfil recomendado y queda incompleta | Si la detuviera, no se podría revisar el cambio que lo arregla |
 | Rebajar la configuración da un aviso alto, que bloquea | Afecta a todas las revisiones siguientes: tiene que aceptarlo una persona |
 | En las excepciones manda la última que coincide | Es lo más fácil de explicar y de leer, igual que en `.gitignore` |
+| `curl` y `tar` del sistema para descargar Betterleaks | Una biblioteca de HTTPS y otra para descomprimir añadirían decenas de dependencias para usarlas una vez. No hace falta fiarse de ellos: lo que cuenta es la suma SHA-256 |
+| Sin terminal no se descarga nada | Un agente o un script no debe instalar programas sin que la persona lo vea |
 | Repositorio propio | Nadie está obligado a tenerlo, y publica a su ritmo |
 | Usar herramientas existentes para claves, dependencias y patrones | Ya lo hacen bien |
 

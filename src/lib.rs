@@ -7,8 +7,10 @@ mod git;
 mod ignored;
 mod module;
 mod outcome;
+mod programs;
 mod sarif;
 mod scope;
+mod secrets;
 mod terminal;
 pub mod texts;
 mod traps;
@@ -30,7 +32,11 @@ use scope::Request;
 use texts::{Lang, Problem};
 
 pub fn modules(lang: Lang) -> Vec<Arc<dyn Module>> {
-    vec![Arc::new(traps::Traps { lang }), Arc::new(agents::Agents { lang })]
+    vec![
+        Arc::new(secrets::Secrets::new(lang)),
+        Arc::new(traps::Traps { lang }),
+        Arc::new(agents::Agents { lang }),
+    ]
 }
 
 pub const COULD_NOT_START: u8 = 2;
@@ -99,8 +105,12 @@ fn execute(
         Order::Check { request, sarif } => {
             let (scope, written) = scope::collect(folder, &request, limits)?;
             let config = Applied::new(written, modules);
-            let running = modules.iter().filter(|one| config.settings.runs(one.name())).count();
-            let progress = console.lang.progress(scope.files(), running);
+            let running: Vec<_> =
+                modules.iter().filter(|one| config.settings.runs(one.name())).collect();
+            if scope.files() > 0 {
+                running.iter().for_each(|module| module.prepare(folder, console.err));
+            }
+            let progress = console.lang.progress(scope.files(), running.len());
             let _ = writeln!(console.err, "{progress}");
             let outcome = outcome::review(scope, config, modules, limits.module, console.lang);
             let text = if sarif {

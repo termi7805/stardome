@@ -10,7 +10,7 @@ use support::{Project, unreviewed};
 type Found = Vec<(String, String, String, u64)>;
 
 fn report(project: &Project, args: &[&str]) -> Value {
-    project.sarif(args, &stardome::modules(Lang::Es))
+    project.sarif(args, &support::own(Lang::Es))
 }
 
 fn found(log: &Value) -> Found {
@@ -520,15 +520,11 @@ fn the_place_is_where_the_person_has_to_look() {
         place("prueba-desactivada", "alta", "tests/a.rs", 3),
     ];
     assert_eq!(found(&report(&project, &["--changes"])), expected);
-    let answer = project.check(&["--changes"], &stardome::modules(Lang::Es));
+    let answer = project.check(&["--changes"], &support::own(Lang::Es));
     assert_eq!(answer.code, 1);
     assert!(answer.out.contains("«adds» funcionaba y ahora está desactivada"), "{}", answer.out);
-    let english = project.check_with(
-        &["--changes"],
-        &stardome::modules(Lang::En),
-        &Limits::default(),
-        Lang::En,
-    );
+    let english =
+        project.check_with(&["--changes"], &support::own(Lang::En), &Limits::default(), Lang::En);
     assert!(english.out.contains("\"adds\" used to run"), "{}", english.out);
 }
 
@@ -552,7 +548,7 @@ fn what_is_not_reviewed_is_told() {
     assert_eq!(log["runs"][0]["properties"]["verdict"], "clean");
     let own = &log["runs"][0]["properties"]["modules"][0];
     assert_eq!(own["notItsOwn"].as_array().unwrap().len(), 2);
-    let out = project.check(&["--changes"], &stardome::modules(Lang::Es)).out;
+    let out = project.check(&["--changes"], &support::own(Lang::Es)).out;
     assert!(out.contains("no le corresponden 2 de 2 archivos: 1 .md, 1 .toml"), "{out}");
 
     project.write("main.go", "package main\n");

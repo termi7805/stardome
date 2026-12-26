@@ -164,8 +164,8 @@ fn a_git_inside_the_project_is_not_used() {
         .env("PATH", path)
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
-    assert!(!trap.mark.exists());
+    assert_ne!(output.status.code(), Some(2), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!output.stdout.is_empty() && !trap.mark.exists());
 }
 
 #[test]
