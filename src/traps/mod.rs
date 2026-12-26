@@ -64,8 +64,8 @@ pub enum Fact {
     FileSilenced(String),
     SecuritySilenced(String),
     RuleOff { what: String, new_file: bool },
-    ErrorIgnored { minor: bool },
-    StepVoided { what: String, serious: bool },
+    ErrorIgnored { minor: bool, inside: Range<usize> },
+    StepVoided { what: String, serious: bool, step: Option<Range<usize>> },
     StepRemoved(String),
     CoverageLowered { from: f64, to: Option<f64> },
 }
@@ -134,8 +134,36 @@ impl Fact {
             | Self::ChecksRemoved { only_removed: false, .. }
             | Self::Silenced(_)
             | Self::RuleOff { new_file: true, .. }
-            | Self::ErrorIgnored { minor: true } => Severity::Low,
+            | Self::ErrorIgnored { minor: true, .. } => Severity::Low,
             _ => Severity::Medium,
+        }
+    }
+
+    fn context(&self) -> Option<Range<usize>> {
+        match self {
+            Self::ErrorIgnored { inside, .. } => Some(inside.clone()),
+            Self::StepVoided { step, .. } => step.clone(),
+            _ => None,
+        }
+    }
+
+    fn detail(&self) -> String {
+        match self {
+            Self::TestRemoved { name, .. }
+            | Self::TestOff { name, .. }
+            | Self::GroupOff { name, .. }
+            | Self::TestEmpty { name, .. }
+            | Self::Only(name)
+            | Self::TrivialCheck(name)
+            | Self::CheckNeverFails(name)
+            | Self::Silenced(name)
+            | Self::FileSilenced(name)
+            | Self::SecuritySilenced(name)
+            | Self::StepRemoved(name) => name.clone(),
+            Self::RuleOff { what, .. } | Self::StepVoided { what, .. } => what.clone(),
+            Self::ChecksRemoved { name, count, .. } => format!("{name} {count}"),
+            Self::CoverageLowered { from, to } => format!("{from} {to:?}"),
+            Self::ErrorIgnored { .. } => String::new(),
         }
     }
 }
@@ -234,6 +262,8 @@ impl Traps {
             explanation,
             fix: fix.to_string(),
             was: mark.was,
+            context: mark.fact.context(),
+            detail: mark.fact.detail(),
         }
     }
 }

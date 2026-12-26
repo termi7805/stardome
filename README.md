@@ -4,7 +4,7 @@ Revisión de seguridad para cambios hechos por agentes de programación: en loca
 
 Compara el código antes y después de un cambio y avisa de lo nuevo: claves escritas en el código, pruebas desactivadas, avisos silenciados, permisos ampliados o texto oculto para engañar a un agente.
 
-**Estado:** en desarrollo. `stardome check` ya revisa los cambios con tres módulos: [`claves`](#módulo-claves), [`trampas`](#módulo-trampas) y [`agentes`](#módulo-agentes). Lo que bloquea y lo que solo avisa se elige en [`stardome.toml`](#configuración).
+**Estado:** en desarrollo. `stardome check` ya revisa los cambios con tres módulos: [`claves`](#módulo-claves), [`trampas`](#módulo-trampas) y [`agentes`](#módulo-agentes). Lo que bloquea y lo que solo avisa se elige en [`stardome.toml`](#configuración), y un aviso concreto se puede [descartar con un motivo](#descartes).
 
 ## Compilar
 Hace falta Rust 1.100 o posterior. Para usarlo, Git. El módulo `claves` necesita además Betterleaks, que [se puede descargar la primera vez](#betterleaks).
@@ -23,6 +23,7 @@ stardome check --changes --base <ref>   elige con qué rama o commit comparar
 stardome check --format sarif           da el resultado en SARIF 2.1.0
 stardome init                           crea la configuración, stardome.toml
 stardome explain <regla>                explica un aviso
+stardome ignore <id> --reason <texto>   descarta un aviso, con el motivo
 ```
 
 El resultado sale por la salida estándar; el progreso y los errores, por la de errores. Los textos salen en español o en inglés, según el idioma del sistema.
@@ -46,7 +47,7 @@ No cuentan como cambio:
 ### Configuración que Git ignora
 Los permisos que se van concediendo a un agente suelen acabar en un archivo ignorado, como `.claude/settings.local.json`. Stardome también lo revisa, con `--changes` y en el proyecto entero. Como Git no guarda su versión anterior, no se sabe cuándo se añadió cada cosa:
 
-- **Lo normal:** todo lo que haya sale en cada revisión, en un apartado propio, y **no bloquea**. Tampoco se puede dar por visto. Los avisos altos salen siempre todos.
+- **Lo normal:** todo lo que haya sale en cada revisión, en un apartado propio, y **no bloquea**. Lo que ya has comprobado se puede [descartar](#descartes). Los avisos altos salen siempre todos.
 - **Si el archivo se ignora desde este cambio** (porque cambia un `.gitignore`, o porque antes estaba en Git), cuenta como nuevo y puede bloquear. Si Git tiene una versión anterior, se compara con ella.
 
 En SARIF, estos avisos llevan `ignored: true` en `properties`, y el mensaje lo explica.
@@ -61,7 +62,7 @@ Se buscan los archivos del módulo [`agentes`](#módulo-agentes) en las carpetas
 | 2 | No se ha podido empezar o escribir el resultado |
 | 3 | Revisión incompleta |
 
-Para distinguir los dos casos del 0, SARIF lleva `clean`, `warnings`, `blocking` o `incomplete` en `runs[0].properties.verdict`. `complete` dice aparte si se ha revisado todo, y `configuration`, con qué configuración.
+Para distinguir los dos casos del 0, SARIF lleva `clean`, `warnings`, `blocking` o `incomplete` en `runs[0].properties.verdict`. `complete` dice aparte si se ha revisado todo, `configuration`, con qué configuración, y `dismissals`, qué descartes se han aplicado.
 
 ### Qué no revisa
 Lo que no se ha podido revisar sale en el resultado y deja la revisión incompleta: archivos de más de 10 MiB, lo que pase de 256 MiB en total, archivos ilegibles, submódulos y otros repositorios dentro del proyecto.
@@ -120,6 +121,63 @@ El archivo tiene que ser texto UTF-8, de 64 KiB como mucho, y no puede ser un en
 - Un cambio que mueve código a una carpeta con una excepción lo deja fuera de la revisión, como pide la excepción.
 - `configuracion/rebajada` es prudente: avisa de una excepción nueva que no bloquea aunque en la práctica no rebaje nada.
 
+## Descartes
+Cuando un aviso no es un problema, se descarta con un motivo:
+
+```
+stardome ignore 87fc53bdfc8f --reason "La ejecuta otro proceso" --until 2027-03-01
+```
+
+El `id` es el que enseña `stardome check`; bastan 8 caracteres. Si el mismo id está en varios archivos, se elige con `--file <ruta>`. Busca primero entre los cambios (`--base` elige con qué compararlos) y después en el proyecto entero.
+
+Se guarda en `stardome-dismissals.toml`, en la raíz:
+
+```toml
+version = 1
+
+[[dismissals]]
+file = "a.test.js"
+rule = "trampas/prueba-en-exclusiva"
+severity = "high"
+reason = "La ejecuta otro proceso"
+expires = 2027-03-01
+finding = "d057c63e0ccd30d72b5df325385cb671"
+content = "d6948b4b84b022725fa69431b4ca8681"
+```
+
+`finding` es la huella de lo que se revisó y `content`, la del archivo entero. No se guarda el texto de la línea ni el `id`.
+
+### Cuándo se aplica
+**Solo cuando está en la rama base,** en su último commit. Un cambio no puede descartar sus propios avisos: hasta que una persona lleva el descarte a la rama base, el aviso sigue saliendo y bloqueando. Lo habitual es hacer un commit aparte en la rama base solo con ese archivo.
+
+- **Aguanta** que el código cambie de línea, de sangría o de finales de línea.
+- **Aguanta un cambio de nombre** si el contenido es idéntico al que se descartó, el archivo anterior ya no existe y solo hay uno así.
+- **Deja de valer** si cambia lo que se revisó, si el aviso sube de gravedad, si aparece o desaparece otro igual en el archivo, o si se copia a otro sitio.
+- **Caduca** al acabar el día de `expires`, según el reloj del equipo y en hora UTC. Sin fecha, no caduca.
+
+El resultado enseña los aplicados con su motivo, los caducados y los que no corresponden a ningún aviso de lo revisado. En SARIF van en `suppressions` (`accepted` si se aplica; `underReview` si ha caducado o no está en la rama base) y en `runs[0].properties.dismissals`.
+
+Cambiar el archivo da un aviso, que no se puede apagar ni descartar:
+
+| Regla | Qué señala | Gravedad |
+|---|---|---|
+| `dismissals/added` | El cambio añade descartes, o amplía alguno: caducidad, motivo, gravedad, archivo | Alta |
+| `dismissals/invalid` | El cambio deja el archivo con errores o con un conflicto de Git, o es un enlace | Alta |
+| `dismissals/changed` | El cambio solo quita o recorta descartes | Baja |
+
+Un archivo con errores en la rama base no descarta nada y deja la revisión incompleta. Tiene que ser texto UTF-8, de 256 KiB como mucho. `stardome check`, sin una rama base clara, no aplica ninguno.
+
+### Qué no se guarda
+- **Nada que Git no tenga ya.** La huella de una contraseña corta permite comprobar si se ha adivinado. Por eso `ignore` pide que el archivo esté en un commit: quien vea la huella ya puede ver la línea. Si después se borra la clave de la historia, hay que borrar también el descarte.
+- **En archivos que Git ignora** no hay commit. Si el aviso tapa parte de su texto, no se guarda; una contraseña que Stardome no reconozca sí dejaría su huella.
+- **Un motivo que repite la clave** del aviso se rechaza, si aparece igual.
+
+### Qué se le escapa
+- Un descarte cubre las líneas señaladas y, en errores ignorados y pasos de CI, lo que hay alrededor. No cubre lo que esas líneas usan: si un hook ejecuta `revisar.sh`, un cambio en ese programa no lo invalida.
+- Con varios avisos iguales en un archivo se distingue por el orden: si se quita uno y se añade otro igual, se puede tomar por el mismo.
+- Si cambian dos ramas el mismo punto del archivo, Git pide resolver el conflicto: basta con dejar las dos entradas.
+- El reloj del equipo puede estar mal, o cambiarlo quien lo administra.
+
 ## Módulo `claves`
 Busca contraseñas y claves escritas en los archivos con [Betterleaks](https://github.com/betterleaks/betterleaks) 2.0.3 (licencia MIT). Todo ocurre en tu equipo.
 
@@ -156,7 +214,7 @@ Sin permiso, o fuera de una terminal, no se descarga nada: el resultado dice qu�
 - Una clave en el nombre de un archivo: ni se busca ni se tapa.
 - Los archivos que Git ignora, como suele ser `.env`.
 
-El `id` de un aviso sale del texto de su línea. No permite leer la clave, pero sí comprobar si una contraseña corta es la correcta: tenlo en cuenta antes de publicar un resultado.
+El `id` de un aviso sale del texto de su línea, como la huella de un [descarte](#descartes). No permite leer la clave, pero sí comprobar si una contraseña corta es la correcta: tenlo en cuenta antes de publicar un resultado.
 
 ## Módulo `trampas`
 Busca lo que hace que todo parezca correcto sin que lo sea. Describe el hecho, no la intención: muchos de estos cambios son normales.

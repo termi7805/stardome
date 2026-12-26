@@ -171,6 +171,8 @@ pub fn finding(rule: &str, severity: Severity, side: Side, version: &Version) ->
         explanation: format!("Explicación de {rule}"),
         fix: format!("Arreglo de {rule}"),
         was: None,
+        context: None,
+        detail: String::new(),
     }
 }
 

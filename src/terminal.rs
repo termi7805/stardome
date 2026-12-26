@@ -49,10 +49,39 @@ pub fn render(outcome: &Outcome, lang: Lang, color: bool) -> String {
             let severity = severity(finding.severity);
             let _ = writeln!(text, "  {severity}  {place}  {}", clean::text(&finding.rule));
             let _ = writeln!(text, "    {}", clean::text(&finding.explanation));
+            for detail in lang.origin(notice) {
+                let _ = writeln!(text, "    {detail}");
+            }
+            let _ = writeln!(text, "    id: {}", &notice.fingerprint[..SHORT]);
         }
         if ignored.len() > listed {
             let _ = writeln!(text, "  {}", lang.and_more(ignored.len() - listed));
         }
+        text.push('\n');
+    }
+    let dismissed: Vec<_> = outcome.dismissed().collect();
+    if !dismissed.is_empty() {
+        let _ = writeln!(text, "{}", lang.dismissed_title(dismissed.len()));
+        for notice in dismissed.iter().take(LISTED) {
+            let (rule, place) = (clean::text(&notice.finding.rule), place(notice));
+            let _ = writeln!(text, "  {}  {place}  {rule}", severity(notice.finding.severity));
+            if let Some(dismissal) = &notice.dismissal {
+                let _ = writeln!(text, "    {}", lang.dismissal(dismissal));
+            }
+        }
+        cut(&mut text, dismissed.len(), lang);
+        text.push('\n');
+    }
+    let leftovers = [
+        (&outcome.expired, lang.expired_title(outcome.expired.len())),
+        (&outcome.unmatched, lang.unmatched_title(outcome.unmatched.len())),
+    ];
+    for (entries, title) in leftovers.into_iter().filter(|(entries, _)| !entries.is_empty()) {
+        let _ = writeln!(text, "{title}");
+        for entry in entries.iter().take(LISTED) {
+            let _ = writeln!(text, "  {}", lang.entry(entry));
+        }
+        cut(&mut text, entries.len(), lang);
         text.push('\n');
     }
     if !outcome.unreviewed.is_empty() {
@@ -64,9 +93,7 @@ pub fn render(outcome: &Outcome, lang: Lang, color: bool) -> String {
                 None => writeln!(text, "  {reason}"),
             };
         }
-        if let Some(more) = outcome.unreviewed.len().checked_sub(LISTED).filter(|more| *more > 0) {
-            let _ = writeln!(text, "  {}", lang.and_more(more));
-        }
+        cut(&mut text, outcome.unreviewed.len(), lang);
         text.push('\n');
     }
     if outcome.modules.is_empty() {
@@ -84,7 +111,7 @@ pub fn render(outcome: &Outcome, lang: Lang, color: bool) -> String {
             }
         }
     }
-    let known = outcome.notices.len() - outcome.relevant().count();
+    let known = outcome.notices.iter().filter(|notice| notice.new == Some(false)).count();
     if known > 0 {
         let _ = writeln!(text, "{}", lang.already_known(known));
     }
@@ -101,9 +128,15 @@ pub fn render(outcome: &Outcome, lang: Lang, color: bool) -> String {
         Verdict::Warnings | Verdict::Incomplete => "1;33",
         Verdict::Blocking => "1;31",
     };
-    let summary = lang.verdict(verdict, outcome.is_complete(), &counts);
+    let summary = lang.verdict(verdict, outcome.is_complete(), &counts, dismissed.len());
     let _ = writeln!(text, "\n{}\n{}", paint(code, &summary), lang.no_guarantee());
     text
+}
+
+fn cut(text: &mut String, total: usize, lang: Lang) {
+    if total > LISTED {
+        let _ = writeln!(text, "  {}", lang.and_more(total - LISTED));
+    }
 }
 
 fn place(notice: &Notice) -> String {

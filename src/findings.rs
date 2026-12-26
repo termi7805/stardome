@@ -4,10 +4,12 @@ use std::ops::Range;
 use sha2::{Digest, Sha256};
 
 use crate::content::{Change, RepoPath, Side, Version};
+use crate::dismissals::Dismissal;
 use crate::module::{Finding, Location, Severity};
 use crate::scope::hex;
 
 const NEARBY: usize = 2048;
+const WIDEST: usize = 16 << 10;
 
 #[derive(Clone, Debug)]
 pub struct Notice {
@@ -18,6 +20,9 @@ pub struct Notice {
     pub new: Option<bool>,
     pub blocks_from: Option<Severity>,
     pub origin: Origin,
+    pub seal: String,
+    pub content: String,
+    pub dismissal: Option<Dismissal>,
     anchor: String,
 }
 
@@ -30,10 +35,15 @@ pub enum Origin {
 }
 
 impl Notice {
+    pub fn is_dismissed(&self) -> bool {
+        self.dismissal.as_ref().is_some_and(Dismissal::is_applied)
+    }
+
     pub fn blocks(&self) -> bool {
         self.blocks_from.is_some_and(|least| self.finding.severity >= least)
             && self.new != Some(false)
             && self.origin != Origin::Ignored
+            && !self.is_dismissed()
     }
 }
 
@@ -59,7 +69,19 @@ pub fn prepare(found: Vec<(String, Finding)>, change: &Change) -> Vec<Notice> {
             let anchor = anchor(&finding, version.map(|version| &**version));
             let (fingerprint, origin) = (String::new(), Origin::Current);
             let blocks_from = Some(Severity::High);
-            Notice { module, finding, place, fingerprint, new: None, blocks_from, origin, anchor }
+            Notice {
+                module,
+                finding,
+                place,
+                fingerprint,
+                new: None,
+                blocks_from,
+                origin,
+                seal: String::new(),
+                content: String::new(),
+                dismissal: None,
+                anchor,
+            }
         })
         .collect();
     notices.sort_by(|one, other| {
@@ -83,7 +105,70 @@ pub fn prepare(found: Vec<(String, Finding)>, change: &Change) -> Vec<Notice> {
         notice.fingerprint = digest(&[notice.anchor.as_bytes(), count.to_string().as_bytes()]);
         *count += 1;
     }
+    seal(&mut notices, change);
     notices
+}
+
+fn seal(notices: &mut [Notice], change: &Change) {
+    let mut contents: HashMap<(Side, RepoPath), String> = HashMap::new();
+    let mut twins: HashMap<(RepoPath, String, String), usize> = HashMap::new();
+    let twin = |notice: &Notice| {
+        let Finding { rule, location, .. } = &notice.finding;
+        (location.path.clone(), rule.clone(), notice.seal.clone())
+    };
+    for notice in notices.iter_mut() {
+        let Location { side, path, .. } = &notice.finding.location;
+        let version = change.file(*side, path).and_then(|file| file.side(*side));
+        let Some(version) = version else { continue };
+        let content = contents.entry((*side, path.clone())).or_insert_with(|| content(version));
+        notice.content = content.clone();
+        notice.seal = own_seal(&notice.finding, version, content);
+        *twins.entry(twin(notice)).or_default() += 1;
+    }
+    let mut seen: HashMap<_, usize> = HashMap::new();
+    for notice in notices.iter_mut().filter(|notice| !notice.seal.is_empty()) {
+        let key = twin(notice);
+        let total = twins[&key];
+        let number = seen.entry(key).or_default();
+        *number += 1;
+        notice.seal = digest(&[notice.seal.as_bytes(), format!("{number}/{total}").as_bytes()]);
+    }
+}
+
+pub fn content(version: &Version) -> String {
+    digest(&version.lines().map(|(_, line)| line).collect::<Vec<_>>())
+}
+
+fn own_seal(finding: &Finding, version: &Version, content: &str) -> String {
+    let kind = format!("{:?} {}", finding.location.side, version.symlink);
+    let mut parts = vec![kind.as_bytes(), finding.detail.as_bytes()];
+    let length = version.bytes().len();
+    let ranges = [(&finding.location.range, usize::MAX), (&finding.context, WIDEST)];
+    for (range, widest) in ranges {
+        match range {
+            Some(range) if range.len() <= widest && range.end <= length => {
+                parts.push(b"lines");
+                parts.extend(lines(version, range).filter(|line| !line.is_empty()));
+            }
+            Some(_) => parts.push(content.as_bytes()),
+            None => {}
+        }
+    }
+    if finding.location.range.is_none() {
+        parts.push(content.as_bytes());
+    }
+    digest(&parts)
+}
+
+fn lines<'a>(version: &'a Version, range: &Range<usize>) -> impl Iterator<Item = &'a [u8]> {
+    let last = range.end.saturating_sub(1).max(range.start);
+    let near = range.start.saturating_sub(NEARBY)..range.end + NEARBY;
+    let lines = version.position(range.start).0..=version.position(last).0;
+    lines.filter_map(|line| version.line_range(line)).map(move |line| {
+        let start = line.start.max(near.start);
+        let end = line.end.min(near.end).max(start);
+        version.bytes()[start..end].trim_ascii()
+    })
 }
 
 pub fn mark_new(notices: &mut [Notice], before: &[Notice], change: &Change) {
@@ -160,10 +245,17 @@ impl Closeness {
 
 pub fn add(notices: &mut Vec<Notice>, more: Vec<Notice>, origin: Origin) {
     let identity = |notice: &Notice| {
-        (notice.finding.location.path.clone(), notice.fingerprint.clone(), notice.new)
+        let Notice { finding, fingerprint, new, .. } = notice;
+        (finding.location.path.clone(), fingerprint.clone(), *new)
     };
-    let known: HashSet<_> = notices.iter().map(identity).collect();
-    let more = more.into_iter().filter(|notice| !known.contains(&identity(notice)));
+    let mut known: HashMap<_, bool> = HashMap::new();
+    for notice in notices.iter() {
+        *known.entry(identity(notice)).or_insert(true) &= notice.is_dismissed();
+    }
+    let more = more.into_iter().filter(|notice| match known.get(&identity(notice)) {
+        Some(only_dismissed) => *only_dismissed && !notice.is_dismissed(),
+        None => true,
+    });
     notices.extend(more.map(|notice| Notice { origin, ..notice }));
     notices.sort_by(|one, other| order(one).cmp(&order(other)));
 }
@@ -188,14 +280,7 @@ fn anchor(finding: &Finding, version: Option<&Version>) -> String {
     let mut parts = vec![finding.rule.as_bytes(), side.as_bytes()];
     match (version, &finding.location.range) {
         (Some(version), Some(range)) => {
-            let last = range.end.saturating_sub(1).max(range.start);
-            let lines = version.position(range.start).0..=version.position(last).0;
-            let lines = lines.filter_map(|line| version.line_range(line)).map(|line| {
-                let start = line.start.max(range.start.saturating_sub(NEARBY));
-                let end = line.end.min(range.end + NEARBY).max(start);
-                version.bytes()[start..end].trim_ascii()
-            });
-            parts.extend(lines.filter(|line| !line.is_empty()));
+            parts.extend(lines(version, range).filter(|line| !line.is_empty()));
         }
         (Some(version), None) => parts.push(version.bytes()),
         (None, _) => parts.push(finding.explanation.as_bytes()),

@@ -16,6 +16,7 @@ use crate::texts::Lang;
 pub use tool::{Missing, VERSION};
 use tool::{Toolbox, quiet};
 
+pub const NAME: &str = "claves";
 const MOST_FINDINGS: usize = 1000;
 const LONGEST_OUTPUT: usize = 64 << 20;
 const OPTIONS: [&str; 12] = [
@@ -141,13 +142,15 @@ impl Secrets {
             explanation,
             fix: fix.to_string(),
             was: None,
+            context: None,
+            detail: format!("{} {}", hit.kind, hit.decoded),
         }
     }
 }
 
 impl Module for Secrets {
     fn name(&self) -> &str {
-        "claves"
+        NAME
     }
 
     fn rules(&self) -> &'static [&'static str] {

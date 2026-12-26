@@ -49,6 +49,7 @@ struct Swallowed {
     range: Range<usize>,
     protected: Range<usize>,
     broad: bool,
+    chain: usize,
 }
 
 struct Reader<'a> {
@@ -458,7 +459,23 @@ impl Reader<'_> {
     }
 
     fn swallow(&mut self, at: usize, range: Range<usize>, protected: Range<usize>, broad: bool) {
-        self.swallowed.push(Swallowed { mark: at, range, protected, broad });
+        let chain = self.chain_start(at);
+        self.swallowed.push(Swallowed { mark: at, range, protected, broad, chain });
+    }
+
+    fn chain_start(&self, at: usize) -> usize {
+        let mut first = at;
+        while let Some(before) = first.checked_sub(1).filter(|_| at - first < NEAR) {
+            first = match self.source.open(before) {
+                Some(open) if open < before => open,
+                Some(_) => break,
+                None if self.source.is(before, b'.') || self.source.word(before).is_some() => {
+                    before
+                }
+                None => break,
+            };
+        }
+        self.source.range(first).start
     }
 
     fn javascript(&mut self) {
@@ -707,8 +724,12 @@ impl Reader<'_> {
         let mut tests: Vec<_> =
             self.analysis.functions.iter().filter(|function| function.is_test).collect();
         tests.sort_by_key(|test| test.start);
+        let mut functions: Vec<_> = self.analysis.functions.iter().collect();
+        functions.sort_by_key(|function| function.start);
         let mut marks = Vec::new();
-        for Swallowed { mark, range, protected, broad } in std::mem::take(&mut self.swallowed) {
+        for Swallowed { mark, range, protected, broad, chain } in
+            std::mem::take(&mut self.swallowed)
+        {
             let after = tests.partition_point(|test| test.start <= range.start);
             let test = after.checked_sub(1).map(|index| tests[index]);
             let test = test.filter(|test| test.end >= range.end);
@@ -723,12 +744,22 @@ impl Reader<'_> {
             }
             let above = self.previous_line(self.line_start(range.start));
             let comment = self.source.has_comment(above..self.line_end(range.end));
+            let after = functions.partition_point(|function| function.start <= range.start);
+            let mut around = functions[..after].iter().rev().take(NEAR);
+            let around = around.find(|function| function.end >= range.end);
+            let first = match self.language {
+                Language::Rust => around.map_or(range.start, |function| function.start),
+                Language::Python => protected.start,
+                _ => protected.start.min(chain),
+            };
+            let inside = first.min(range.start)..range.end;
             let fact = match hides {
                 true => {
                     Fact::CheckNeverFails(test.map(|test| test.name.clone()).unwrap_or_default())
                 }
                 false => Fact::ErrorIgnored {
                     minor: comment || self.source.is(mark.wrapping_sub(1), b'.'),
+                    inside,
                 },
             };
             let start = self.previous_line(range.start);

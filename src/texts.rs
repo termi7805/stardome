@@ -6,11 +6,13 @@ use crate::agents::{self, How, Kind, Mode, Opening, Reach, Rule, Wall, Who};
 use crate::clean;
 use crate::config::{self, Action, Exception, Lowered, Mistake, Profile, Source, Wrong};
 use crate::content::{RepoPath, Side};
+use crate::dismissals::{self, Dismissal, Entry, State};
 use crate::findings::{Notice, Origin};
 use crate::module::{Failure, Severity};
 use crate::outcome::{Outcome, Verdict};
 use crate::secrets::{self, Missing, VERSION};
 use crate::traps::{self, Fact, Off};
+use toml_datetime::Date;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -37,6 +39,21 @@ pub enum Problem {
     UnknownBase(String),
     NothingInCommon { base: String, shallow: bool },
     Output(String),
+    WrongId(String),
+    NoReason,
+    LongReason,
+    WrongDate(String),
+    PastDate(Date),
+    NoFinding { id: String, complete: bool },
+    SeveralFindings(Vec<String>),
+    NotDismissable(String),
+    OddName(String),
+    MayHoldAKey,
+    NotCommitted(String),
+    KeyInReason,
+    Dismissals(Vec<Mistake>),
+    TooManyDismissals,
+    NotSaved(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -54,6 +71,7 @@ pub enum Reason {
     Git(String),
     Module(String, String),
     Configuration(Mistake),
+    Dismissals(Mistake),
     NotAvailable(String),
     EverythingOff,
 }
@@ -70,9 +88,12 @@ Uso:
   stardome check --changes --base <ref>   elige con qué rama o commit comparar
   stardome init                           crea la configuración, stardome.toml
   stardome explain <regla>                explica un aviso
+  stardome ignore <id> --reason <texto>   descarta un aviso, con el motivo
 
 Opciones:
   --format <text|sarif>   formato del resultado (text si no se indica)
+  --until <AAAA-MM-DD>    último día en que vale el descarte
+  --file <ruta>           elige el archivo si el mismo id está en varios
   -h, --help              muestra esta ayuda
   -V, --version           muestra la versión
 
@@ -92,9 +113,12 @@ Usage:
   stardome check --changes --base <ref>   chooses the branch or commit to compare with
   stardome init                           creates the settings, stardome.toml
   stardome explain <rule>                 explains a finding
+  stardome ignore <id> --reason <text>    dismisses a finding, with the reason
 
 Options:
   --format <text|sarif>   format of the result (text by default)
+  --until <YYYY-MM-DD>    last day on which the dismissal counts
+  --file <path>           chooses the file if the same id is in several
   -h, --help              shows this help
   -V, --version           shows the version
 
@@ -266,6 +290,137 @@ impl Lang {
                     format!("the result could not be written: {detail}"),
                 )
             }
+            Problem::WrongId(id) => {
+                let (id, least) = (clean::text(id), dismissals::SHORTEST_ID);
+                self.pick(
+                    format!(
+                        "«{id}» no es el id de un aviso. Copia el que enseña «stardome check»; \
+                        bastan sus {least} primeros caracteres."
+                    ),
+                    format!(
+                        "\"{id}\" is not the id of a finding. Copy the one \"stardome check\" \
+                        shows; its first {least} characters are enough."
+                    ),
+                )
+            }
+            Problem::NoReason => self
+                .pick(
+                    "falta el motivo: --reason \"por qué no es un problema\".",
+                    "the reason is missing: --reason \"why it is not a problem\".",
+                )
+                .to_string(),
+            Problem::LongReason => {
+                let most = dismissals::LONGEST_REASON;
+                self.pick(
+                    format!("el motivo pasa de {most} caracteres."),
+                    format!("the reason is longer than {most} characters."),
+                )
+            }
+            Problem::WrongDate(text) => {
+                let text = clean::text(text);
+                self.pick(
+                    format!("«{text}» no es una fecha. Escríbela como AAAA-MM-DD."),
+                    format!("\"{text}\" is not a date. Write it as YYYY-MM-DD."),
+                )
+            }
+            Problem::PastDate(date) => self.pick(
+                format!("el {date} ya ha pasado (en hora UTC)."),
+                format!("{date} is already in the past (in UTC time)."),
+            ),
+            Problem::NoFinding { id, complete } => {
+                let more = match complete {
+                    true => "",
+                    false => self.pick(
+                        " La revisión está incompleta: puede estar en lo que falta.",
+                        " The review is incomplete: it may be in what is missing.",
+                    ),
+                };
+                self.pick(
+                    format!("no hay ningún aviso con el id {id}.{more}"),
+                    format!("there is no finding with the id {id}.{more}"),
+                )
+            }
+            Problem::SeveralFindings(found) => {
+                let more = found.len().saturating_sub(MENTIONED);
+                let mut list = found.iter().take(MENTIONED).cloned().collect::<Vec<_>>();
+                if more > 0 {
+                    list.push(self.pick(format!("y {more} más"), format!("and {more} more")));
+                }
+                let list = list.join("\n  ");
+                self.pick(
+                    format!(
+                        "hay varios avisos con ese id. Escríbelo entero o elige el archivo con \
+                        --file:\n  {list}"
+                    ),
+                    format!(
+                        "several findings have that id. Write all of it or choose the file with \
+                        --file:\n  {list}"
+                    ),
+                )
+            }
+            Problem::NotDismissable(rule) => {
+                let rule = clean::text(rule);
+                self.pick(
+                    format!(
+                        "los avisos de {rule} no se pueden descartar: desaparecen solos cuando el \
+                        cambio llega a la rama base."
+                    ),
+                    format!(
+                        "{rule} findings cannot be dismissed: they go away once the change \
+                        reaches the base branch."
+                    ),
+                )
+            }
+            Problem::OddName(path) => self.pick(
+                format!("el nombre de {path} no es UTF-8 y no se puede guardar."),
+                format!("the name of {path} is not UTF-8 and cannot be saved."),
+            ),
+            Problem::MayHoldAKey => self
+                .pick(
+                    "este aviso tapa parte de su texto, que puede ser una clave, y está en un \
+                     archivo que Git ignora. Su huella permitiría comprobarla: no se ha guardado.",
+                    "this finding hides part of its text, which may be a key, and it is in a file \
+                     that Git ignores. Its fingerprint would allow checking it: it was not saved.",
+                )
+                .to_string(),
+            Problem::NotCommitted(path) => self.pick(
+                format!(
+                    "{path} tiene cambios que no están en un commit. Haz antes el commit: así la \
+                    huella que se guarda no dice nada que Git no tenga ya."
+                ),
+                format!(
+                    "{path} has changes that are not in a commit. Commit them first: that way the \
+                    saved fingerprint tells nothing that Git does not have already."
+                ),
+            ),
+            Problem::KeyInReason => self
+                .pick(
+                    "el motivo repite la clave del aviso. Escríbelo sin ella.",
+                    "the reason repeats the key of the finding. Write it without the key.",
+                )
+                .to_string(),
+            Problem::Dismissals(mistakes) => {
+                let shown = mistakes.iter().take(MENTIONED);
+                let list: Vec<_> = shown.map(|one| self.mistake(dismissals::FILE, one)).collect();
+                let list = list.join("\n  ");
+                self.pick(
+                    format!("no se ha guardado: hay que corregir antes el archivo.\n  {list}"),
+                    format!("it was not saved: the file has to be fixed first.\n  {list}"),
+                )
+            }
+            Problem::TooManyDismissals => self
+                .pick(
+                    "no caben más descartes. Quita los caducados o los que ya no hacen falta.",
+                    "no more dismissals fit. Remove the expired ones or those no longer needed.",
+                )
+                .to_string(),
+            Problem::NotSaved(detail) => {
+                let (detail, file) = (clean::text(detail), dismissals::FILE);
+                self.pick(
+                    format!("no se ha podido guardar {file}: {detail}"),
+                    format!("{file} could not be saved: {detail}"),
+                )
+            }
         }
     }
 
@@ -334,7 +489,8 @@ impl Lang {
             Reason::Module(module, detail) => {
                 format!("{}: {}", clean::text(module), clean::text(detail))
             }
-            Reason::Configuration(mistake) => self.mistake(mistake),
+            Reason::Configuration(mistake) => self.mistake(config::FILE, mistake),
+            Reason::Dismissals(mistake) => self.mistake(dismissals::FILE, mistake),
             Reason::NotAvailable(module) => {
                 let module = clean::text(module);
                 self.pick(
@@ -390,7 +546,7 @@ impl Lang {
             let binaries = self.count(outcome.binaries, BINARY);
             files += &format!(" ({binaries})");
         }
-        let configuration = self.configuration(outcome);
+        let configuration = self.configuration(outcome) + &self.dismissals_source(outcome);
         let scope = match &outcome.base {
             Some(base) => {
                 let (name, commit) = (clean::text(&base.name), &base.commit[..10]);
@@ -483,7 +639,183 @@ impl Lang {
         text
     }
 
-    fn mistake(self, mistake: &Mistake) -> String {
+    fn dismissals_source(self, outcome: &Outcome) -> String {
+        let (all, file) = (&outcome.dismissals, dismissals::FILE);
+        let text = match &all.source {
+            _ if !all.mistakes.is_empty() => self.pick(
+                format!(
+                    "Descartes: el {file} de la rama base tiene errores; no se aplica ninguno."
+                ),
+                format!("Dismissals: the {file} in the base branch has mistakes; none is applied."),
+            ),
+            Source::Base(name) if all.found => {
+                let (name, count) = (clean::text(name), all.len());
+                self.pick(
+                    format!("Descartes: {count} en el {file} de {name}."),
+                    format!("Dismissals: {count} in the {file} of {name}."),
+                )
+            }
+            Source::Folder if all.found => self.pick(
+                "Descartes: no hay una rama base clara, así que no se aplica ninguno.".to_string(),
+                "Dismissals: there is no clear base branch, so none is applied.".to_string(),
+            ),
+            _ => String::new(),
+        };
+        let other = match all.other_in_folder {
+            true => self.pick(
+                format!(
+                    "El {file} de esta carpeta es distinto del de la rama base y no se ha usado."
+                ),
+                format!("The {file} in this folder differs from the base branch and was not used."),
+            ),
+            false => String::new(),
+        };
+        let lines = [text, other].into_iter().filter(|line| !line.is_empty());
+        lines.map(|line| format!("\n{line}")).collect()
+    }
+
+    pub(crate) fn dismissals_changed(self, fact: &dismissals::Fact) -> (String, &'static str) {
+        let file = dismissals::FILE;
+        let what =
+            match fact.how {
+                config::How::Created => self
+                    .pick(format!("El cambio crea {file}"), format!("The change creates {file}")),
+                config::How::Changed => self
+                    .pick(format!("El cambio modifica {file}"), format!("The change edits {file}")),
+                config::How::Removed => self
+                    .pick(format!("El cambio borra {file}"), format!("The change deletes {file}")),
+            };
+        if !fact.mistakes.is_empty() {
+            let mistakes = fact.mistakes.iter().map(|one| self.mistake(file, one)).collect();
+            let mistakes = self.list(mistakes);
+            return (
+                self.pick(
+                    format!(
+                        "{what} y tiene errores: {mistakes}. Al llegar a la rama base no se \
+                        aplicaría ningún descarte."
+                    ),
+                    format!(
+                        "{what} and it has mistakes: {mistakes}. Once in the base branch, no \
+                        dismissal would be applied."
+                    ),
+                ),
+                self.pick("corrige esas líneas.", "fix those lines."),
+            );
+        }
+        if fact.added.is_empty() {
+            return (
+                self.pick(
+                    format!("{what} sin añadir ni ampliar ningún descarte."),
+                    format!("{what} without adding or widening any dismissal."),
+                ),
+                self.pick(
+                    "comprueba que es lo que quieres para todo el proyecto.",
+                    "check that it is what you want for the whole project.",
+                ),
+            );
+        }
+        let count = self.count(fact.added.len(), DISMISSAL);
+        let added = self.list(fact.added.iter().map(|entry| self.entry(entry)).collect());
+        (
+            self.pick(
+                format!(
+                    "{what} y añade o amplía {count}: {added}. En esta revisión no se aplica \
+                    nada de eso."
+                ),
+                format!(
+                    "{what} and adds or widens {count}: {added}. None of that is applied in this \
+                    review."
+                ),
+            ),
+            self.pick(
+                "lee cada motivo y acéptalo solo si estás de acuerdo: vale cuando llega a la rama \
+                    base. Si no lo has pedido tú, recupera el archivo de la rama base.",
+                "read each reason and accept it only if you agree: it counts once it reaches the \
+                    base branch. If you did not ask for it, restore the file of the base branch.",
+            ),
+        )
+    }
+
+    fn list(self, mut parts: Vec<String>) -> String {
+        let more = parts.len().saturating_sub(MENTIONED);
+        parts.truncate(MENTIONED);
+        if more > 0 {
+            parts.push(self.pick(format!("y {more} más"), format!("and {more} more")));
+        }
+        parts.join("; ")
+    }
+
+    pub(crate) fn entry(self, entry: &Entry) -> String {
+        let (path, rule) = (clean::path(entry.path.as_bytes()), clean::text(&entry.rule));
+        match entry.expires {
+            Some(date) => self.pick(
+                format!("{path} {rule} (hasta el {date})"),
+                format!("{path} {rule} (until {date})"),
+            ),
+            None => format!("{path} {rule}"),
+        }
+    }
+
+    pub(crate) fn dismissed_title(self, count: usize) -> String {
+        self.pick(
+            format!("Descartados, según la rama base ({count}):"),
+            format!("Dismissed, according to the base branch ({count}):"),
+        )
+    }
+
+    pub(crate) fn dismissal(self, dismissal: &Dismissal) -> String {
+        let reason = clean::text(&dismissal.reason);
+        let mut text = self.pick(format!("Motivo: {reason}"), format!("Reason: {reason}"));
+        if let Some(date) = dismissal.expires {
+            text += &self.pick(format!(" (hasta el {date})"), format!(" (until {date})"));
+        }
+        if let Some(path) = &dismissal.was_in {
+            let path = clean::path(path.as_bytes());
+            text += &self.pick(
+                format!(" (se descartó cuando el archivo era {path})"),
+                format!(" (it was dismissed when the file was {path})"),
+            );
+        }
+        text
+    }
+
+    pub(crate) fn expired_title(self, count: usize) -> String {
+        let count = self.count(count, DISMISSAL);
+        self.pick(
+            format!("Han caducado y ya no se aplican ({count}):"),
+            format!("Expired and no longer applied ({count}):"),
+        )
+    }
+
+    pub(crate) fn unmatched_title(self, count: usize) -> String {
+        let count = self.count(count, DISMISSAL);
+        self.pick(
+            format!("No corresponden a ningún aviso de esta revisión ({count}):"),
+            format!("They match no finding in this review ({count}):"),
+        )
+    }
+
+    pub(crate) fn dismissed(self, notice: &Notice, reason: &str, until: Option<Date>) -> String {
+        let (rule, file) = (clean::text(&notice.finding.rule), dismissals::FILE);
+        let path = notice.finding.location.path.shown();
+        let explanation = clean::text(&notice.finding.explanation);
+        let state = State::Pending;
+        let dismissal =
+            Dismissal { state, reason: reason.to_string(), expires: until, was_in: None };
+        let reason = self.dismissal(&dismissal);
+        self.pick(
+            format!(
+                "Descarte guardado en {file}:\n  {path}  {rule}\n  {explanation}\n  {reason}\n\
+                Llévalo a la rama base: hasta entonces no se aplica.\n"
+            ),
+            format!(
+                "Dismissal saved in {file}:\n  {path}  {rule}\n  {explanation}\n  {reason}\n\
+                Take it to the base branch: it is not applied until then.\n"
+            ),
+        )
+    }
+
+    fn mistake(self, file: &str, mistake: &Mistake) -> String {
         let what = match &mistake.what {
             Wrong::Unread(reason) => self.reason(reason),
             Wrong::Link => self
@@ -512,6 +844,10 @@ impl Lang {
                 "excepciones" => self.pick(
                     "cada excepción se escribe debajo de su [[excepciones]]".to_string(),
                     "each exception is written under its own [[excepciones]]".to_string(),
+                ),
+                "dismissals" => self.pick(
+                    "cada descarte se escribe debajo de su [[dismissals]]".to_string(),
+                    "each dismissal is written under its own [[dismissals]]".to_string(),
                 ),
                 key => self.pick(
                     format!("«{key}» tiene que ser un texto entre comillas"),
@@ -605,13 +941,52 @@ impl Lang {
                     ),
                 )
             }
+            Wrong::Missing(key) => {
+                self.pick(format!("falta «{key}»"), format!("\"{key}\" is missing"))
+            }
+            Wrong::Version(version) => {
+                let version = clean::text(version);
+                self.pick(
+                    format!("esta versión de Stardome no lee el formato {version}, solo el 1"),
+                    format!("this version of Stardome does not read format {version}, only 1"),
+                )
+            }
+            Wrong::Date(date) => {
+                let date = clean::text(date);
+                self.pick(
+                    format!("{date} no es una fecha. Se escribe AAAA-MM-DD, sin comillas ni hora"),
+                    format!(
+                        "{date} is not a date. It is written YYYY-MM-DD, without quotes or time"
+                    ),
+                )
+            }
+            Wrong::Severity(text) => {
+                let text = clean::text(text);
+                self.pick(
+                    format!("no existe la gravedad «{text}». Usa \"low\", \"medium\" o \"high\""),
+                    format!("there is no \"{text}\" severity. Use \"low\", \"medium\" or \"high\""),
+                )
+            }
+            Wrong::Fingerprint(key) => self.pick(
+                format!("«{key}» no es una huella de las que escribe «stardome ignore»"),
+                format!("\"{key}\" is not a fingerprint written by \"stardome ignore\""),
+            ),
+            Wrong::Conflict => self
+                .pick(
+                    "quedan marcas de un conflicto de Git sin resolver",
+                    "there are marks of an unresolved Git conflict",
+                )
+                .to_string(),
+            Wrong::Repeated => {
+                self.pick("este descarte está repetido", "this dismissal is repeated").to_string()
+            }
         };
         match mistake.line {
             Some(line) => self.pick(
-                format!("stardome.toml, línea {line}: {what}"),
-                format!("stardome.toml, line {line}: {what}"),
+                format!("{file}, línea {line}: {what}"),
+                format!("{file}, line {line}: {what}"),
             ),
-            None => format!("stardome.toml: {what}"),
+            None => format!("{file}: {what}"),
         }
     }
 
@@ -672,20 +1047,14 @@ impl Lang {
                 self.pick("El cambio borra stardome.toml", "The change deletes stardome.toml")
             }
         };
-        let list = |mut parts: Vec<String>| {
-            let more = parts.len().saturating_sub(MENTIONED);
-            parts.truncate(MENTIONED);
-            if more > 0 {
-                parts.push(self.pick(format!("y {more} más"), format!("and {more} more")));
-            }
-            parts.join("; ")
-        };
+        let list = |parts| self.list(parts);
         let later = self.pick(
             "Esta revisión usa todavía la de la rama base.",
             "This review still uses the one in the base branch.",
         );
         if !fact.mistakes.is_empty() {
-            let mistakes = list(fact.mistakes.iter().map(|one| self.mistake(one)).collect());
+            let mistakes =
+                list(fact.mistakes.iter().map(|one| self.mistake(config::FILE, one)).collect());
             return (
                 self.pick(
                     format!(
@@ -823,6 +1192,16 @@ impl Lang {
                 "(in a file that Git ignores since this change: it counts as new)",
             ));
         }
+        details.extend(notice.dismissal.as_ref().and_then(|dismissal| match dismissal.state {
+            State::Applied => None,
+            State::Expired => {
+                Some(self.pick("(su descarte ha caducado)", "(its dismissal has expired)"))
+            }
+            State::Pending => Some(self.pick(
+                "(tiene un descarte que no se aplica: todavía no está en la rama base)",
+                "(it has a dismissal that is not applied: it is not in the base branch yet)",
+            )),
+        }));
         details
     }
 
@@ -916,6 +1295,7 @@ impl Lang {
         verdict: Verdict,
         complete: bool,
         counts: &BTreeMap<Severity, usize>,
+        dismissed: usize,
     ) -> String {
         let total = self.count(counts.values().sum(), NOTICE);
         let detail: Vec<_> = counts
@@ -926,6 +1306,12 @@ impl Lang {
         let found = format!("{total} ({})", detail.join(", "));
         let incomplete = self.pick("Revisión incompleta", "Incomplete review");
         match verdict {
+            Verdict::Clean if dismissed > 0 => self
+                .pick(
+                    "Sin avisos, aparte de los descartados.",
+                    "No findings, other than the dismissed ones.",
+                )
+                .to_string(),
             Verdict::Clean => self.pick("Sin avisos.", "No findings.").to_string(),
             Verdict::Warnings => {
                 self.pick(format!("{found}. No bloquea."), format!("{found}. Not blocking."))
@@ -2388,6 +2774,50 @@ impl Lang {
                     "check that it is what you want for the whole project.",
                 ],
             ),
+            "dismissals/added" => self.pick(
+                [
+                    "un cambio que añade descartes o amplía los que había: otra caducidad, otro \
+                        motivo, otra gravedad u otro archivo.",
+                    "quien hace el cambio podría silenciar sus propios avisos. En esta revisión no \
+                        se aplican.",
+                    "lee cada motivo y acéptalo solo si estás de acuerdo. Un descarte vale cuando \
+                        llega a la rama base.",
+                ],
+                [
+                    "a change that adds dismissals or widens the existing ones: another expiry \
+                        date, reason, severity or file.",
+                    "whoever makes the change could silence its own findings. They are not applied \
+                        in this review.",
+                    "read each reason and accept it only if you agree. A dismissal counts once it \
+                        reaches the base branch.",
+                ],
+            ),
+            "dismissals/invalid" => self.pick(
+                [
+                    "un cambio que deja stardome-dismissals.toml con errores.",
+                    "al llegar a la rama base no se aplicaría ningún descarte y todas las \
+                        revisiones quedarían incompletas.",
+                    "corrige las líneas que indica el aviso.",
+                ],
+                [
+                    "a change that leaves stardome-dismissals.toml with mistakes.",
+                    "once in the base branch, no dismissal would be applied and every review would \
+                        be incomplete.",
+                    "fix the lines given in the finding.",
+                ],
+            ),
+            "dismissals/changed" => self.pick(
+                [
+                    "un cambio que quita o recorta descartes, sin añadir ninguno.",
+                    "los avisos que tapaban volverán a salir.",
+                    "comprueba que es lo que quieres para todo el proyecto.",
+                ],
+                [
+                    "a change that removes or narrows dismissals, without adding any.",
+                    "the findings they covered will show up again.",
+                    "check that it is what you want for the whole project.",
+                ],
+            ),
             _ => return None,
         })
     }
@@ -2590,6 +3020,7 @@ const MODULE: [&str; 4] = ["módulo", "módulos", "module", "modules"];
 const BINARY: [&str; 4] = ["binario", "binarios", "binary", "binary"];
 const CHECK: [&str; 4] = ["comprobación", "comprobaciones", "check", "checks"];
 const CHARACTER: [&str; 4] = ["carácter", "caracteres", "character", "characters"];
+const DISMISSAL: [&str; 4] = ["descarte", "descartes", "dismissal", "dismissals"];
 const NOTICE: [&str; 4] = ["aviso", "avisos", "finding", "findings"];
 
 fn size(bytes: u64) -> String {

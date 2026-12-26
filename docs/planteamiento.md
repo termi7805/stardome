@@ -55,6 +55,7 @@ Recibe los archivos cambiados, cada uno con su antes, su después y las líneas 
 - **Puede decir de dónde viene un aviso.** Si la línea ha cambiado pero el aviso es el mismo, el módulo indica dónde estaba (`was`). Stardome solo lo acepta si en la versión anterior había un aviso de esa regla en ese punto.
 - **Lo que desaparece se señala en la versión anterior.** Una prueba borrada solo se ve al comparar. En la segunda llamada no hay antes, así que ese aviso es siempre nuevo.
 - **Lo que no ha podido revisar y lo que no le corresponde son cosas distintas.** Lo primero deja la revisión incompleta. Lo segundo se cuenta en el resultado, para que un documento no la deje incompleta ni parezca revisado.
+- **Dice qué más importa** (`detail` y `context`), para que un [descarte](#descartes) deje de valer si cambia.
 - **Declara sus reglas** (`rules`). Con ellas se comprueba la configuración, y una prueba falla si a alguna le falta su explicación. Para añadir un módulo basta con una línea en el registro, `modules()`, y los textos de sus reglas.
 - **Los archivos binarios también le llegan.** Un byte nulo no puede servir para esconder algo.
 - **Tiene un límite de tiempo.** Si lanza otro programa, debe pararlo cuando se cumpla.
@@ -77,11 +78,35 @@ Un `.gitignore` que a su vez está ignorado no tiene fecha, igual que `.git/info
 | Guardar fuera del proyecto una huella de lo ya visto | El agente trabaja con el mismo usuario: puede escribir ese archivo o ejecutar `stardome check` y dar por visto lo suyo. Además, el mismo cambio daría avisos distintos en cada equipo, y habría que resolver dos ejecuciones a la vez y archivos dañados |
 | Bloquear siempre lo grave | Un permiso concedido hace meses bloquearía cada ejecución, y se acabaría por no usar Stardome |
 | Usar la fecha del archivo | Cambia con cada permiso nuevo, no dice cuál es, y se puede falsear |
-| Pedir a la persona que acepte cada permiso | Es un descarte, y eso se decide en [#7](https://github.com/termi7805/stardome/issues/7) |
+| Bloquear lo que la persona no haya aceptado | Ya se puede [aceptar cada permiso](#descartes), y deja de salir. Bloquear el resto afectaría a todo el equipo, porque cada uno tiene su archivo: está por decidir |
 
 **Aparte de lo demás.** Los archivos ignorados se comparan por separado de los que sigue Git. Una prohibición quitada de un archivo versionado se señala aunque esté en uno ignorado, porque los demás la pierden.
 
 **Qué se busca.** Git da los archivos ignorados y las carpetas ignoradas enteras, sin entrar en ellas. Stardome solo entra en las de agentes, sin seguir enlaces ni pasar a otros repositorios ni a `node_modules`, primero lo menos profundo y con un límite de 100 000 archivos.
+
+## Descartes
+Están explicados en el [README](../README.md#descartes). Estos son los motivos.
+
+**Solo cuenta la rama base.** Un agente puede ejecutar `stardome ignore` y escribir un motivo convincente. Lo que no puede hacer es que valga en su propio cambio: se señala con un aviso alto, y lo acepta quien lo lleva a la rama base. Sin una rama base clara no se aplica ninguno, al revés que la configuración, porque no se sabe quién los escribió.
+
+**Se compara con el último commit de la base.** Una entrada que ya está allí no se señala aunque la rama sea antigua. Vale una entrada igual o más estricta; alargar la fecha, subir la gravedad o cambiar el motivo la hace nueva.
+
+**La huella de un descarte no es el `id`.** El `id` solo mira la regla y las líneas señaladas, y eso no basta: el mismo permiso puede estar en otro agente, y el error que se ignora puede ser otro. La huella añade lo que el módulo declara de cada aviso:
+- `detail`: lo que se ha juzgado y no se ve en las líneas.
+- `context`: el tramo de alrededor que importa. Si pasa de 16 KiB, cuenta el archivo entero.
+
+También entran el orden del aviso y cuántos hay iguales. Si no, bastaría con añadir otro igual por encima para que el descarte pasara al nuevo. Los avisos sin línea usan el archivo entero.
+
+**La regla no entra en la huella.** Va a la vista en `rule`, que admite nombres como `stardome:traps/x`. Cambiar el nombre de una regla solo obliga a cambiar ese campo.
+
+**Nunca se descartan los avisos sobre la configuración o los descartes.** Solo salen mientras el cambio no está en la rama base, así que descartarlos no ahorra nada, y permitiría abrir la puerta sin que nadie lo viera.
+
+| Opción descartada | Motivo |
+|---|---|
+| Añadir una sal a la huella, o hacerla lenta de calcular | La sal iría en el mismo archivo, y una contraseña corta se prueba igual. Es más simple no guardar nada que Git no tenga ya |
+| Seguir los cambios de nombre con el parecido entre archivos | Un agente podría llevar una clave de las pruebas al producto con un archivo parecido |
+| Un archivo por descarte | Nunca habría conflictos, pero se revisa peor. Las entradas van ordenadas, y solo chocan si caen en el mismo sitio |
+| Comentarios en el código | Los puede escribir quien hace el cambio |
 
 ## Cómo se usa Betterleaks
 Stardome le envía los archivos por la entrada estándar, como si fueran un cambio de Git en el que todo es nuevo (`stdin --git-diff`), y lee la respuesta en JSON. Así no se escribe ninguna clave en el disco.
@@ -167,10 +192,13 @@ Stardust no depende de Stardome: entiende SARIF, venga de donde venga. Stardome 
 | En las excepciones manda la última que coincide | Es lo más fácil de explicar y de leer, igual que en `.gitignore` |
 | `curl` y `tar` del sistema para descargar Betterleaks | Una biblioteca de HTTPS y otra para descomprimir añadirían decenas de dependencias para usarlas una vez. No hace falta fiarse de ellos: lo que cuenta es la suma SHA-256 |
 | Sin terminal no se descarga nada | Un agente o un script no debe instalar programas sin que la persona lo vea |
+| `toml_datetime`, para la caducidad | Es la biblioteca de fechas que ya usa `toml`: no añade ninguna nueva |
+| La caducidad usa el reloj del equipo, en UTC | El mismo día vale igual en todos los equipos. La fecha de un commit la elige quien lo hace |
 | Repositorio propio | Nadie está obligado a tenerlo, y publica a su ritmo |
 | Usar herramientas existentes para claves, dependencias y patrones | Ya lo hacen bien |
 
 ## Por decidir
+- Si los permisos ignorados por Git que nadie ha aceptado pueden bloquear, como una opción de la configuración.
 - Licencia, y cuándo se hace público el repositorio.
 - Cómo se publican las versiones.
 - Si se sigue adelante, según la [medida en proyectos reales](https://github.com/termi7805/stardome/issues/8).

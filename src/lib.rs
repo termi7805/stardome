@@ -2,6 +2,7 @@ mod agents;
 mod clean;
 mod config;
 mod content;
+mod dismissals;
 mod findings;
 mod git;
 mod ignored;
@@ -15,6 +16,7 @@ mod terminal;
 pub mod texts;
 mod traps;
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::File as DiskFile;
 use std::io::{self, Write};
@@ -26,10 +28,13 @@ pub use content::{Change, File, Hunk, RepoPath, Side, Version};
 pub use module::{Finding, Location, Module, Report, Severity, silence_module_panics};
 pub use outcome::Verdict;
 
-use config::Applied;
+use dismissals::Entry;
+use findings::Notice;
 use git::Repo;
+use outcome::Outcome;
 use scope::Request;
 use texts::{Lang, Problem};
+use toml_datetime::Date;
 
 pub fn modules(lang: Lang) -> Vec<Arc<dyn Module>> {
     vec![
@@ -74,6 +79,15 @@ enum Order {
     Check { request: Request, sarif: bool },
     Init,
     Explain(String),
+    Dismiss(Asked),
+}
+
+struct Asked {
+    id: String,
+    reason: String,
+    until: Option<Date>,
+    file: Option<String>,
+    base: Option<OsString>,
 }
 
 pub fn run(
@@ -103,16 +117,7 @@ fn execute(
         Order::Help => (console.lang.help().to_string(), 0),
         Order::Version => (format!("stardome {}\n", env!("CARGO_PKG_VERSION")), 0),
         Order::Check { request, sarif } => {
-            let (scope, written) = scope::collect(folder, &request, limits)?;
-            let config = Applied::new(written, modules);
-            let running: Vec<_> =
-                modules.iter().filter(|one| config.settings.runs(one.name())).collect();
-            if scope.files() > 0 {
-                running.iter().for_each(|module| module.prepare(folder, console.err));
-            }
-            let progress = console.lang.progress(scope.files(), running.len());
-            let _ = writeln!(console.err, "{progress}");
-            let outcome = outcome::review(scope, config, modules, limits.module, console.lang);
+            let outcome = examine(folder, &request, modules, limits, console)?;
             let text = if sarif {
                 sarif::render(&outcome, console.lang)
             } else {
@@ -120,6 +125,7 @@ fn execute(
             };
             (text, outcome.verdict().exit_code())
         }
+        Order::Dismiss(asked) => (dismiss(&asked, folder, modules, limits, console)?, 0),
         Order::Init => (create(folder, modules, limits, console.lang)?, 0),
         Order::Explain(rule) => (explain(&rule, modules, console.lang)?, 0),
     };
@@ -129,6 +135,71 @@ fn execute(
         .and_then(|()| console.out.flush())
         .map_err(|error| Problem::Output(error.to_string()))?;
     Ok(code)
+}
+
+fn examine(
+    folder: &Path,
+    request: &Request,
+    modules: &[Arc<dyn Module>],
+    limits: &Limits,
+    console: &mut Console,
+) -> Result<Outcome, Problem> {
+    let collected = scope::collect(folder, request, modules, limits)?;
+    let settings = &collected.config.settings;
+    let running: Vec<_> = modules.iter().filter(|one| settings.runs(one.name())).collect();
+    let files = collected.scope.files();
+    if files > 0 {
+        running.iter().for_each(|module| module.prepare(folder, console.err));
+    }
+    let _ = writeln!(console.err, "{}", console.lang.progress(files, running.len()));
+    Ok(outcome::review(collected, modules, limits.module, console.lang))
+}
+
+fn dismiss(
+    asked: &Asked,
+    folder: &Path,
+    modules: &[Arc<dyn Module>],
+    limits: &Limits,
+    console: &mut Console,
+) -> Result<String, Problem> {
+    let repo = Repo::find(folder, limits.git)?;
+    let mut complete = true;
+    let mut find = |request| -> Result<Vec<Notice>, Problem> {
+        let outcome = examine(folder, &request, modules, limits, console)?;
+        complete &= outcome.is_complete();
+        let named = |notice: &Notice| {
+            let path = &notice.finding.location.path;
+            let there = |file: &String| path.as_bytes() == file.as_bytes();
+            notice.fingerprint.starts_with(&asked.id) && asked.file.as_ref().is_none_or(there)
+        };
+        let mut found: Vec<_> = outcome.notices.into_iter().filter(named).collect();
+        let mut seen = HashSet::new();
+        found.retain(|notice| {
+            seen.insert((notice.finding.location.path.clone(), notice.seal.clone()))
+        });
+        Ok(found)
+    };
+    let mut found = match find(Request::Changes { base: asked.base.clone() }) {
+        Err(Problem::NoBase | Problem::SeveralBases(_)) => Vec::new(),
+        found => found?,
+    };
+    if found.is_empty() && asked.base.is_none() {
+        found = find(Request::Everything)?;
+    }
+    if found.len() > 1 {
+        let shown = |notice: &Notice| {
+            let Finding { rule, location, .. } = &notice.finding;
+            format!("{}  {}  {rule}", notice.fingerprint, location.path.shown())
+        };
+        return Err(Problem::SeveralFindings(found.iter().map(shown).collect()));
+    }
+    let Some(notice) = found.pop() else {
+        return Err(Problem::NoFinding { id: asked.id.clone(), complete });
+    };
+    let entry = Entry::new(&notice, &asked.reason, asked.until)?;
+    dismissals::check_secrecy(&repo, &notice, &entry.reason, limits.file)?;
+    dismissals::add(&repo.root, scope::dismissals_in_folder(&repo, limits), entry)?;
+    Ok(console.lang.dismissed(&notice, &asked.reason, asked.until))
 }
 
 fn create(
@@ -151,6 +222,7 @@ fn create(
 fn explain(rule: &str, modules: &[Arc<dyn Module>], lang: Lang) -> Result<String, Problem> {
     lang.explain(rule).ok_or_else(|| {
         let rules = modules.iter().flat_map(|module| module.rules()).chain(&config::RULES);
+        let rules = rules.chain(&dismissals::RULES);
         Problem::UnknownRule {
             asked: rule.to_string(),
             rules: rules.map(|rule| rule.to_string()).collect(),
@@ -163,6 +235,7 @@ enum Word {
     Check,
     Init,
     Explain,
+    Ignore,
 }
 
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
@@ -170,9 +243,15 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
     let usage = |error: lexopt::Error| Problem::Usage(error.to_string());
     let mut parser = lexopt::Parser::from_args(args);
     let (mut word, mut rule) = (None, None);
+    let (mut reason, mut until, mut file) = (None, None, None);
     let (mut changes, mut base, mut sarif) = (false, None, false);
+    let text = |parser: &mut lexopt::Parser| {
+        let value = parser.value().map_err(usage)?;
+        Ok::<_, Problem>(value.to_string_lossy().into_owned())
+    };
     while let Some(arg) = parser.next().map_err(usage)? {
         let check = word == Some(Word::Check);
+        let ignore = word == Some(Word::Ignore);
         match arg {
             Short('h') | Long("help") => return Ok(Order::Help),
             Short('V') | Long("version") => return Ok(Order::Version),
@@ -181,14 +260,18 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
                     Some("check") => Word::Check,
                     Some("init") => Word::Init,
                     Some("explain") => Word::Explain,
+                    Some("ignore") => Word::Ignore,
                     _ => return Err(usage(Value(value).unexpected())),
                 });
             }
-            Value(value) if word == Some(Word::Explain) && rule.is_none() => {
+            Value(value) if (word == Some(Word::Explain) || ignore) && rule.is_none() => {
                 rule = Some(value.to_string_lossy().into_owned());
             }
             Long("changes") if check => changes = true,
-            Long("base") if check => base = Some(parser.value().map_err(usage)?),
+            Long("reason") if ignore => reason = Some(text(&mut parser)?),
+            Long("until") if ignore => until = Some(dismissals::date(&text(&mut parser)?)?),
+            Long("file") if ignore => file = Some(text(&mut parser)?),
+            Long("base") if check || ignore => base = Some(parser.value().map_err(usage)?),
             Long("format") if check => {
                 let value = parser.value().map_err(usage)?;
                 sarif = match value.to_str() {
@@ -204,6 +287,11 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
         (None, ..) => Ok(Order::Help),
         (Some(Word::Init), ..) => Ok(Order::Init),
         (Some(Word::Explain), ..) => Ok(Order::Explain(rule.unwrap_or_default())),
+        (Some(Word::Ignore), _, base) => {
+            let id = dismissals::id(&rule.unwrap_or_default())?;
+            let reason = dismissals::reason(&reason.unwrap_or_default())?;
+            Ok(Order::Dismiss(Asked { id, reason, until, file, base }))
+        }
         (Some(Word::Check), false, Some(_)) => Err(Problem::BaseWithoutChanges),
         (Some(Word::Check), false, None) => {
             Ok(Order::Check { request: Request::Everything, sarif })
