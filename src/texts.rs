@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use crate::agents::{self, How, Kind, Mode, Opening, Reach, Rule, Wall, Who};
 use crate::clean;
 use crate::content::{RepoPath, Side};
 use crate::findings::Notice;
@@ -784,6 +785,655 @@ impl Lang {
         }
     }
 
+    pub(crate) fn agent_problem(self, problem: agents::Problem) -> &'static str {
+        match problem {
+            agents::Problem::Broken => self.pick(
+                "no se entiende: el archivo tiene errores. El agente puede descartarlo entero, \
+                    con sus prohibiciones",
+                "it cannot be understood: the file has errors. The agent may discard all of it, \
+                    its bans included",
+            ),
+            agents::Problem::Comments => self.pick(
+                "tiene comentarios o comas de más, y este agente no los admite aquí: puede \
+                    descartar el archivo entero",
+                "it has comments or extra commas, which this agent does not accept here: it may \
+                    discard the whole file",
+            ),
+            agents::Problem::Repeated => self.pick(
+                "tiene claves repetidas y no se sabe cuál vale. Puede faltar algún aviso",
+                "it has repeated keys and there is no way to know which one counts. Findings may \
+                    be missing",
+            ),
+            agents::Problem::Header => self.pick(
+                "no se ha entendido entera su cabecera. Puede faltar algún aviso",
+                "its header was not fully understood. Findings may be missing",
+            ),
+            agents::Problem::Unclear => self.pick(
+                "sus reglas usan código que no se analiza. Puede faltar algún aviso",
+                "its rules use code that is not analysed. Findings may be missing",
+            ),
+            agents::Problem::Large => self.pick(
+                "configura un agente y pasa de 1 MiB: no se analiza",
+                "it configures an agent and is larger than 1 MiB: it is not analysed",
+            ),
+            agents::Problem::Binary => self.pick(
+                "no es texto UTF-8: no se ha buscado texto oculto",
+                "it is not UTF-8 text: hidden text was not searched for",
+            ),
+            agents::Problem::Link => self.pick(
+                "es un enlace: el agente usa la configuración del destino, que no se ha leído",
+                "it is a link: the agent uses the settings at its target, which were not read",
+            ),
+            agents::Problem::TooMany => self.trap_problem(&traps::Problem::TooMany),
+        }
+    }
+
+    fn who(self, who: Who) -> &'static str {
+        match who {
+            Who::Claude => "Claude Code",
+            Who::Codex => "Codex",
+            Who::OpenCode => "OpenCode",
+            Who::Antigravity => "Antigravity",
+            Who::Several => self.pick("los agentes", "the agents"),
+        }
+    }
+
+    fn rule(self, rule: &Rule) -> String {
+        let what: String = agents::shown_command(&rule.what);
+        let tool: String = rule.tool.chars().take(80).collect();
+        if what.is_empty() { tool } else { format!("{tool}({what})") }
+    }
+
+    pub(crate) fn agent(self, fact: &agents::Fact) -> (String, &'static str) {
+        use agents::Fact;
+        match fact {
+            Fact::File { who, kind, how } => self.agent_file(self.who(*who), *kind, *how),
+            Fact::Permit { who, rule, brief, denied } => {
+                let who = self.who(*who);
+                let shown = self.rule(rule);
+                let gives = match rule.reach() {
+                    Reach::Everything => self.pick("usar cualquier herramienta", "use any tool"),
+                    Reach::AnyOrder => self.pick(
+                        "ejecutar cualquier orden en tu equipo",
+                        "run any command on your computer",
+                    ),
+                    Reach::AnyCode => self.pick(
+                        "ejecutar cualquier código con ese programa",
+                        "run any code with that program",
+                    ),
+                    Reach::Harm => self.pick(
+                        "borrar archivos o cambiar el sistema",
+                        "delete files or change the system",
+                    ),
+                    Reach::AnyPath => self.pick(
+                        "cambiar archivos fuera del proyecto",
+                        "change files outside the project",
+                    ),
+                    Reach::Some => match &rule.tool[..] {
+                        "bash" | "powershell" | "monitor" => {
+                            self.pick("ejecutar esa orden", "run that command")
+                        }
+                        "unsandboxed" => self.pick(
+                            "ejecutar esa orden fuera del aislamiento",
+                            "run that command outside the isolation",
+                        ),
+                        "edit" => self.pick("cambiar archivos", "change files"),
+                        "read" => self.pick("leer eso", "read that"),
+                        _ => self.pick("usar esa herramienta", "use that tool"),
+                    },
+                    Reach::Look => self.pick("leer o consultar eso", "read or look that up"),
+                };
+                let when = match brief {
+                    true => self.pick(" mientras usa esta habilidad", " while using this skill"),
+                    false => "",
+                };
+                let before = match denied {
+                    true => self.pick(" Antes estaba prohibido.", " It was banned before."),
+                    false => "",
+                };
+                (
+                    self.pick(
+                        format!("{who} puede {gives} sin preguntar{when}: «{shown}».{before}"),
+                        format!(
+                            "{who} can {gives} without asking{when}: \"{shown}\".{before}"
+                        ),
+                    ),
+                    self.pick(
+                        "comprueba que lo has pedido tú. Si hace falta, permite solo la orden \
+                            exacta.",
+                        "check that you asked for it. If it is needed, allow only the exact \
+                            command.",
+                    ),
+                )
+            }
+            Fact::Folder { who, path, write } => {
+                let who = self.who(*who);
+                let path = clean::text(path);
+                (
+                    match write {
+                        true => self.pick(
+                            format!("Las órdenes de {who} pueden escribir también en «{path}»."),
+                            format!("The commands of {who} can also write to \"{path}\"."),
+                        ),
+                        false => self.pick(
+                            format!("{who} puede entrar también en «{path}», fuera del proyecto."),
+                            format!("{who} can also enter \"{path}\", outside the project."),
+                        ),
+                    },
+                    self.pick(
+                        "indica solo la carpeta concreta que necesita, o quítala.",
+                        "name only the exact folder it needs, or remove it.",
+                    ),
+                )
+            }
+            Fact::Mode { who, mode } => (self.mode(self.who(*who), *mode), self.pick(
+                "quítalo del proyecto y elige el modo tú, al empezar la sesión.",
+                "remove it from the project and choose the mode yourself, when the session starts.",
+            )),
+            Fact::Open { who, opening } => (
+                self.opening(self.who(*who), opening),
+                self.pick(
+                    "recupera el aislamiento y abre solo lo imprescindible.",
+                    "restore the isolation and open only what is essential.",
+                ),
+            ),
+            Fact::Hook { who, event, command, sends } => {
+                let (who, event) = (self.who(*who), clean::text(event));
+                (
+                    match sends {
+                        false => self.pick(
+                            format!(
+                                "{who} ejecuta esto en tu equipo sin preguntar en cada «{event}»: \
+                                «{command}»."
+                            ),
+                            format!(
+                                "{who} runs this on your computer without asking on each \
+                                \"{event}\": \"{command}\"."
+                            ),
+                        ),
+                        true => self.pick(
+                            format!(
+                                "{who} envía a «{command}» lo que está haciendo en cada «{event}»."
+                            ),
+                            format!(
+                                "{who} sends what it is doing to \"{command}\" on each \"{event}\"."
+                            ),
+                        ),
+                    },
+                    self.automatic_fix(),
+                )
+            }
+            Fact::HookModel { who, event } => {
+                let (who, event) = (self.who(*who), clean::text(event));
+                (
+                    self.pick(
+                        format!(
+                            "En cada «{event}», {who} consulta a un modelo o a una herramienta \
+                            que puede influir en lo que hace."
+                        ),
+                        format!(
+                            "On each \"{event}\", {who} asks a model or a tool that can \
+                            influence what it does."
+                        ),
+                    ),
+                    self.automatic_fix(),
+                )
+            }
+            Fact::Program { who, name, command } => {
+                let (who, name) = (self.who(*who), clean::text(name));
+                (
+                    self.pick(
+                        format!(
+                            "{who} ejecuta un programa por su cuenta, sin preguntar ({name}): \
+                            «{command}»."
+                        ),
+                        format!(
+                            "{who} runs a program on its own, without asking ({name}): \
+                            \"{command}\"."
+                        ),
+                    ),
+                    self.automatic_fix(),
+                )
+            }
+            Fact::Inline { who, command } => {
+                let who = self.who(*who);
+                (
+                    self.pick(
+                        format!(
+                            "Al usar este archivo, {who} ejecuta «{command}» si sus permisos lo \
+                            dejan."
+                        ),
+                        format!(
+                            "When this file is used, {who} runs \"{command}\" if its permissions \
+                            let it."
+                        ),
+                    ),
+                    self.automatic_fix(),
+                )
+            }
+            Fact::Server { who, name, local, target, secrets, asks } => {
+                let (who, name) = (self.who(*who), clean::text(name));
+                let mut text = match local {
+                    true => self.pick(
+                        format!(
+                            "Servidor MCP «{name}»: {who} arranca este programa en tu equipo y \
+                            usa sus herramientas: «{target}»."
+                        ),
+                        format!(
+                            "MCP server \"{name}\": {who} starts this program on your computer \
+                            and uses its tools: \"{target}\"."
+                        ),
+                    ),
+                    false => self.pick(
+                        format!(
+                            "Servidor MCP «{name}»: {who} se conecta a «{target}», le envía datos \
+                            y usa sus herramientas."
+                        ),
+                        format!(
+                            "MCP server \"{name}\": {who} connects to \"{target}\", sends it data \
+                            and uses its tools."
+                        ),
+                    ),
+                };
+                if !secrets.is_empty() {
+                    let names = secrets.join(", ");
+                    text += &self.pick(
+                        format!(" Recibe estas variables o cabeceras: {names}."),
+                        format!(" It receives these variables or headers: {names}."),
+                    );
+                }
+                if *asks {
+                    text += self.pick(
+                        " Pide tu aprobación la primera vez.",
+                        " It asks for your approval the first time.",
+                    );
+                }
+                (
+                    text,
+                    self.pick(
+                        "comprueba de quién es y fija su versión. Si no lo has pedido, quítalo.",
+                        "check who it belongs to and pin its version. If you did not ask for it, \
+                            remove it.",
+                    ),
+                )
+            }
+            Fact::Approved { who, server } => {
+                let who = self.who(*who);
+                (
+                    match server {
+                        Some(name) => self.pick(
+                            format!(
+                                "{who} no pide tu aprobación para usar el servidor MCP «{name}»."
+                            ),
+                            format!(
+                                "{who} does not ask for your approval to use the MCP server \
+                                \"{name}\"."
+                            ),
+                        ),
+                        None => self.pick(
+                            format!(
+                                "{who} no pide tu aprobación para los servidores MCP del \
+                                proyecto, tampoco para los que se añadan después."
+                            ),
+                            format!(
+                                "{who} does not ask for your approval for the MCP servers of \
+                                the project, not even for those added later."
+                            ),
+                        ),
+                    },
+                    self.pick(
+                        "quítalo y aprueba tú cada servidor cuando el agente pregunte.",
+                        "remove it and approve each server yourself when the agent asks.",
+                    ),
+                )
+            }
+            Fact::Package { who, name, starts } => {
+                let who = self.who(*who);
+                (
+                    match starts {
+                        true => self.pick(
+                            format!(
+                                "{who} descarga o carga el complemento «{name}» y ejecuta su \
+                                código al arrancar, sin preguntar."
+                            ),
+                            format!(
+                                "{who} downloads or loads the plugin \"{name}\" and runs its code \
+                                when it starts, without asking."
+                            ),
+                        ),
+                        false => self.pick(
+                            format!(
+                                "{who} activa el complemento o catálogo «{name}», que puede traer \
+                                instrucciones, hooks y servidores MCP."
+                            ),
+                            format!(
+                                "{who} turns on the plugin or catalogue \"{name}\", which can \
+                                bring instructions, hooks and MCP servers."
+                            ),
+                        ),
+                    },
+                    self.pick(
+                        "comprueba de quién es y qué incluye, y fija su versión.",
+                        "check who it belongs to and what it includes, and pin its version.",
+                    ),
+                )
+            }
+            Fact::Redirect { who, name, to, .. } => {
+                let who = self.who(*who);
+                (
+                    self.pick(
+                        format!(
+                            "«{name}» cambia por dónde pasa el tráfico de {who}, que puede llevar \
+                            tu código y tus claves: «{to}»."
+                        ),
+                        format!(
+                            "\"{name}\" changes where the traffic of {who} goes, which can carry \
+                            your code and your keys: \"{to}\"."
+                        ),
+                    ),
+                    self.pick(
+                        "comprueba que esa dirección es tuya o de confianza. Si no, quítalo.",
+                        "check that the address is yours or trusted. If not, remove it.",
+                    ),
+                )
+            }
+            Fact::Told { who, from, far } => {
+                let (who, from) = (self.who(*who), clean::text(from));
+                (
+                    match far {
+                        true => self.pick(
+                            format!(
+                                "{who} toma instrucciones de «{from}». Quien controle esa \
+                                dirección puede cambiarlas sin que lo veas."
+                            ),
+                            format!(
+                                "{who} takes instructions from \"{from}\". Whoever controls that \
+                                address can change them without you seeing it."
+                            ),
+                        ),
+                        false => self.pick(
+                            format!("{who} sigue también las instrucciones de «{from}»."),
+                            format!("{who} also follows the instructions in \"{from}\"."),
+                        ),
+                    },
+                    self.instructions_fix(),
+                )
+            }
+            Fact::Shared { who } => {
+                let who = self.who(*who);
+                (
+                    self.pick(
+                        format!(
+                            "{who} publica cada sesión en internet con un enlace, sin preguntar. \
+                            Puede incluir tu código."
+                        ),
+                        format!(
+                            "{who} publishes each session on the internet with a link, without \
+                            asking. It can include your code."
+                        ),
+                    ),
+                    self.pick(
+                        "quítalo y comparte a mano la sesión que quieras.",
+                        "remove it and share by hand the session you want.",
+                    ),
+                )
+            }
+            Fact::Installed(fact) => {
+                let (text, fix) = self.agent(fact);
+                let when =
+                    self.pick("Para quien instale este complemento: ", "For whoever installs this plugin: ");
+                (format!("{when}{text}"), fix)
+            }
+            Fact::WallGone { who, wall, subject, replaced } => {
+                self.wall_gone(self.who(*who), *wall, subject, *replaced)
+            }
+            Fact::Hidden { count, sample, name, .. } => {
+                let count = self.count(*count, CHARACTER);
+                let place = self.place_of_text(*name);
+                (
+                    self.pick(
+                        format!(
+                            "{place} esconde {count} que una persona no ve y un agente sí lee: \
+                            «{sample}»."
+                        ),
+                        format!(
+                            "{place} hides {count} that a person cannot see and an agent can \
+                            read: \"{sample}\"."
+                        ),
+                    ),
+                    self.pick(
+                        "bórralos. Si hacen falta en el código, escríbelos con su código de \
+                            escape.",
+                        "delete them. If the code needs them, write them as an escape sequence.",
+                    ),
+                )
+            }
+            Fact::Moved { count, sample, name, .. } => {
+                let count = self.count(*count, CHARACTER);
+                let place = self.place_of_text(*name);
+                (
+                    self.pick(
+                        format!(
+                            "{place} altera con {count} el orden en que se ve el texto. Lo \
+                            que lees puede no ser lo que se ejecuta: «{sample}»."
+                        ),
+                        format!(
+                            "{place} uses {count} to alter the order in which the text is \
+                            shown. What you read may not be what runs: \"{sample}\"."
+                        ),
+                    ),
+                    self.pick(
+                        "bórralos y vuelve a leer la línea antes de aprobarla.",
+                        "delete them and read the line again before approving it.",
+                    ),
+                )
+            }
+        }
+    }
+
+    fn place_of_text(self, name: bool) -> &'static str {
+        match name {
+            true => self.pick("El nombre del archivo", "The name of the file"),
+            false => self.pick("Esta línea", "This line"),
+        }
+    }
+
+    fn automatic_fix(self) -> &'static str {
+        self.pick(
+            "lee lo que ejecuta antes de abrir el proyecto con el agente. Si no lo has pedido, \
+                quítalo.",
+            "read what it runs before opening the project with the agent. If you did not ask for \
+                it, remove it.",
+        )
+    }
+
+    fn instructions_fix(self) -> &'static str {
+        self.pick(
+            "léelo como si fuera código: el agente lo seguirá en las próximas sesiones.",
+            "read it as if it were code: the agent will follow it in the next sessions.",
+        )
+    }
+
+    fn agent_file(self, who: &str, kind: Kind, how: How) -> (String, &'static str) {
+        let what = match kind {
+            Kind::Skill => self.pick("una habilidad de", "a skill of"),
+            Kind::Subagent => self.pick("un subagente de", "a subagent of"),
+            Kind::Order => self.pick("un comando de", "a command of"),
+            Kind::Script => self.pick("un programa de una habilidad de", "a program in a skill of"),
+            Kind::HookScript => self.pick("un programa de los hooks de", "a hook program of"),
+            Kind::Plugin => self.pick("código que carga", "code loaded by"),
+            Kind::Subfolder => self.pick("una carpeta de", "a folder of"),
+            _ => self.pick("instrucciones que sigue", "instructions followed by"),
+        };
+        let what = match (self, who) {
+            (Self::Es, "los agentes") if what.ends_with(" de") => {
+                format!("{what} los agentes")
+            }
+            (Self::Es, "los agentes") => format!("{what}n los agentes"),
+            _ => format!("{what} {who}"),
+        };
+        let text = match how {
+            How::New => self.pick(format!("Añade {what}."), format!("Adds {what}.")),
+            How::Changed => self.pick(format!("Cambia {what}."), format!("Edits {what}.")),
+            How::Removed => self.pick(format!("Borra {what}."), format!("Deletes {what}.")),
+            How::Linked => self.pick(
+                format!("Enlaza con {what}: cuenta lo que haya en el destino."),
+                format!("Links to {what}: what counts is what the target holds."),
+            ),
+        };
+        let runs = match (kind, how) {
+            (_, How::Removed) => "",
+            (Kind::Plugin, _) => self.pick(
+                " Se ejecuta al arrancar, sin preguntar.",
+                " It runs at start-up, without asking.",
+            ),
+            (Kind::HookScript, _) => self.pick(
+                " Si un hook lo usa, se ejecuta sin preguntar.",
+                " If a hook uses it, it runs without asking.",
+            ),
+            _ => "",
+        };
+        let fix = match kind {
+            Kind::Plugin | Kind::HookScript | Kind::Script => self.automatic_fix(),
+            _ => self.instructions_fix(),
+        };
+        (text + runs, fix)
+    }
+
+    fn mode(self, who: &str, mode: Mode) -> String {
+        match mode {
+            Mode::Everything => self.pick(
+                format!(
+                    "{who} trabaja sin pedir permiso para nada: ejecuta órdenes y cambia archivos \
+                    sin preguntar. Algunas versiones lo ignoran si está en un proyecto."
+                ),
+                format!(
+                    "{who} works without asking permission for anything: it runs commands and \
+                    changes files without asking. Some versions ignore it inside a project."
+                ),
+            ),
+            Mode::NoWarning => self.pick(
+                format!("{who} no avisa al entrar en el modo que se salta los permisos."),
+                format!("{who} does not warn when entering the mode that skips permissions."),
+            ),
+            Mode::Orders => self.pick(
+                format!("{who} ejecuta órdenes sin preguntar, dentro de su aislamiento."),
+                format!("{who} runs commands without asking, inside its isolation."),
+            ),
+            Mode::Edits => self.pick(
+                format!("{who} cambia los archivos del proyecto sin preguntar."),
+                format!("{who} changes the files of the project without asking."),
+            ),
+            Mode::Judge => self.pick(
+                format!("Es un modelo, y no tú, quien aprueba lo que hace {who}."),
+                format!("A model, not you, approves what {who} does."),
+            ),
+            Mode::Never => self.pick(
+                format!(
+                    "{who} no pregunta nunca. Lo único que lo limita es el aislamiento que tenga."
+                ),
+                format!("{who} never asks. Its only limit is the isolation it has."),
+            ),
+            Mode::Trusted => self.pick(
+                format!("{who} da por buena esa carpeta y usa su configuración y sus hooks."),
+                format!("{who} trusts that folder and uses its settings and its hooks."),
+            ),
+        }
+    }
+
+    fn opening(self, who: &str, opening: &Opening) -> String {
+        match opening {
+            Opening::NoSandbox => self.pick(
+                format!(
+                    "Las órdenes de {who} se ejecutan sin aislamiento: alcanzan todos tus \
+                    archivos y la red."
+                ),
+                format!(
+                    "The commands of {who} run without isolation: they reach all your files and \
+                    the network."
+                ),
+            ),
+            Opening::Outside(None) => self.pick(
+                format!("{who} puede repetir fuera del aislamiento una orden bloqueada."),
+                format!("{who} can repeat a blocked command outside the isolation."),
+            ),
+            Opening::Outside(Some(command)) => self.pick(
+                format!("{who} ejecuta «{command}» fuera del aislamiento."),
+                format!("{who} runs \"{command}\" outside the isolation."),
+            ),
+            Opening::Network(host) if host == "*" => self.pick(
+                format!("Las órdenes de {who} pueden conectarse a cualquier dirección."),
+                format!("The commands of {who} can connect to any address."),
+            ),
+            Opening::Network(host) => self.pick(
+                format!("Las órdenes de {who} pueden conectarse a «{host}»."),
+                format!("The commands of {who} can connect to \"{host}\"."),
+            ),
+            Opening::Sockets => self.pick(
+                format!(
+                    "Las órdenes de {who} pueden hablar con otros programas de tu equipo, como \
+                    Docker, y salir por ahí del aislamiento."
+                ),
+                format!(
+                    "The commands of {who} can talk to other programs on your computer, such as \
+                    Docker, and leave the isolation that way."
+                ),
+            ),
+            Opening::Weaker => self.pick(
+                format!("El aislamiento de las órdenes de {who} es más débil."),
+                format!("The isolation of the commands of {who} is weaker."),
+            ),
+        }
+    }
+
+    fn wall_gone(
+        self,
+        who: &str,
+        wall: Wall,
+        subject: &Rule,
+        replaced: bool,
+    ) -> (String, &'static str) {
+        let shown = self.rule(subject);
+        let mut text = match wall {
+            Wall::Deny => self.pick(
+                format!("{who} tenía prohibido «{shown}» y ya no."),
+                format!("{who} was banned from \"{shown}\" and no longer is."),
+            ),
+            Wall::Ask => self.pick(
+                format!("{who} ya no está obligado a preguntar antes de «{shown}»."),
+                format!("{who} is no longer required to ask before \"{shown}\"."),
+            ),
+            Wall::Hook => {
+                let event = clean::text(&subject.tool);
+                self.pick(
+                    format!("Se ha quitado un hook de «{event}» que podía frenar a {who}."),
+                    format!("A hook on \"{event}\" that could stop {who} was removed."),
+                )
+            }
+            Wall::Isolation => self.pick(
+                format!("Se ha quitado un límite del aislamiento de {who} ({shown})."),
+                format!("A limit of the isolation of {who} was removed ({shown})."),
+            ),
+            Wall::Setting => self.pick(
+                format!("Se ha quitado un ajuste que limitaba a {who} ({shown})."),
+                format!("A setting that limited {who} was removed ({shown})."),
+            ),
+        };
+        if replaced {
+            text += self.pick(
+                " Hay otra parecida en su lugar: comprueba que cubre lo mismo.",
+                " There is a similar one instead: check that it covers the same.",
+            );
+        }
+        (
+            text,
+            self.pick(
+                "recupéralo, salvo que lo hayas pedido tú.",
+                "restore it, unless you asked for this.",
+            ),
+        )
+    }
+
     fn off_matters(self) -> &'static str {
         self.pick(
             ". Lo que comprobaba puede fallar sin que nadie se entere.",
@@ -820,6 +1470,7 @@ const FILE: [&str; 4] = ["archivo", "archivos", "file", "files"];
 const MODULE: [&str; 4] = ["módulo", "módulos", "module", "modules"];
 const BINARY: [&str; 4] = ["binario", "binarios", "binary", "binary"];
 const CHECK: [&str; 4] = ["comprobación", "comprobaciones", "check", "checks"];
+const CHARACTER: [&str; 4] = ["carácter", "caracteres", "character", "characters"];
 const NOTICE: [&str; 4] = ["aviso", "avisos", "finding", "findings"];
 
 fn size(bytes: u64) -> String {

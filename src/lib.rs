@@ -1,3 +1,4 @@
+mod agents;
 mod clean;
 mod content;
 mod findings;
@@ -24,7 +25,7 @@ use scope::Request;
 use texts::{Lang, Problem};
 
 pub fn modules(lang: Lang) -> Vec<Arc<dyn Module>> {
-    vec![Arc::new(traps::Traps { lang })]
+    vec![Arc::new(traps::Traps { lang }), Arc::new(agents::Agents { lang })]
 }
 
 pub const COULD_NOT_START: u8 = 2;

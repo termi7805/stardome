@@ -45,7 +45,7 @@ stardome ignore <id>      descarta un aviso, con motivo
 | `patrones` | Inyección, criptografía débil y similares | Opengrep |
 | `paquetes` | Dependencias nuevas que no existen, muy recientes o con nombre engañoso | Propio, con internet |
 
-La primera versión lleva `claves`, `trampas` y `agentes`. De momento funciona `trampas`; sus reglas están en el [README](../README.md#módulo-trampas).
+La primera versión lleva `claves`, `trampas` y `agentes`. De momento funcionan [`trampas`](../README.md#módulo-trampas) y [`agentes`](../README.md#módulo-agentes); sus reglas están en el README.
 
 ### Qué recibe y qué devuelve un módulo
 Recibe los archivos cambiados, cada uno con su antes, su después y las líneas añadidas y quitadas. En el proyecto entero, todo es nuevo y no hay antes. Devuelve avisos con archivo, tramo, gravedad, regla, explicación y arreglo, la lista de lo que no ha podido revisar y la de lo que no le corresponde.
@@ -115,7 +115,11 @@ Stardust no depende de Stardome: entiende SARIF, venga de donde venga. Stardome 
 | Usar el `git` instalado, blindado, y no una biblioteca | Entiende todos los tipos de repositorio con muchas menos dependencias. Las pruebas de ataque comprueban que no ejecuta nada del proyecto |
 | Los avisos que no bloquean terminan con código 0 | Otro código detendría los hooks y los scripts que usan Stardome |
 | Lector propio para `trampas`, y no tree-sitter | Las reglas necesitan distinguir código, comentarios y cadenas, y saber dónde empieza y acaba cada bloque, no el árbol completo. Un lector propio no añade dependencias ni código en C que lea texto hostil, y no pide un compilador de C en cada sistema. A cambio, no entiende la gramática entera: si algo no cuadra, lo dice |
-| `trampas` da como mucho 1000 avisos por archivo, primero los graves | Un archivo hostil de 3 MB producía cientos de miles y agotaba la memoria. Si se llega al límite, la revisión queda incompleta |
+| `trampas` y `agentes` dan como mucho 1000 avisos por archivo, primero los graves | Un archivo hostil de 3 MB producía cientos de miles y agotaba la memoria. Si se llega al límite, la revisión queda incompleta |
+| En `agentes`, la gravedad alta es para lo que se ejecuta o se permite sin otra aprobación, o parece otra cosa | Los agentes cambian sus instrucciones a menudo. Si cada cambio bloqueara, se dejaría de leer el aviso que importa |
+| `agentes` no descifra el texto oculto | El informe puede acabar en otro agente: descifrarlo le entregaría el mensaje |
+| `toml`, solo con su lector, para la configuración de Codex | TOML tiene demasiados casos para un lector propio. Es la biblioteca habitual en Rust, no usa C, da la posición de cada valor y limita la profundidad. Servirá también para la configuración de Stardome |
+| Lector propio para JSON y para la cabecera de las habilidades | Hace falta la posición de cada valor, admitir comentarios y ver las claves repetidas, que otros lectores callan. De YAML solo se lee lo que usan esas cabeceras; lo demás sale en «Sin revisar» |
 | Repositorio propio | Nadie está obligado a tenerlo, y publica a su ritmo |
 | Usar herramientas existentes para claves, dependencias y patrones | Ya lo hacen bien |
 

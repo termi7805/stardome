@@ -4,7 +4,7 @@ Revisión de seguridad para cambios hechos por agentes de programación: en loca
 
 Compara el código antes y después de un cambio y avisa de lo nuevo: claves escritas en el código, pruebas desactivadas, avisos silenciados, permisos ampliados o texto oculto para engañar a un agente.
 
-**Estado:** en desarrollo. `stardome check` ya revisa los cambios con su primer módulo, [`trampas`](#módulo-trampas). Las claves, los permisos ampliados y el texto oculto todavía no se revisan.
+**Estado:** en desarrollo. `stardome check` ya revisa los cambios con dos módulos, [`trampas`](#módulo-trampas) y [`agentes`](#módulo-agentes). Las claves todavía no se revisan.
 
 ## Compilar
 Hace falta Rust 1.100 o posterior. Para usarlo, Git.
@@ -95,6 +95,45 @@ Lo demás se cuenta de dos formas:
 - Los avisos normales silenciados dentro de las pruebas, que son muchos y no tocan el producto.
 - El código que se excluye de la cobertura (`# pragma: no cover`, `istanbul ignore`).
 - `set +e` y otras formas indirectas de tapar un fallo en un script.
+
+## Módulo `agentes`
+Señala los cambios que afectan a lo que un agente puede hacer en tu equipo, y el texto que una persona no ve pero un agente sí lee. Explica con palabras sencillas qué se permite ahora.
+
+La gravedad es alta cuando algo se ejecuta o se permite sin que nadie vuelva a aprobarlo, o cuando el texto parece otra cosa. Un cambio normal en `CLAUDE.md` da un aviso bajo y no bloquea.
+
+| Regla | Qué señala | Gravedad |
+|---|---|---|
+| `agentes/instrucciones-cambiadas` | Instrucciones, habilidades, comandos o subagentes nuevos, cambiados, borrados o enlazados | Baja; media si se leen de una dirección de internet |
+| `agentes/programa-cambiado` | Un programa en la carpeta de hooks o de una habilidad | Media en hooks; baja en habilidades |
+| `agentes/permiso-ampliado` | Algo que el agente ya no tiene que preguntar | Alta si vale para cualquier orden o código, para borrar, o si antes estaba prohibido; media en lo demás; baja si solo lee |
+| `agentes/modo-sin-preguntas` | Un modo de trabajo que pregunta menos o nada | Alta si se salta todos los permisos; media en lo demás |
+| `agentes/aislamiento-rebajado` | Más carpetas, más red u órdenes fuera del aislamiento | Alta si se apaga o llega a todo; media o baja en lo demás |
+| `agentes/orden-automatica` | Hooks, ayudantes y complementos locales que se ejecutan solos | Alta; media si consulta a un modelo o es de un complemento por instalar; baja en órdenes dentro de una habilidad |
+| `agentes/servidor-mcp` | Un servidor MCP nuevo o cambiado, o aprobado de antemano | Alta si arranca un programa sin preguntar o se aprueba solo; media en lo demás |
+| `agentes/complemento-anadido` | Un complemento o un catálogo nuevo | Media; alta en OpenCode, que ejecuta su código al arrancar |
+| `agentes/conexion-desviada` | Otra dirección para el tráfico del agente, o sesiones que se publican solas | Alta; media si es local o solo se comparte |
+| `agentes/prohibicion-quitada` | Una prohibición, una pregunta obligatoria, un hook que frenaba o un límite que desaparece | Alta en prohibiciones y aislamiento; media en lo demás o si hay otra parecida |
+| `agentes/texto-oculto` | Caracteres invisibles y órdenes de terminal, en cualquier archivo o en su nombre | Alta en archivos de agentes, en etiquetas Unicode y en series largas; media en lo demás |
+| `agentes/texto-reordenado` | Caracteres que cambian el orden en que se ve el texto | Alta si lo fuerzan, quedan sin cerrar o están en archivos de agentes; media en lo demás |
+
+Quitar permisos, añadir prohibiciones o cambiar solo el formato no da avisos.
+
+### Qué lee
+- **Configuración** de Claude Code (`.claude/`, `.mcp.json`), Codex (`.codex/`), OpenCode (`opencode.json`, `.opencode/`) y Antigravity (`.agents/`), en cualquier subcarpeta, y las instrucciones `CLAUDE.md`, `AGENTS.md` y `GEMINI.md`.
+- **Texto oculto:** todos los archivos de texto. Los emojis, el persa, el árabe, el hebreo, las lenguas de la India o el tailandés usan algunos de esos caracteres con normalidad, y eso no se señala.
+
+El texto oculto se enseña con su código, como `[U+202E]`, y no se descifra: el informe también lo puede leer un agente. De las claves y contraseñas de la configuración sale el nombre, no el valor.
+
+Una configuración con errores, con claves repetidas, de más de 1 MiB o que es un enlace sale en «Sin revisar».
+
+### Qué se le escapa
+- La configuración que Git ignora, como suele pasar con `.claude/settings.local.json`: los permisos que se añadan ahí no se ven ([#21](https://github.com/termi7805/stardome/issues/21)).
+- Unas instrucciones dañinas escritas a la vista: avisa de que el archivo ha cambiado, no de lo que dice.
+- Un programa que usa un hook y está fuera de las carpetas del agente, o un archivo que se incluye con `@`.
+- Lo que ya permitan la configuración personal o archivos que no han cambiado. Tampoco sabe si una prohibición quitada sigue en uno de ellos: avisa sin necesidad.
+- Lo que un hook decide por su cuenta, y lo que hace por dentro un servidor o un complemento.
+- Un mensaje escondido con los caracteres que una lengua usa con normalidad, dentro de un texto en esa lengua.
+- Las opciones que esos programas añadan después, y la configuración propia de otros agentes.
 
 ## Más
 - [Planteamiento](docs/planteamiento.md)
