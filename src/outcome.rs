@@ -2,11 +2,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::config::{self, Action, Applied, Treatment};
 use crate::content::{Change, RepoPath, Side};
 use crate::findings::{self, Notice, Origin};
-use crate::module::{self, Failure, Module, Report};
+use crate::module::{self, Failure, Finding, Module, Report};
 use crate::scope::{Base, Scope, Unreviewed};
-use crate::texts::Reason;
+use crate::texts::{Lang, Reason};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -28,11 +29,15 @@ impl Verdict {
 
 pub struct ModuleState {
     pub name: String,
+    pub level: Action,
+    pub runs: bool,
     pub failures: Vec<Failure>,
     pub outside: BTreeSet<RepoPath>,
 }
 
 pub struct Outcome {
+    pub config: Applied,
+    pub turned_off: usize,
     pub only_changes: bool,
     pub base: Option<Base>,
     pub files: usize,
@@ -66,10 +71,23 @@ impl Outcome {
     }
 }
 
-pub fn review(scope: Scope, modules: &[Arc<dyn Module>], limit: Duration) -> Outcome {
+pub fn review(
+    scope: Scope,
+    config: Applied,
+    modules: &[Arc<dyn Module>],
+    limit: Duration,
+    lang: Lang,
+) -> Outcome {
+    let settings = &config.settings;
     let ignored = scope.ignored.files.len() + scope.now_ignored.files.len();
     let Scope { only_changes, base, worktree, index, now_ignored, ignored: undated, .. } = scope;
     let mut unreviewed = scope.unreviewed;
+    let mut tell = |reason| _ = unreviewed.insert(Unreviewed { path: None, reason });
+    config.mistakes.iter().cloned().map(Reason::Configuration).for_each(&mut tell);
+    settings.missing(modules).into_iter().map(Reason::NotAvailable).for_each(&mut tell);
+    if !modules.is_empty() && !modules.iter().any(|module| settings.runs(module.name())) {
+        tell(Reason::EverythingOff);
+    }
     let binaries = worktree
         .files
         .iter()
@@ -82,6 +100,8 @@ pub fn review(scope: Scope, modules: &[Arc<dyn Module>], limit: Duration) -> Out
         .iter()
         .map(|module| ModuleState {
             name: module.name().to_string(),
+            level: settings.level(module.name()),
+            runs: settings.runs(module.name()),
             failures: Vec::new(),
             outside: BTreeSet::new(),
         })
@@ -93,7 +113,8 @@ pub fn review(scope: Scope, modules: &[Arc<dyn Module>], limit: Duration) -> Out
         (Origin::Ignored, undated),
     ];
     let takes = |module: &dyn Module, origin| {
-        matches!(origin, Origin::Current | Origin::Staged) || module.reads_ignored()
+        let is_its_own = matches!(origin, Origin::Current | Origin::Staged);
+        settings.runs(module.name()) && (is_its_own || module.reads_ignored())
     };
     let mut stages = Vec::new();
     let mut jobs = Vec::new();
@@ -110,10 +131,11 @@ pub fn review(scope: Scope, modules: &[Arc<dyn Module>], limit: Duration) -> Out
     }
     let mut results = module::run_all(&jobs, limit).into_iter();
     let mut notices = Vec::new();
+    let mut turned_off = BTreeSet::new();
     for (origin, change, before) in stages {
         let mut take = |view: &Change, is_before: bool| {
             let mut found = Vec::new();
-            for (ModuleState { name, failures, outside }, module) in
+            for (ModuleState { name, failures, outside, .. }, module) in
                 states.iter_mut().zip(modules).filter(|_| !view.files.is_empty())
             {
                 if !takes(&**module, origin) {
@@ -125,7 +147,10 @@ pub fn review(scope: Scope, modules: &[Arc<dyn Module>], limit: Duration) -> Out
                         found.extend(findings.into_iter().map(|finding| (name.clone(), finding)));
                         if !is_before {
                             outside.extend(not_its_own);
-                            unreviewed.extend(skipped.into_iter().map(|(path, reason)| {
+                            let skipped = skipped
+                                .into_iter()
+                                .filter(|(path, _)| settings.reads(&**module, path));
+                            unreviewed.extend(skipped.map(|(path, reason)| {
                                 let reason = Reason::Module(name.clone(), reason);
                                 Unreviewed { path: Some(path), reason }
                             }));
@@ -135,7 +160,20 @@ pub fn review(scope: Scope, modules: &[Arc<dyn Module>], limit: Duration) -> Out
                     _ => {}
                 }
             }
-            findings::prepare(found, view)
+            let mut found = findings::prepare(found, view);
+            found.retain_mut(|notice| {
+                let Finding { rule, location, .. } = &notice.finding;
+                let treatment = settings.treatment(&notice.module, rule, &location.path);
+                notice.blocks_from = match treatment {
+                    Treatment::BlockFrom(severity) => Some(severity),
+                    Treatment::Off | Treatment::Warn => None,
+                };
+                if treatment == Treatment::Off && !is_before {
+                    turned_off.insert((location.path.clone(), notice.fingerprint.clone()));
+                }
+                treatment != Treatment::Off
+            });
+            found
         };
         let mut current = take(&change, false);
         let known = take(&before, true);
@@ -143,6 +181,23 @@ pub fn review(scope: Scope, modules: &[Arc<dyn Module>], limit: Duration) -> Out
             findings::mark_new(&mut current, &known, &change);
         }
         findings::add(&mut notices, current, origin);
+        if only_changes && let Some(finding) = config::review(&change, modules, lang) {
+            let found = vec![(config::NAME.to_string(), finding)];
+            let mut found = findings::prepare(found, &change);
+            findings::mark_new(&mut found, &[], &change);
+            findings::add(&mut notices, found, origin);
+        }
     }
-    Outcome { only_changes, base, files, ignored, binaries, modules: states, notices, unreviewed }
+    Outcome {
+        config,
+        turned_off: turned_off.len(),
+        only_changes,
+        base,
+        files,
+        ignored,
+        binaries,
+        modules: states,
+        notices,
+        unreviewed,
+    }
 }

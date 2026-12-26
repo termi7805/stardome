@@ -16,6 +16,7 @@ pub struct Notice {
     pub place: Option<Place>,
     pub fingerprint: String,
     pub new: Option<bool>,
+    pub blocks_from: Option<Severity>,
     pub origin: Origin,
     anchor: String,
 }
@@ -30,7 +31,7 @@ pub enum Origin {
 
 impl Notice {
     pub fn blocks(&self) -> bool {
-        self.finding.severity == Severity::High
+        self.blocks_from.is_some_and(|least| self.finding.severity >= least)
             && self.new != Some(false)
             && self.origin != Origin::Ignored
     }
@@ -57,7 +58,8 @@ pub fn prepare(found: Vec<(String, Finding)>, change: &Change) -> Vec<Notice> {
             let place = version.zip(range).map(|(version, range)| place(version, &range));
             let anchor = anchor(&finding, version.map(|version| &**version));
             let (fingerprint, origin) = (String::new(), Origin::Current);
-            Notice { module, finding, place, fingerprint, new: None, origin, anchor }
+            let blocks_from = Some(Severity::High);
+            Notice { module, finding, place, fingerprint, new: None, blocks_from, origin, anchor }
         })
         .collect();
     notices.sort_by(|one, other| {

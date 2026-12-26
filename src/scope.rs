@@ -11,6 +11,7 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
 use crate::Limits;
+use crate::config::{self, Source, Written, Wrong};
 use crate::content::{Change, Content, File, RepoPath, Version};
 use crate::git::{Entry, Kind, Repo};
 use crate::ignored::{self, Rules};
@@ -28,6 +29,7 @@ pub enum Request {
 pub struct Base {
     pub name: String,
     pub commit: String,
+    tip: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -79,7 +81,11 @@ struct Collector<'a> {
     unreviewed: BTreeSet<Unreviewed>,
 }
 
-pub fn collect(folder: &Path, request: &Request, limits: &Limits) -> Result<Scope, Problem> {
+pub fn collect(
+    folder: &Path,
+    request: &Request,
+    limits: &Limits,
+) -> Result<(Scope, Written), Problem> {
     let repo = Repo::find(folder, limits.git)?;
     let (only_changes, base) = match request {
         Request::Everything => (false, None),
@@ -91,6 +97,7 @@ pub fn collect(folder: &Path, request: &Request, limits: &Limits) -> Result<Scop
     };
     let mut collector = Collector::new(&repo, limits);
     let mut scope = compare(&mut collector, &tree)?;
+    let written = collector.configuration(only_changes, base.as_ref())?;
     let [now_ignored, ignored] = collector.ignored(only_changes.then_some(&tree))?;
     scope.now_ignored = now_ignored;
     scope.ignored = ignored;
@@ -98,7 +105,7 @@ pub fn collect(folder: &Path, request: &Request, limits: &Limits) -> Result<Scop
     scope.unreviewed.append(&mut collector.unreviewed);
     scope.only_changes = only_changes;
     scope.base = base;
-    Ok(scope)
+    Ok((scope, written))
 }
 
 fn find_base(repo: &Repo, asked: Option<&OsStr>) -> Result<Option<Base>, Problem> {
@@ -117,9 +124,9 @@ fn find_base(repo: &Repo, asked: Option<&OsStr>) -> Result<Option<Base>, Problem
         (None, None) => return Ok(None),
         (None, Some(_)) => guess_base(repo)?,
     };
-    let Some(head) = head else { return Ok(Some(Base { name, commit: tip })) };
+    let Some(head) = head else { return Ok(Some(Base { name, commit: tip.clone(), tip })) };
     match repo.common(&head, &tip)? {
-        Some(commit) => Ok(Some(Base { name, commit })),
+        Some(commit) => Ok(Some(Base { name, commit, tip })),
         None => Err(Problem::NothingInCommon { base: name, shallow: repo.is_shallow()? }),
     }
 }
@@ -250,6 +257,71 @@ impl Disk {
 impl<'a> Collector<'a> {
     fn new(repo: &'a Repo, limits: &'a Limits) -> Self {
         Self { repo, limits, used: 0, unreviewed: BTreeSet::new() }
+    }
+
+    fn configuration(&self, only_changes: bool, base: Option<&Base>) -> Result<Written, Problem> {
+        let (name, tip) = match base {
+            Some(base) => (base.name.clone(), base.tip.clone()),
+            None if only_changes => {
+                return Ok(Written {
+                    source: Source::NoCommits,
+                    text: Ok(None),
+                    other_in_folder: false,
+                });
+            }
+            None => match guess_base(self.repo) {
+                Ok(found) => found,
+                Err(Problem::NoBase | Problem::SeveralBases(_)) => {
+                    return Ok(Written {
+                        source: Source::Folder,
+                        text: self.configuration_in_folder(),
+                        other_in_folder: false,
+                    });
+                }
+                Err(problem) => return Err(problem),
+            },
+        };
+        let entry = self.repo.entry(&tip, config::FILE)?;
+        let disk = self.read(&RepoPath::new(config::FILE), true);
+        let same = match &entry {
+            Some(entry) => disk.is(entry),
+            None => matches!(disk, Disk::Missing),
+        };
+        let text = match entry {
+            None => Ok(None),
+            Some(entry) => self.configuration_in_base(entry)?.map(Some),
+        };
+        Ok(Written { source: Source::Base(name), text, other_in_folder: !only_changes && !same })
+    }
+
+    fn configuration_in_base(&self, entry: Entry) -> Result<Result<Vec<u8>, Wrong>, Problem> {
+        let unread = |reason| Ok(Err(Wrong::Unread(Box::new(reason))));
+        match entry.kind {
+            Kind::File => {}
+            Kind::Symlink => return Ok(Err(Wrong::Link)),
+            Kind::Submodule | Kind::Folder => return unread(Reason::NotAFile),
+        }
+        match self.repo.sizes(&BTreeSet::from([entry.id.clone()]))?.get(&entry.id) {
+            None => return unread(Reason::NotInClone),
+            Some(size) if *size > config::LARGEST => {
+                return unread(Reason::TooLarge(config::LARGEST));
+            }
+            Some(_) => {}
+        }
+        let mut blobs = self.repo.blobs(std::slice::from_ref(&entry.id))?;
+        blobs.remove(&entry.id).map_or_else(|| unread(Reason::NotInClone), |bytes| Ok(Ok(bytes)))
+    }
+
+    fn configuration_in_folder(&self) -> Result<Option<Vec<u8>>, Wrong> {
+        match self.read(&RepoPath::new(config::FILE), false) {
+            Disk::Missing => Ok(None),
+            Disk::Held { symlink: true, .. } => Err(Wrong::Link),
+            Disk::Held { content, .. } => Ok(Some(content.bytes.clone())),
+            Disk::Large { .. } | Disk::Unread(Reason::TooLarge(_)) => {
+                Err(Wrong::Unread(Box::new(Reason::TooLarge(config::LARGEST))))
+            }
+            Disk::Unread(reason) => Err(Wrong::Unread(Box::new(reason))),
+        }
     }
 
     fn skip_repositories(&mut self, repositories: Vec<RepoPath>) -> Result<(), Problem> {

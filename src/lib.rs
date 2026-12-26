@@ -1,5 +1,6 @@
 mod agents;
 mod clean;
+mod config;
 mod content;
 mod findings;
 mod git;
@@ -13,7 +14,8 @@ pub mod texts;
 mod traps;
 
 use std::ffi::OsString;
-use std::io::Write;
+use std::fs::File as DiskFile;
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +24,8 @@ pub use content::{Change, File, Hunk, RepoPath, Side, Version};
 pub use module::{Finding, Location, Module, Report, Severity, silence_module_panics};
 pub use outcome::Verdict;
 
+use config::Applied;
+use git::Repo;
 use scope::Request;
 use texts::{Lang, Problem};
 
@@ -62,6 +66,8 @@ enum Order {
     Help,
     Version,
     Check { request: Request, sarif: bool },
+    Init,
+    Explain(String),
 }
 
 pub fn run(
@@ -91,10 +97,12 @@ fn execute(
         Order::Help => (console.lang.help().to_string(), 0),
         Order::Version => (format!("stardome {}\n", env!("CARGO_PKG_VERSION")), 0),
         Order::Check { request, sarif } => {
-            let scope = scope::collect(folder, &request, limits)?;
-            let progress = console.lang.progress(scope.files(), modules.len());
+            let (scope, written) = scope::collect(folder, &request, limits)?;
+            let config = Applied::new(written, modules);
+            let running = modules.iter().filter(|one| config.settings.runs(one.name())).count();
+            let progress = console.lang.progress(scope.files(), running);
             let _ = writeln!(console.err, "{progress}");
-            let outcome = outcome::review(scope, modules, limits.module);
+            let outcome = outcome::review(scope, config, modules, limits.module, console.lang);
             let text = if sarif {
                 sarif::render(&outcome, console.lang)
             } else {
@@ -102,6 +110,8 @@ fn execute(
             };
             (text, outcome.verdict().exit_code())
         }
+        Order::Init => (create(folder, modules, limits, console.lang)?, 0),
+        Order::Explain(rule) => (explain(&rule, modules, console.lang)?, 0),
     };
     console
         .out
@@ -111,16 +121,62 @@ fn execute(
     Ok(code)
 }
 
+fn create(
+    folder: &Path,
+    modules: &[Arc<dyn Module>],
+    limits: &Limits,
+    lang: Lang,
+) -> Result<String, Problem> {
+    let place = Repo::find(folder, limits.git)?.root.join(config::FILE);
+    let text = lang.starting_file(modules.iter().map(|module| module.name()));
+    let created = DiskFile::options().write(true).create_new(true).open(&place);
+    let written = created.and_then(|mut file| file.write_all(text.as_bytes()));
+    written.map_err(|error| match error.kind() {
+        io::ErrorKind::AlreadyExists => Problem::AlreadyThere(place.display().to_string()),
+        _ => Problem::NotCreated(error.to_string()),
+    })?;
+    Ok(lang.created(&place.display().to_string()))
+}
+
+fn explain(rule: &str, modules: &[Arc<dyn Module>], lang: Lang) -> Result<String, Problem> {
+    lang.explain(rule).ok_or_else(|| {
+        let rules = modules.iter().flat_map(|module| module.rules()).chain(&config::RULES);
+        Problem::UnknownRule {
+            asked: rule.to_string(),
+            rules: rules.map(|rule| rule.to_string()).collect(),
+        }
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Word {
+    Check,
+    Init,
+    Explain,
+}
+
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
     use lexopt::Arg::{Long, Short, Value};
     let usage = |error: lexopt::Error| Problem::Usage(error.to_string());
     let mut parser = lexopt::Parser::from_args(args);
-    let (mut check, mut changes, mut base, mut sarif) = (false, false, None, false);
+    let (mut word, mut rule) = (None, None);
+    let (mut changes, mut base, mut sarif) = (false, None, false);
     while let Some(arg) = parser.next().map_err(usage)? {
+        let check = word == Some(Word::Check);
         match arg {
             Short('h') | Long("help") => return Ok(Order::Help),
             Short('V') | Long("version") => return Ok(Order::Version),
-            Value(value) if !check && value == "check" => check = true,
+            Value(value) if word.is_none() => {
+                word = Some(match value.to_str() {
+                    Some("check") => Word::Check,
+                    Some("init") => Word::Init,
+                    Some("explain") => Word::Explain,
+                    _ => return Err(usage(Value(value).unexpected())),
+                });
+            }
+            Value(value) if word == Some(Word::Explain) && rule.is_none() => {
+                rule = Some(value.to_string_lossy().into_owned());
+            }
             Long("changes") if check => changes = true,
             Long("base") if check => base = Some(parser.value().map_err(usage)?),
             Long("format") if check => {
@@ -134,10 +190,16 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
             other => return Err(usage(other.unexpected())),
         }
     }
-    match (check, changes, base) {
-        (false, ..) => Ok(Order::Help),
-        (true, false, Some(_)) => Err(Problem::BaseWithoutChanges),
-        (true, false, None) => Ok(Order::Check { request: Request::Everything, sarif }),
-        (true, true, base) => Ok(Order::Check { request: Request::Changes { base }, sarif }),
+    match (word, changes, base) {
+        (None, ..) => Ok(Order::Help),
+        (Some(Word::Init), ..) => Ok(Order::Init),
+        (Some(Word::Explain), ..) => Ok(Order::Explain(rule.unwrap_or_default())),
+        (Some(Word::Check), false, Some(_)) => Err(Problem::BaseWithoutChanges),
+        (Some(Word::Check), false, None) => {
+            Ok(Order::Check { request: Request::Everything, sarif })
+        }
+        (Some(Word::Check), true, base) => {
+            Ok(Order::Check { request: Request::Changes { base }, sarif })
+        }
     }
 }

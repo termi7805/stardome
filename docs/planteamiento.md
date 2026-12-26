@@ -55,13 +55,14 @@ Recibe los archivos cambiados, cada uno con su antes, su después y las líneas 
 - **Puede decir de dónde viene un aviso.** Si la línea ha cambiado pero el aviso es el mismo, el módulo indica dónde estaba (`was`). Stardome solo lo acepta si en la versión anterior había un aviso de esa regla en ese punto.
 - **Lo que desaparece se señala en la versión anterior.** Una prueba borrada solo se ve al comparar. En la segunda llamada no hay antes, así que ese aviso es siempre nuevo.
 - **Lo que no ha podido revisar y lo que no le corresponde son cosas distintas.** Lo primero deja la revisión incompleta. Lo segundo se cuenta en el resultado, para que un documento no la deje incompleta ni parezca revisado.
+- **Declara sus reglas** (`rules`). Con ellas se comprueba la configuración, y una prueba falla si a alguna le falta su explicación. Para añadir un módulo basta con una línea en el registro, `modules()`, y los textos de sus reglas.
 - **Los archivos binarios también le llegan.** Un byte nulo no puede servir para esconder algo.
 - **Tiene un límite de tiempo.** Si lanza otro programa, debe pararlo antes de que se cumpla.
 
 ## Avisos
 - **Huella.** Sale de la regla y del texto de las líneas señaladas, sin contar la sangría, los finales de línea ni las líneas vacías. Dos avisos iguales en un archivo se distinguen por su orden. No incluye el nombre del archivo, para aguantar que cambie: lo que identifica un aviso es el archivo más la huella.
 - **Nuevo.** Un aviso es nuevo si no tiene pareja en la versión anterior. Se busca primero en la misma línea, después en el mismo archivo y al final en los demás archivos cambiados. Copiar código con un aviso sí cuenta como nuevo.
-- **Bloqueo.** Hasta que exista la configuración, bloquean los avisos nuevos de gravedad alta. En el proyecto entero, todos los de gravedad alta.
+- **Bloqueo.** Con el perfil recomendado bloquean los avisos nuevos de gravedad alta. En el proyecto entero, todos los de gravedad alta. Se cambia en la [configuración](#configuración).
 
 ## Archivos ignorados por Git
 Solo se revisa la configuración de agentes, y solo la recibe el módulo que la pide (`reads_ignored`).
@@ -82,6 +83,8 @@ Un `.gitignore` que a su vez está ignorado no tiene fecha, igual que `.git/info
 **Qué se busca.** Git da los archivos ignorados y las carpetas ignoradas enteras, sin entrar en ellas. Stardome solo entra en las de agentes, sin seguir enlaces ni pasar a otros repositorios ni a `node_modules`, primero lo menos profundo y con un límite de 100 000 archivos.
 
 ## Configuración
+Los perfiles, los módulos y las excepciones ya funcionan; están en el [README](../README.md#configuración). Las reglas y los módulos propios todavía no: usarlos da un error claro.
+
 ```toml
 perfil = "recomendado"
 
@@ -100,6 +103,14 @@ en = "src/**"
 gravedad = "media"
 mensaje = "Usa https para las conexiones"
 ```
+
+**De dónde sale.** Del último commit de la rama base, y no del punto en que se separó la rama: si no, bastaría con partir de un commit antiguo para recuperar una configuración más floja. El aviso sobre el propio `stardome.toml` sí compara con ese punto común, para señalar solo lo que hace el cambio.
+
+**En el proyecto entero.** También manda la rama base. Usar la de la carpeta permitiría a un agente apagar avisos con solo escribir el archivo. A cambio, para probar una configuración hay que llevarla a la rama base.
+
+**Lo apagado no se olvida.** Un aviso apagado en una carpeta cuenta como nuevo si el código sale de ella: nadie lo había visto.
+
+**Lo que no está disponible no se calla.** Pedir un módulo que aún no existe deja la revisión incompleta. Apagarlo no.
 
 Se puede extender de dos formas:
 - **Reglas propias:** un texto que buscar y un mensaje. No ejecutan código.
@@ -136,9 +147,12 @@ Stardust no depende de Stardome: entiende SARIF, venga de donde venga. Stardome 
 | `trampas` y `agentes` dan como mucho 1000 avisos por archivo, primero los graves | Un archivo hostil de 3 MB producía cientos de miles y agotaba la memoria. Si se llega al límite, la revisión queda incompleta |
 | En `agentes`, la gravedad alta es para lo que se ejecuta o se permite sin otra aprobación, o parece otra cosa | Los agentes cambian sus instrucciones a menudo. Si cada cambio bloqueara, se dejaría de leer el aviso que importa |
 | `agentes` no descifra el texto oculto | El informe puede acabar en otro agente: descifrarlo le entregaría el mensaje |
-| `toml`, solo con su lector, para la configuración de Codex | TOML tiene demasiados casos para un lector propio. Es la biblioteca habitual en Rust, no usa C, da la posición de cada valor y limita la profundidad. Servirá también para la configuración de Stardome |
+| `toml`, solo con su lector, para la configuración de Codex | TOML tiene demasiados casos para un lector propio. Es la biblioteca habitual en Rust, no usa C, da la posición de cada valor y limita la profundidad. Lee también la configuración de Stardome |
 | Lector propio para JSON y para la cabecera de las habilidades | Hace falta la posición de cada valor, admitir comentarios y ver las claves repetidas, que otros lectores callan. De YAML solo se lee lo que usan esas cabeceras; lo demás sale en «Sin revisar» |
 | La configuración de agentes que Git ignora se enseña siempre y no bloquea | No se sabe desde cuándo está, y guardar lo ya visto permitiría a un agente darlo por visto. [Más](#archivos-ignorados-por-git) |
+| Un error en la configuración no detiene la revisión: se usa el perfil recomendado y queda incompleta | Si la detuviera, no se podría revisar el cambio que lo arregla |
+| Rebajar la configuración da un aviso alto, que bloquea | Afecta a todas las revisiones siguientes: tiene que aceptarlo una persona |
+| En las excepciones manda la última que coincide | Es lo más fácil de explicar y de leer, igual que en `.gitignore` |
 | Repositorio propio | Nadie está obligado a tenerlo, y publica a su ritmo |
 | Usar herramientas existentes para claves, dependencias y patrones | Ya lo hacen bien |
 
