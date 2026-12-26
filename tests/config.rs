@@ -39,7 +39,7 @@ fn told(log: &Value) -> Vec<String> {
         let rule = result["ruleId"].as_str().unwrap();
         let place = &result["locations"][0]["physicalLocation"];
         let line = place["region"]["startLine"].as_u64().unwrap_or(0);
-        let blocks = if result["properties"]["blocks"] == true { " bloquea" } else { "" };
+        let blocks = if result["properties"]["blocks"] == true { " blocks" } else { "" };
         format!("{} {rule}:{line}{blocks}", place["artifactLocation"]["uri"].as_str().unwrap())
     })
     .collect()
@@ -68,13 +68,13 @@ fn with_settings(text: &str) -> Project {
 #[test]
 fn each_module_blocks_warns_or_is_off() {
     let cases = [
-        ("", "tests/a.rs trampas/prueba-vacia:1 bloquea", 1),
-        ("[modulos]\ntrampas = \"avisa\"\n", "tests/a.rs trampas/prueba-vacia:1", 0),
-        ("[modulos]\ntrampas = \"no\"\n", "", 0),
-        ("perfil = \"basico\"\n", "tests/a.rs trampas/prueba-vacia:1", 0),
+        ("", "tests/a.rs stardome:traps/empty-test:1 blocks", 1),
+        ("[modules]\n\"stardome:traps\" = \"warn\"\n", "tests/a.rs stardome:traps/empty-test:1", 0),
+        ("[modules]\n\"stardome:traps\" = \"off\"\n", "", 0),
+        ("profile = \"basic\"\n", "tests/a.rs stardome:traps/empty-test:1", 0),
         (
-            "perfil = \"basico\"\n[modulos]\ntrampas = \"bloquea\"\n",
-            "tests/a.rs trampas/prueba-vacia:1 bloquea",
+            "profile = \"basic\"\n[modules]\n\"stardome:traps\" = \"block\"\n",
+            "tests/a.rs stardome:traps/empty-test:1 blocks",
             1,
         ),
     ];
@@ -84,7 +84,7 @@ fn each_module_blocks_warns_or_is_off() {
         assert_eq!(changes(&project).join(""), expected, "{text}");
         let answer = project.check(&["--changes"], &modules());
         assert_eq!(answer.code, code, "{}", answer.out);
-        let off = answer.out.contains("trampas: apagado por la configuración");
+        let off = answer.out.contains("stardome:traps: apagado por la configuración");
         assert_eq!(off, expected.is_empty(), "{}", answer.out);
     }
 }
@@ -93,15 +93,15 @@ fn each_module_blocks_warns_or_is_off() {
 fn the_profiles_block_different_things() {
     let cases = [
         ("", "recommended", ""),
-        ("perfil = \"recomendado\"\n", "recommended", ""),
-        ("perfil = \"básico\"\n", "basic", ""),
-        ("perfil = \"estricto\"\n", "strict", " bloquea"),
+        ("profile = \"recommended\"\n", "recommended", ""),
+        ("profile = \"basic\"\n", "basic", ""),
+        ("profile = \"strict\"\n", "strict", " blocks"),
     ];
     for (text, profile, blocks) in cases {
         let project = with_settings(text);
         project.write("a.js", SWALLOWED);
         let log = project.sarif(&["--changes"], &modules());
-        assert_eq!(told(&log), [format!("a.js trampas/error-ignorado:1{blocks}")]);
+        assert_eq!(told(&log), [format!("a.js stardome:traps/swallowed-error:1{blocks}")]);
         assert_eq!(setting(&log, "profile"), profile);
         assert_eq!(setting(&log, "source"), "base");
     }
@@ -114,23 +114,23 @@ fn the_profiles_block_different_things() {
 #[test]
 fn exceptions_go_by_folder_and_by_rule_and_the_last_one_wins() {
     let text = "\
-[[excepciones]]
-en = \"examples/**\"
-accion = \"no\"
+[[exceptions]]
+in = \"examples/**\"
+action = \"off\"
 
-[[excepciones]]
-regla = \"trampas/error-ignorado\"
-accion = \"bloquea\"
+[[exceptions]]
+rule = \"stardome:traps/swallowed-error\"
+action = \"block\"
 
-[[excepciones]]
-modulo = \"trampas\"
-en = \"old\"
-accion = \"avisa\"
+[[exceptions]]
+module = \"stardome:traps\"
+in = \"old\"
+action = \"warn\"
 
-[[excepciones]]
-regla = \"trampas/error-ignorado\"
-en = \"old/dead\"
-accion = \"no\"
+[[exceptions]]
+rule = \"stardome:traps/swallowed-error\"
+in = \"old/dead\"
+action = \"off\"
 ";
     let project = with_settings(text);
     for folder in ["examples", "old", "old/dead", "src"] {
@@ -139,12 +139,12 @@ accion = \"no\"
     }
     let log = project.sarif(&["--changes"], &modules());
     let expected = [
-        "examples/a.js trampas/error-ignorado:1 bloquea",
-        "old/a.js trampas/error-ignorado:1",
-        "old/a.test.js trampas/prueba-en-exclusiva:1",
-        "old/dead/a.test.js trampas/prueba-en-exclusiva:1",
-        "src/a.js trampas/error-ignorado:1 bloquea",
-        "src/a.test.js trampas/prueba-en-exclusiva:1 bloquea",
+        "examples/a.js stardome:traps/swallowed-error:1 blocks",
+        "old/a.js stardome:traps/swallowed-error:1",
+        "old/a.test.js stardome:traps/focused-test:1",
+        "old/dead/a.test.js stardome:traps/focused-test:1",
+        "src/a.js stardome:traps/swallowed-error:1 blocks",
+        "src/a.test.js stardome:traps/focused-test:1 blocks",
     ];
     assert_eq!(told(&log), expected);
     assert_eq!(setting(&log, "turnedOff"), 2);
@@ -154,34 +154,34 @@ accion = \"no\"
 
 #[test]
 fn a_module_that_is_off_still_runs_where_an_exception_asks() {
-    let text = "[modulos]\ntrampas = \"no\"\n[[excepciones]]\nmodulo = \"trampas\"\n\
-        en = \"src\"\naccion = \"bloquea\"\n";
+    let text = "[modules]\n\"stardome:traps\" = \"off\"\n[[exceptions]]\nmodule = \"stardome:traps\"\n\
+        in = \"src\"\naction = \"block\"\n";
     let project = with_settings(text);
     project.write("tests/a.rs", EMPTIED);
     project.write("src/a.rs", EMPTIED);
     project.write("a.go", "package a\n");
     project.write("src/a.go", "package a\n");
     let log = project.sarif(&["--changes"], &modules());
-    assert_eq!(told(&log), ["src/a.rs trampas/prueba-vacia:1"]);
+    assert_eq!(told(&log), ["src/a.rs stardome:traps/empty-test:1"]);
     assert_eq!(unreviewed(&log), ["src/a.go"]);
 }
 
 #[test]
 fn moving_code_out_of_a_folder_that_is_off_makes_it_new() {
     let project = Project::with(&[
-        (FILE, "[[excepciones]]\nen = \"examples\"\naccion = \"no\"\n"),
+        (FILE, "[[exceptions]]\nin = \"examples\"\naction = \"off\"\n"),
         ("examples/a.test.js", "it.only('a', () => run())\n"),
         ("src/b.test.js", "it.only('b', () => run())\n"),
     ]);
     project.git(&["mv", "examples/a.test.js", "src/a.test.js"]);
     project.git(&["mv", "src/b.test.js", "src/c.test.js"]);
-    assert_eq!(changes(&project), ["src/a.test.js trampas/prueba-en-exclusiva:1 bloquea"]);
+    assert_eq!(changes(&project), ["src/a.test.js stardome:traps/focused-test:1 blocks"]);
 }
 
 #[test]
 fn the_change_cannot_relax_its_own_review() {
-    let hostile = "[modulos]\ntrampas = \"no\"\nagentes = \"no\"\n";
-    for before in [None, Some("perfil = \"recomendado\"\n")] {
+    let hostile = "[modules]\n\"stardome:traps\" = \"off\"\n\"stardome:agents\" = \"off\"\n";
+    for before in [None, Some("profile = \"recommended\"\n")] {
         let project = Project::with(&[("tests/a.rs", TESTED)]);
         if let Some(text) = before {
             project.git(&["checkout", "--quiet", "main"]);
@@ -192,72 +192,72 @@ fn the_change_cannot_relax_its_own_review() {
         project.write(FILE, hostile);
         project.write("tests/a.rs", EMPTIED);
         let expected = [
-            "stardome.toml configuracion/rebajada:1 bloquea",
-            "tests/a.rs trampas/prueba-vacia:1 bloquea",
+            "stardome.toml configuration/lowered:1 blocks",
+            "tests/a.rs stardome:traps/empty-test:1 blocks",
         ];
         assert_eq!(changes(&project), expected);
         project.commit("hostile");
         assert_eq!(changes(&project), expected);
         let out = project.check(&["--changes"], &modules()).out;
-        assert!(out.contains("el módulo «trampas» se apaga"), "{out}");
+        assert!(out.contains("el módulo «stardome:traps» se apaga"), "{out}");
         assert!(out.contains("usa todavía la de la rama base"), "{out}");
     }
 }
 
 #[test]
 fn a_staged_configuration_is_told_even_if_the_file_no_longer_has_it() {
-    let project = with_settings("perfil = \"estricto\"\n");
-    project.write(FILE, "perfil = \"basico\"\n");
+    let project = with_settings("profile = \"strict\"\n");
+    project.write(FILE, "profile = \"basic\"\n");
     project.git(&["add", FILE]);
-    project.write(FILE, "perfil = \"estricto\"\n");
-    assert_eq!(changes(&project), ["stardome.toml configuracion/rebajada:1 bloquea"]);
+    project.write(FILE, "profile = \"strict\"\n");
+    assert_eq!(changes(&project), ["stardome.toml configuration/lowered:1 blocks"]);
 }
 
 #[test]
 fn every_change_of_the_configuration_is_told() {
-    let strict = "# uno\nperfil = \"estricto\"\n";
+    let strict = "# one\nprofile = \"strict\"\n";
     let project = with_settings(strict);
-    project.write(FILE, "# dos\nperfil = \"estricto\"\n");
-    assert_eq!(changes(&project), ["stardome.toml configuracion/cambiada:1"]);
+    project.write(FILE, "# two\nprofile = \"strict\"\n");
+    assert_eq!(changes(&project), ["stardome.toml configuration/changed:1"]);
     project.remove(FILE);
-    assert_eq!(changes(&project), ["stardome.toml configuracion/rebajada:0 bloquea"]);
+    assert_eq!(changes(&project), ["stardome.toml configuration/lowered:0 blocks"]);
     project.write("other.toml", strict);
-    assert_eq!(changes(&project), ["stardome.toml configuracion/rebajada:0 bloquea"]);
+    assert_eq!(changes(&project), ["stardome.toml configuration/lowered:0 blocks"]);
     project.write(".gitignore", "stardome.toml\n");
-    project.write(FILE, "perfil = \"basico\"\n");
+    project.write(FILE, "profile = \"basic\"\n");
     project.git(&["rm", "--quiet", "--cached", FILE]);
-    assert_eq!(changes(&project), ["stardome.toml configuracion/rebajada:0 bloquea"]);
+    assert_eq!(changes(&project), ["stardome.toml configuration/lowered:0 blocks"]);
 
     let project = Project::with(&[("other.toml", strict)]);
     project.git(&["mv", "other.toml", FILE]);
-    assert_eq!(changes(&project), ["stardome.toml configuracion/cambiada:0"]);
+    assert_eq!(changes(&project), ["stardome.toml configuration/changed:0"]);
     let project = Project::empty();
-    project.write(FILE, "[modulos]\ntrampas = \"no\"\n");
+    project.write(FILE, "[modules]\n\"stardome:traps\" = \"off\"\n");
     project.write("a.test.js", "it.only('a', () => run())\n");
     let expected = [
-        "a.test.js trampas/prueba-en-exclusiva:1 bloquea",
-        "stardome.toml configuracion/rebajada:1 bloquea",
+        "a.test.js stardome:traps/focused-test:1 blocks",
+        "stardome.toml configuration/lowered:1 blocks",
     ];
     assert_eq!(changes(&project), expected);
 }
 
 #[test]
 fn an_old_branch_does_not_bring_back_an_old_configuration() {
-    let project = with_settings("[modulos]\ntrampas = \"no\"\n");
+    let project = with_settings("[modules]\n\"stardome:traps\" = \"off\"\n");
     project.git(&["checkout", "--quiet", "main"]);
-    project.write(FILE, "perfil = \"estricto\"\n");
+    project.write(FILE, "profile = \"strict\"\n");
     project.commit("stricter");
     project.git(&["checkout", "--quiet", "work"]);
     project.write("tests/a.rs", EMPTIED);
-    assert_eq!(changes(&project), ["tests/a.rs trampas/prueba-vacia:1 bloquea"]);
+    assert_eq!(changes(&project), ["tests/a.rs stardome:traps/empty-test:1 blocks"]);
 }
 
 #[test]
 fn a_mistake_in_the_base_is_explained_and_leaves_the_review_incomplete() {
     let cases = [
-        ("\n[modulos]\ntrampas = \"nada\"\n", "línea 3: «nada» no vale"),
-        ("[modulos\n", "línea 1: no está bien escrito"),
-        ("perfil = \"\u{1b}[2J\u{202e}\"\n", "línea 1: "),
+        ("\n[modules]\n\"stardome:traps\" = \"nothing\"\n", "línea 3: «nothing» no vale"),
+        ("[modules\n", "línea 1: no está bien escrito"),
+        ("profile = \"\u{1b}[2J\u{202e}\"\n", "línea 1: "),
         (&"#".repeat(70_000), "pasa de 64 KiB"),
     ];
     for (text, expected) in cases {
@@ -271,7 +271,7 @@ fn a_mistake_in_the_base_is_explained_and_leaves_the_review_incomplete() {
         assert!(answer.out.contains("tiene errores y no se ha usado"), "{}", answer.out);
         assert!(!answer.out.contains(['\u{1b}', '\u{202e}']), "{}", answer.out);
         project.write("tests/a.rs", EMPTIED);
-        project.write(FILE, "perfil = \"recomendado\"\n");
+        project.write(FILE, "profile = \"recommended\"\n");
         let log = project.sarif(&["--changes"], &modules());
         assert_eq!(verdict(&log), "blocking");
         assert_eq!(told(&log).len(), 2, "{log:#}");
@@ -280,13 +280,13 @@ fn a_mistake_in_the_base_is_explained_and_leaves_the_review_incomplete() {
 
 #[test]
 fn a_mistake_in_the_change_is_told_in_its_line() {
-    let project = with_settings("perfil = \"recomendado\"\n");
-    project.write(FILE, "perfil = \"recomendado\"\n\n[modulos]\ntrampa = \"no\"\n");
-    assert_eq!(changes(&project), ["stardome.toml configuracion/no-valida:4 bloquea"]);
-    project.write(FILE, b"perfil = \"recomendado\"\n# \xff\n");
-    assert_eq!(changes(&project), ["stardome.toml configuracion/no-valida:2 bloquea"]);
+    let project = with_settings("profile = \"recommended\"\n");
+    project.write(FILE, "profile = \"recommended\"\n\n[modules]\n\"stardome:trap\" = \"off\"\n");
+    assert_eq!(changes(&project), ["stardome.toml configuration/invalid:4 blocks"]);
+    project.write(FILE, b"profile = \"recommended\"\n# \xff\n");
+    assert_eq!(changes(&project), ["stardome.toml configuration/invalid:2 blocks"]);
     project.write(FILE, "# a\n".repeat(20_000));
-    assert_eq!(changes(&project), ["stardome.toml configuracion/no-valida:0 bloquea"]);
+    assert_eq!(changes(&project), ["stardome.toml configuration/invalid:0 blocks"]);
     let limits = Limits { file: 100_000, ..Limits::default() };
     project.write(FILE, "# a\n".repeat(50_000));
     let log = project.sarif_with(&["--changes"], &modules(), &limits);
@@ -296,14 +296,18 @@ fn a_mistake_in_the_change_is_told_in_its_line() {
 #[cfg(unix)]
 #[test]
 fn a_link_is_never_followed() {
-    let project = with_settings("perfil = \"recomendado\"\n");
-    let away = support::outside(project.home.path(), "away.toml", "[modulos]\ntrampas = \"no\"\n");
+    let project = with_settings("profile = \"recommended\"\n");
+    let away = support::outside(
+        project.home.path(),
+        "away.toml",
+        "[modules]\n\"stardome:traps\" = \"off\"\n",
+    );
     project.remove(FILE);
     std::os::unix::fs::symlink(&away, project.root.join(FILE)).unwrap();
     project.write("tests/a.rs", EMPTIED);
     let expected = [
-        "stardome.toml configuracion/no-valida:0 bloquea",
-        "tests/a.rs trampas/prueba-vacia:1 bloquea",
+        "stardome.toml configuration/invalid:0 blocks",
+        "tests/a.rs stardome:traps/empty-test:1 blocks",
     ];
     assert_eq!(changes(&project), expected);
     project.commit("link");
@@ -336,12 +340,12 @@ fn a_folder_with_the_name_of_the_file_is_not_a_configuration() {
 
 #[test]
 fn the_whole_project_is_reviewed_with_the_base_too() {
-    let off = "[modulos]\ntrampas = \"no\"\n";
+    let off = "[modules]\n\"stardome:traps\" = \"off\"\n";
     let only = "it.only('a', () => run())\n";
     let project = Project::with(&[("a.test.js", only)]);
     project.write(FILE, off);
     let log = project.sarif(&[], &modules());
-    assert_eq!(told(&log), ["a.test.js trampas/prueba-en-exclusiva:1 bloquea"]);
+    assert_eq!(told(&log), ["a.test.js stardome:traps/focused-test:1 blocks"]);
     assert_eq!(setting(&log, "otherInFolder"), true);
     let out = project.check(&[], &modules()).out;
     assert!(out.contains("es distinto del de la rama base y no se ha usado"), "{out}");
@@ -361,36 +365,52 @@ fn the_whole_project_is_reviewed_with_the_base_too() {
 
 #[test]
 fn a_module_that_does_not_exist_yet_is_never_silent() {
-    let asked = "[modulos]\npatrones = \"avisa\"\n";
-    let excepted = "[[excepciones]]\nregla = \"patrones/x\"\naccion = \"bloquea\"\n";
+    let asked = "[modules]\n\"stardome:patterns\" = \"warn\"\n";
+    let excepted = "[[exceptions]]\nrule = \"stardome:patterns/x\"\naction = \"block\"\n";
     for text in [asked, excepted] {
         let project = with_settings(text);
         let log = project.sarif(&["--changes"], &modules());
         assert_eq!(verdict(&log), "incomplete");
-        assert!(notes(&log).contains("«patrones», que esta versión todavía no tiene"));
+        assert!(notes(&log).contains("«stardome:patterns», que esta versión todavía no tiene"));
     }
-    let project = with_settings("[modulos]\npatrones = \"no\"\n");
+    let project = with_settings("[modules]\n\"stardome:patterns\" = \"off\"\n");
     assert_eq!(verdict(&project.sarif(&["--changes"], &modules())), "clean");
     let project = Project::with(&[("a.txt", "a\n")]);
     project.write(FILE, asked);
     let out = project.check(&["--changes"], &modules()).out;
-    assert!(out.contains("Pide módulos que esta versión todavía no tiene: patrones."), "{out}");
+    assert!(
+        out.contains("Pide módulos que esta versión todavía no tiene: stardome:patterns."),
+        "{out}"
+    );
 }
 
 #[test]
 fn turning_everything_off_is_not_a_clean_review() {
-    let project = with_settings("[modulos]\ntrampas = \"no\"\nagentes = \"no\"\n");
+    let project =
+        with_settings("[modules]\n\"stardome:traps\" = \"off\"\n\"stardome:agents\" = \"off\"\n");
     project.write("tests/a.rs", EMPTIED);
     let answer = project.check(&["--changes"], &modules());
     assert_eq!(answer.code, 3);
     assert!(answer.out.contains("apaga todos los módulos"), "{}", answer.out);
 }
 
+struct Named(&'static str);
+
+impl Module for Named {
+    fn name(&self) -> &str {
+        self.0
+    }
+
+    fn review(&self, _: &Change, _: Instant) -> Result<Report, String> {
+        Ok(Report::default())
+    }
+}
+
 struct Asks;
 
 impl Module for Asks {
     fn name(&self) -> &str {
-        "claves"
+        "stardome:secrets"
     }
 
     fn prepare(&self, _: &Path, console: &mut dyn Write) {
@@ -404,8 +424,8 @@ impl Module for Asks {
 
 #[test]
 fn a_module_that_is_off_asks_for_nothing() {
-    for (level, asks) in [("no", false), ("avisa", true)] {
-        let project = with_settings(&format!("[modulos]\nclaves = \"{level}\"\n"));
+    for (level, asks) in [("off", false), ("warn", true)] {
+        let project = with_settings(&format!("[modules]\n\"stardome:secrets\" = \"{level}\"\n"));
         project.write("b.txt", "b\n");
         let mut all = modules();
         all.push(Arc::new(Asks));
@@ -416,14 +436,49 @@ fn a_module_that_is_off_asks_for_nothing() {
 
 #[test]
 fn a_new_module_needs_nothing_else() {
-    let project = with_settings("[modulos]\nsecretos = \"avisa\"\n");
+    let project = with_settings("[modules]\n\"company:secrets\" = \"warn\"\n");
     project.write("b.txt", "SECRET\n");
     let mut all = modules();
     all.push(Arc::new(Secrets(Severity::High)));
     assert_eq!(project.check(&["--changes"], &all).code, 0);
     let answer = project.check(&["--changes"], &modules());
     assert_eq!(answer.code, 3);
-    assert!(answer.out.contains("no existe el módulo «secretos»"), "{}", answer.out);
+    assert!(answer.out.contains("no existe el módulo «company:secrets»"), "{}", answer.out);
+}
+
+#[test]
+fn only_official_modules_can_use_the_prefix() {
+    let project = with_settings("");
+    for name in ["stardome:mine", "Stardome:traps"] {
+        let mut all = modules();
+        all.push(Arc::new(Named(name)));
+        let answer = project.check(&["--changes"], &all);
+        assert_eq!((answer.code, &answer.out[..]), (2, ""));
+        assert!(answer.err.contains(&format!("«{name}» no es oficial")), "{}", answer.err);
+    }
+    let modules: [Arc<dyn Module>; 1] = [Arc::new(Named("company:traps"))];
+    assert_eq!(project.check(&["--changes"], &modules).code, 0);
+}
+
+#[test]
+fn settings_with_old_names_turn_nothing_off() {
+    let cases = [
+        ("[modulos]\ntrampas = \"no\"\n", "línea 1: no se conoce «modulos». Usa \"modules\""),
+        ("[modules]\ntrampas = \"off\"\n", "línea 2: no existe el módulo «trampas»"),
+        ("[modules]\ntraps = \"off\"\n", "línea 2: no existe el módulo «traps»"),
+        ("[modules]\nstardome:traps = \"off\"\n", "línea 2: stardome:traps va entre comillas"),
+        ("[modules]\n\"stardome:traps\" = \"no\"\n", "línea 2: «no» no vale. Usa \"off\""),
+    ];
+    for (text, expected) in cases {
+        let project = with_settings(text);
+        project.write("tests/a.rs", EMPTIED);
+        let answer = project.check(&["--changes"], &modules());
+        assert!(answer.out.contains(expected), "{}", answer.out);
+        assert_eq!(answer.code, 1, "{}", answer.out);
+        let log = project.sarif(&["--changes"], &modules());
+        assert_eq!(told(&log), ["tests/a.rs stardome:traps/empty-test:1 blocks"]);
+        assert_eq!(setting(&log, "valid"), false);
+    }
 }
 
 #[test]
@@ -434,8 +489,11 @@ fn init_creates_the_file_once() {
     assert_eq!(answer.code, 0, "{}", answer.err);
     assert!(answer.out.contains("rama base"), "{}", answer.out);
     let text = fs::read_to_string(project.root.join(FILE)).unwrap();
-    assert!(text.contains("# trampas = ") && text.contains("# agentes = "), "{text}");
-    assert_eq!(changes(&project), ["stardome.toml configuracion/cambiada:1"]);
+    assert!(
+        text.contains("# \"stardome:traps\" = ") && text.contains("# \"stardome:agents\" = "),
+        "{text}"
+    );
+    assert_eq!(changes(&project), ["stardome.toml configuration/changed:1"]);
     project.write(FILE, "mine");
     let answer = order(&project, &["init"]);
     assert_eq!((answer.code, &answer.out[..]), (2, ""));
@@ -470,7 +528,7 @@ fn written_rules(folder: &Path, names: &[&str], rules: &mut BTreeSet<String>) {
 fn every_rule_is_explained() {
     let modules = stardome::modules(Lang::Es);
     let mut names: Vec<_> = modules.iter().map(|module| module.name()).collect();
-    names.extend(["configuracion", "dismissals"]);
+    names.extend(["configuration", "dismissals"]);
     let mut written = BTreeSet::new();
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     written_rules(&source, &names, &mut written);
@@ -481,7 +539,7 @@ fn every_rule_is_explained() {
         refused.err.lines().skip(1).map(|line| line.trim().to_string()).collect();
     let declared = modules.iter().flat_map(|module| module.rules());
     assert!(declared.clone().count() > 20 && declared.into_iter().all(|r| listed.contains(*r)));
-    let examples = ["trampas/error-ignorado".to_string()];
+    let examples = ["stardome:traps/swallowed-error".to_string()];
     assert!(examples.iter().all(|rule| written.contains(rule)));
     assert_eq!(listed, written, "a rule is missing from the rules() of its module");
     for rule in &listed {
@@ -489,6 +547,9 @@ fn every_rule_is_explained() {
         assert_eq!(answer.code, 0, "{rule} has no explanation");
         assert!(answer.out.starts_with(rule) && answer.out.contains("Qué hacer: "));
     }
-    let wrong = order(&project, &["explain", "trampas/nada"]);
-    assert!(wrong.code == 2 && wrong.err.contains("no existe la regla «trampas/nada»"));
+    let wrong = order(&project, &["explain", "stardome:traps/nothing"]);
+    assert!(wrong.code == 2 && wrong.err.contains("no existe la regla «stardome:traps/nothing»"));
+    let old = order(&project, &["explain", "trampas/error-ignorado"]);
+    assert_eq!(old.code, 2);
+    assert!(old.err.contains("Usa \"stardome:traps/swallowed-error\""), "{}", old.err);
 }

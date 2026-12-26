@@ -25,7 +25,9 @@ fn the_program_reviews_with_its_modules() {
         let out = String::from_utf8(output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(code), "{out}");
         assert!(
-            out.contains("claves: ") && out.contains("trampas: ") && !out.contains('\u{1b}'),
+            out.contains("stardome:secrets: ")
+                && out.contains("stardome:traps: ")
+                && !out.contains('\u{1b}'),
             "{out}"
         );
     }

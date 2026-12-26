@@ -1,302 +1,302 @@
 # Stardome
 
-Revisión de seguridad para cambios hechos por agentes de programación: en local, sin IA y por módulos.
+Security review for changes made by coding agents: local, without AI and split into modules.
 
-Compara el código antes y después de un cambio y avisa de lo nuevo: claves escritas en el código, pruebas desactivadas, avisos silenciados, permisos ampliados o texto oculto para engañar a un agente.
+It compares the code before and after a change and reports what is new: secrets written in the code, disabled tests, silenced warnings, wider permissions, or hidden text meant to trick an agent.
 
-**Estado:** en desarrollo. `stardome check` ya revisa los cambios con tres módulos: [`claves`](#módulo-claves), [`trampas`](#módulo-trampas) y [`agentes`](#módulo-agentes). Lo que bloquea y lo que solo avisa se elige en [`stardome.toml`](#configuración), y un aviso concreto se puede [descartar con un motivo](#descartes).
+**Status:** in development. `stardome check` already reviews changes with three modules: [`stardome:secrets`](#the-stardomesecrets-module), [`stardome:traps`](#the-stardometraps-module) and [`stardome:agents`](#the-stardomeagents-module). [`stardome.toml`](#settings) decides what blocks and what only warns, and a single finding can be [dismissed with a reason](#dismissals).
 
-## Compilar
-Hace falta Rust 1.100 o posterior. Para usarlo, Git. El módulo `claves` necesita además Betterleaks, que [se puede descargar la primera vez](#betterleaks).
+## Building
+You need Rust 1.100 or later to build it, and Git to use it. The `stardome:secrets` module also needs Betterleaks, which [can be downloaded the first time](#betterleaks).
 
 ```
 cargo build --release
 ```
 
-El ejecutable queda en `target/release/stardome`.
+The program ends up in `target/release/stardome`.
 
-## Uso
+## Usage
 ```
-stardome check                          revisa el proyecto entero
-stardome check --changes                revisa solo lo que ha cambiado
-stardome check --changes --base <ref>   elige con qué rama o commit comparar
-stardome check --format sarif           da el resultado en SARIF 2.1.0
-stardome init                           crea la configuración, stardome.toml
-stardome explain <regla>                explica un aviso
-stardome ignore <id> --reason <texto>   descarta un aviso, con el motivo
+stardome check                          reviews the whole project
+stardome check --changes                reviews only what has changed
+stardome check --changes --base <ref>   chooses the branch or commit to compare with
+stardome check --format sarif           gives the result in SARIF 2.1.0
+stardome init                           creates the settings, stardome.toml
+stardome explain <rule>                 explains a finding
+stardome ignore <id> --reason <text>    dismisses a finding, with the reason
 ```
 
-El resultado sale por la salida estándar; el progreso y los errores, por la de errores. Los textos salen en español o en inglés, según el idioma del sistema.
+The result goes to standard output; progress and errors go to standard error. Messages are in English or Spanish, depending on the system language. The names of modules, rules and settings are always in English.
 
-### Qué cuenta como cambio
-Todo lo que hay desde el punto en que tu rama se separó de la rama base: commits, lo preparado con `git add`, lo que aún no está en un commit y los archivos nuevos. Si lo preparado y el archivo actual son distintos, se revisan los dos.
+### What counts as a change
+Everything since your branch split from the base branch: commits, what is staged with `git add`, what is not in a commit yet, and new files. If the staged version of a file differs from the current one, both are reviewed.
 
-Sin `--base`, la rama base es la primera de estas que exista:
+Without `--base`, the base branch is the first of these that exists:
 
-1. La rama principal de `origin` (`origin/HEAD`).
-2. `origin/main` u `origin/master`.
-3. `main` o `master`.
+1. The main branch of `origin` (`origin/HEAD`).
+2. `origin/main` or `origin/master`.
+3. `main` or `master`.
 
-Si no hay ninguna, o existen las dos de un mismo paso, Stardome lo dice y pide `--base`. Sin ningún commit, todo cuenta como nuevo.
+If there is none, or both branches of the same step exist, Stardome says so and asks for `--base`. Without any commits, everything counts as new.
 
-No cuentan como cambio:
-- Los archivos ignorados por Git, salvo [la configuración de agentes](#configuración-que-git-ignora).
-- Los cambios que solo tocan los finales de línea o los permisos del archivo.
-- Las otras carpetas de trabajo (`git worktree`) del mismo repositorio, que se revisan por su cuenta.
+These do not count as changes:
+- Files ignored by Git, except [agent settings](#settings-that-git-ignores).
+- Changes that only touch line endings or file permissions.
+- Other working folders (`git worktree`) of the same repository, which are reviewed on their own.
 
-### Configuración que Git ignora
-Los permisos que se van concediendo a un agente suelen acabar en un archivo ignorado, como `.claude/settings.local.json`. Stardome también lo revisa, con `--changes` y en el proyecto entero. Como Git no guarda su versión anterior, no se sabe cuándo se añadió cada cosa:
+### Settings that Git ignores
+The permissions you grant to an agent over time usually end up in an ignored file, such as `.claude/settings.local.json`. Stardome reviews those files too, both with `--changes` and in the whole project. Since Git does not keep their previous version, there is no way to know when each thing was added:
 
-- **Lo normal:** todo lo que haya sale en cada revisión, en un apartado propio, y **no bloquea**. Lo que ya has comprobado se puede [descartar](#descartes). Los avisos altos salen siempre todos.
-- **Si el archivo se ignora desde este cambio** (porque cambia un `.gitignore`, o porque antes estaba en Git), cuenta como nuevo y puede bloquear. Si Git tiene una versión anterior, se compara con ella.
+- **Normally,** everything in them is shown in every review, in a section of its own, and **does not block**. What you have already checked can be [dismissed](#dismissals). High findings are always listed in full.
+- **If the file is ignored since this change** (because a `.gitignore` changes, or because Git used to track it), it counts as new and can block. If Git has a previous version, it is compared with that one.
 
-En SARIF, estos avisos llevan `ignored: true` en `properties`, y el mensaje lo explica.
+In SARIF, these findings carry `ignored: true` in `properties`, and the message explains it.
 
-Se buscan los archivos del módulo [`agentes`](#módulo-agentes) en las carpetas del proyecto que no están ignoradas, y dentro de las carpetas de agentes aunque lo estén, hasta 100 000 archivos. Si se llega al límite, sale en «Sin revisar».
+Stardome looks for the files of the [`stardome:agents`](#the-stardomeagents-module) module in the project folders that are not ignored, and inside agent folders even if they are, up to 100,000 files. If the limit is reached, it is listed under "Not reviewed".
 
-### Códigos de salida
-| Código | Resultado |
+### Exit codes
+| Code | Result |
 |---|---|
-| 0 | Sin avisos, o con avisos que no bloquean |
-| 1 | Con avisos que bloquean, aunque la revisión esté incompleta |
-| 2 | No se ha podido empezar o escribir el resultado |
-| 3 | Revisión incompleta |
+| 0 | No findings, or findings that do not block |
+| 1 | Findings that block, even if the review is incomplete |
+| 2 | It could not start or write the result |
+| 3 | Incomplete review |
 
-Para distinguir los dos casos del 0, SARIF lleva `clean`, `warnings`, `blocking` o `incomplete` en `runs[0].properties.verdict`. `complete` dice aparte si se ha revisado todo, `configuration`, con qué configuración, y `dismissals`, qué descartes se han aplicado.
+To tell the two cases of 0 apart, SARIF has `clean`, `warnings`, `blocking` or `incomplete` in `runs[0].properties.verdict`. Separately, `complete` says whether everything was reviewed, `configuration` which settings were used, and `dismissals` which dismissals were applied.
 
-### Qué no revisa
-Lo que no se ha podido revisar sale en el resultado y deja la revisión incompleta: archivos de más de 10 MiB, lo que pase de 256 MiB en total, archivos ilegibles, submódulos y otros repositorios dentro del proyecto.
+### What it does not review
+Whatever could not be reviewed is shown in the result and makes the review incomplete: files over 10 MiB, anything beyond 256 MiB in total, unreadable files, submodules and other repositories inside the project.
 
-No mira los commits intermedios: algo que se añadió y se quitó en la misma rama no se ve, aunque siga en la historia.
+It does not look at intermediate commits: something added and removed in the same branch is not seen, even though it is still in the history.
 
-## Configuración
-`stardome init` crea `stardome.toml` en la raíz del proyecto. Sin ese archivo se usa el perfil recomendado.
+## Settings
+`stardome init` creates `stardome.toml` in the root of the project. Without that file, the `recommended` profile is used.
 
 ```toml
-perfil = "recomendado"
+profile = "recommended"
 
-[modulos]
-trampas = "avisa"
+[modules]
+"stardome:traps" = "warn"
 
-[[excepciones]]
-en = "ejemplos/**"
-regla = "trampas/error-ignorado"
-accion = "no"
+[[exceptions]]
+in = "examples/**"
+rule = "stardome:traps/swallowed-error"
+action = "off"
 ```
 
-| Perfil | Qué bloquea |
+| Profile | What blocks |
 |---|---|
-| `basico` | Los avisos altos de `claves` y `agentes`. Los demás módulos solo avisan |
-| `recomendado` | Los avisos altos de todos los módulos |
-| `estricto` | Los avisos altos y medios de todos los módulos |
+| `basic` | High findings of `stardome:secrets` and `stardome:agents`. The other modules only warn |
+| `recommended` | High findings of every module |
+| `strict` | High and medium findings of every module |
 
-En `[modulos]`, cada módulo puede cambiar lo que dice el perfil: `"bloquea"`, `"avisa"` o `"no"`, que lo apaga.
+In `[modules]`, each module can override the profile with `"block"`, `"warn"` or `"off"`. The name of the module goes in quotes, because it contains a colon. The `stardome:` prefix is reserved for the official modules.
 
-**Excepciones.** Cada `[[excepciones]]` lleva una `accion` con esos mismos valores, y al menos `en` o `regla`:
-- `en`: una carpeta o un archivo, desde la raíz y con `/`. `*` vale por cualquier texto dentro de un nombre, y `**` por cualquier número de carpetas.
-- `regla`: una regla, como `trampas/error-ignorado`. Con `"bloquea"`, bloquea con cualquier gravedad.
-- `modulo`: en lugar de `regla`, un módulo entero dentro de `en`. Sin ninguno de los dos, vale para todos.
+**Exceptions.** Each `[[exceptions]]` has an `action`, with those same values, and at least `in` or `rule`:
+- `in`: a folder or file, from the root and with `/`. `*` stands for any text within a name, and `**` for any number of folders.
+- `rule`: a rule, such as `stardome:traps/swallowed-error`. With `"block"`, it blocks at any severity.
+- `module`: instead of `rule`, a whole module inside `in`. With neither of them, the exception applies to every module.
 
-Si coinciden varias, manda la última. Lo que se apaga se cuenta en el resultado.
+If several match, the last one wins. The result says how many findings were turned off.
 
-### Qué configuración se usa
-**La de la rama base**, en su último commit. Así, quien hace el cambio no puede aflojar su propia revisión. El resultado dice siempre cuál se ha usado.
+### Which settings are used
+**The ones in the base branch**, in its latest commit. That way, whoever makes the change cannot relax their own review. The result always says which settings were used.
 
-Crear, modificar o borrar `stardome.toml` da un aviso que no se puede apagar:
+Creating, editing or deleting `stardome.toml` gives a finding that cannot be turned off:
 
-| Regla | Qué señala | Gravedad |
+| Rule | What it reports | Severity |
 |---|---|---|
-| `configuracion/rebajada` | El cambio puede apagar avisos o hacer que dejen de bloquear | Alta |
-| `configuracion/no-valida` | El cambio deja el archivo con errores, o es un enlace | Alta |
-| `configuracion/cambiada` | El cambio no rebaja nada | Baja |
+| `configuration/lowered` | The change may turn findings off or stop them from blocking | High |
+| `configuration/invalid` | The change leaves the file with mistakes, or it is a link | High |
+| `configuration/changed` | The change does not lower anything | Low |
 
-`stardome check`, sin `--changes`, usa también la de la rama base. Si la de tu carpeta es distinta, lo dice y no la usa. Solo usa la de tu carpeta cuando no hay una rama base clara, y también lo dice.
+`stardome check`, without `--changes`, also uses the settings of the base branch. If the ones in your folder are different, it says so and does not use them. It only uses those in your folder when there is no clear base branch, and it says that too.
 
-### Errores
-Si la configuración de la rama base tiene un error, no se usa nada de ella: se revisa con el perfil recomendado, se explica cada error con su línea y la revisión queda incompleta. También queda incompleta si pide un módulo que esta versión todavía no tiene, o si apaga todos.
+### Mistakes
+If the settings in the base branch have a mistake, none of them are used: the review runs with the `recommended` profile, each mistake is explained with its line, and the review is incomplete. It is also incomplete if the settings ask for a module that this version does not have yet, or turn every module off.
 
-El archivo tiene que ser texto UTF-8, de 64 KiB como mucho, y no puede ser un enlace.
+The file must be UTF-8 text of at most 64 KiB, and it cannot be a link.
 
-### Qué se le escapa
-- Un cambio que mueve código a una carpeta con una excepción lo deja fuera de la revisión, como pide la excepción.
-- `configuracion/rebajada` es prudente: avisa de una excepción nueva que no bloquea aunque en la práctica no rebaje nada.
+### What it misses
+- A change that moves code to a folder with an exception takes it out of the review, as the exception asks.
+- `configuration/lowered` is cautious: it reports a new exception that does not block even if in practice it lowers nothing.
 
-## Descartes
-Cuando un aviso no es un problema, se descarta con un motivo:
+## Dismissals
+When a finding is not a problem, dismiss it with a reason:
 
 ```
-stardome ignore 87fc53bdfc8f --reason "La ejecuta otro proceso" --until 2027-03-01
+stardome ignore d838e80366a4 --reason "Another process runs it" --until 2027-03-01
 ```
 
-El `id` es el que enseña `stardome check`; bastan 8 caracteres. Si el mismo id está en varios archivos, se elige con `--file <ruta>`. Busca primero entre los cambios (`--base` elige con qué compararlos) y después en el proyecto entero.
+The `id` is the one `stardome check` shows; its first 8 characters are enough. If several files have the same id, choose one with `--file <path>`. Stardome looks first among the changes (`--base` chooses what to compare them with) and then in the whole project.
 
-Se guarda en `stardome-dismissals.toml`, en la raíz:
+It is saved in `stardome-dismissals.toml`, in the root:
 
 ```toml
 version = 1
 
 [[dismissals]]
 file = "a.test.js"
-rule = "trampas/prueba-en-exclusiva"
+rule = "stardome:traps/focused-test"
 severity = "high"
-reason = "La ejecuta otro proceso"
+reason = "Another process runs it"
 expires = 2027-03-01
 finding = "d057c63e0ccd30d72b5df325385cb671"
 content = "d6948b4b84b022725fa69431b4ca8681"
 ```
 
-`finding` es la huella de lo que se revisó y `content`, la del archivo entero. No se guarda el texto de la línea ni el `id`.
+`finding` is the fingerprint of what was reviewed, and `content` the one of the whole file. Neither the text of the line nor the `id` is saved.
 
-### Cuándo se aplica
-**Solo cuando está en la rama base,** en su último commit. Un cambio no puede descartar sus propios avisos: hasta que una persona lleva el descarte a la rama base, el aviso sigue saliendo y bloqueando. Lo habitual es hacer un commit aparte en la rama base solo con ese archivo.
+### When it applies
+**Only once it is in the base branch,** in its latest commit. A change cannot dismiss its own findings: until a person takes the dismissal to the base branch, the finding keeps showing up and blocking. The usual way is a separate commit in the base branch with only that file.
 
-- **Aguanta** que el código cambie de línea, de sangría o de finales de línea.
-- **Aguanta un cambio de nombre** si el contenido es idéntico al que se descartó, el archivo anterior ya no existe y solo hay uno así.
-- **Deja de valer** si cambia lo que se revisó, si el aviso sube de gravedad, si aparece o desaparece otro igual en el archivo, o si se copia a otro sitio.
-- **Caduca** al acabar el día de `expires`, según el reloj del equipo y en hora UTC. Sin fecha, no caduca.
+- **It survives** changes in line number, indentation or line endings.
+- **It survives a new file name** if the content is identical to what was dismissed, the previous file no longer exists and there is only one match.
+- **It stops counting** if what was reviewed changes, if the severity of the finding goes up, if an identical finding appears in or disappears from the file, or if it is copied somewhere else.
+- **It expires** at the end of the `expires` day, by the clock of the computer and in UTC. Without a date, it does not expire.
 
-El resultado enseña los aplicados con su motivo, los caducados y los que no corresponden a ningún aviso de lo revisado. En SARIF van en `suppressions` (`accepted` si se aplica; `underReview` si ha caducado o no está en la rama base) y en `runs[0].properties.dismissals`.
+The result shows the applied dismissals with their reason, the expired ones, and those that match no finding in what was reviewed. In SARIF they are in `suppressions` (`accepted` if applied; `underReview` if expired or not in the base branch) and in `runs[0].properties.dismissals`.
 
-Cambiar el archivo da un aviso, que no se puede apagar ni descartar:
+Changing the file gives a finding that can be neither turned off nor dismissed:
 
-| Regla | Qué señala | Gravedad |
+| Rule | What it reports | Severity |
 |---|---|---|
-| `dismissals/added` | El cambio añade descartes, o amplía alguno: caducidad, motivo, gravedad, archivo | Alta |
-| `dismissals/invalid` | El cambio deja el archivo con errores o con un conflicto de Git, o es un enlace | Alta |
-| `dismissals/changed` | El cambio solo quita o recorta descartes | Baja |
+| `dismissals/added` | The change adds dismissals, or widens one: expiry date, reason, severity, file | High |
+| `dismissals/invalid` | The change leaves the file with mistakes or a Git conflict, or it is a link | High |
+| `dismissals/changed` | The change only removes or narrows dismissals | Low |
 
-Un archivo con errores en la rama base no descarta nada y deja la revisión incompleta. Tiene que ser texto UTF-8, de 256 KiB como mucho. `stardome check`, sin una rama base clara, no aplica ninguno.
+A file with mistakes in the base branch dismisses nothing and makes the review incomplete. It must be UTF-8 text of at most 256 KiB. Without a clear base branch, `stardome check` applies no dismissals.
 
-### Qué no se guarda
-- **Nada que Git no tenga ya.** La huella de una contraseña corta permite comprobar si se ha adivinado. Por eso `ignore` pide que el archivo esté en un commit: quien vea la huella ya puede ver la línea. Si después se borra la clave de la historia, hay que borrar también el descarte.
-- **En archivos que Git ignora** no hay commit. Si el aviso tapa parte de su texto, no se guarda; una contraseña que Stardome no reconozca sí dejaría su huella.
-- **Un motivo que repite la clave** del aviso se rechaza, si aparece igual.
+### What is not saved
+- **Nothing that Git does not already have.** The fingerprint of a short password lets someone check whether they guessed it. That is why `ignore` requires the file to be in a commit: whoever can see the fingerprint can already see the line. If you later erase the secret from the history, erase the dismissal too.
+- **In files that Git ignores** there is no commit. If the finding masks part of its text, it is not saved; a password that Stardome does not recognise would leave its fingerprint.
+- **A reason that repeats the secret** of the finding is rejected, if it appears as is.
 
-### Qué se le escapa
-- Un descarte cubre las líneas señaladas y, en errores ignorados y pasos de CI, lo que hay alrededor. No cubre lo que esas líneas usan: si un hook ejecuta `revisar.sh`, un cambio en ese programa no lo invalida.
-- Con varios avisos iguales en un archivo se distingue por el orden: si se quita uno y se añade otro igual, se puede tomar por el mismo.
-- Si cambian dos ramas el mismo punto del archivo, Git pide resolver el conflicto: basta con dejar las dos entradas.
-- El reloj del equipo puede estar mal, o cambiarlo quien lo administra.
+### What dismissals miss
+- A dismissal covers the reported lines and, for swallowed errors and CI steps, what surrounds them. It does not cover what those lines use: if a hook runs `review.sh`, a change in that program does not invalidate it.
+- When a file has several identical findings, they are told apart by their order: if one is removed and an identical one is added, it may be taken for the same.
+- If two branches change the same spot of the file, Git asks you to resolve the conflict: just keep both entries.
+- The clock of the computer may be wrong, or be changed by whoever administers it.
 
-## Módulo `claves`
-Busca contraseñas y claves escritas en los archivos con [Betterleaks](https://github.com/betterleaks/betterleaks) 2.0.3 (licencia MIT). Todo ocurre en tu equipo.
+## The `stardome:secrets` module
+Looks for passwords and keys written in the files, with [Betterleaks](https://github.com/betterleaks/betterleaks) 2.0.3 (MIT license). Everything happens on your computer.
 
-| Regla | Qué señala | Gravedad |
+| Rule | What it reports | Severity |
 |---|---|---|
-| `claves/clave-en-codigo` | Una clave con la forma propia de un servicio, una clave privada o un archivo PKCS #12 | Alta |
-| `claves/posible-clave` | Algo que por su nombre o su forma parece una contraseña o una clave | Media |
+| `stardome:secrets/hardcoded-secret` | A key with the shape of a known service, a private key or a PKCS #12 file | High |
+| `stardome:secrets/possible-secret` | Something that looks like a password or key because of its name or shape | Medium |
 
-Los identificadores, como un `client-id`, son de gravedad baja con cualquiera de las dos reglas.
+Identifiers, such as a `client-id`, have low severity with either rule.
 
-- **La clave no se repite.** El aviso dice el tipo y el sitio, nunca el valor. Tampoco pasa por archivos temporales ni aparece en los errores.
-- **No se comprueba si funciona,** porque eso la enviaría por internet.
-- **El proyecto no puede ocultar avisos.** No se usan `.betterleaks.toml`, `.betterleaksignore`, los comentarios `betterleaks:allow` ni las variables `BETTERLEAKS_*`. Tampoco se salta ningún archivo por su nombre, como haría Betterleaks con `node_modules`, `package-lock.json` o `jquery.js`.
+- **The secret is never repeated.** The finding gives the type and the place, never the value. The value does not go through temporary files or show up in errors either.
+- **Stardome does not check whether it works,** because that would send it over the internet.
+- **The project cannot hide findings.** `.betterleaks.toml`, `.betterleaksignore`, `betterleaks:allow` comments and `BETTERLEAKS_*` variables are not used. No file is skipped because of its name either, as Betterleaks would do with `node_modules`, `package-lock.json` or `jquery.js`.
 
 ### Betterleaks
-La primera vez, `stardome check` pregunta en la terminal si puede descargarlo de su página oficial en GitHub (unos 12 MB). Antes de guardarlo y cada vez que se usa, se comprueba con las sumas SHA-256 fijadas en el código. Se guarda aquí:
+The first time, `stardome check` asks in the terminal whether it can download Betterleaks from its official GitHub page (about 12 MB). It is checked against the SHA-256 sums fixed in the code before it is saved and every time it is used. It is saved here:
 
-| Sistema | Carpeta |
+| System | Folder |
 |---|---|
-| Linux | `~/.local/share/stardome` (o `$XDG_DATA_HOME/stardome`) |
+| Linux | `~/.local/share/stardome` (or `$XDG_DATA_HOME/stardome`) |
 | macOS | `~/Library/Application Support/stardome` |
 | Windows | `%LOCALAPPDATA%\stardome` |
 
-La descarga usa `curl` y `tar`, que ya vienen con macOS, Windows 10 o posterior y casi cualquier Linux.
+The download uses `curl` and `tar`, which come with macOS, Windows 10 or later and almost any Linux.
 
-**También vale uno instalado por ti** en el `PATH`, si es la versión 2.0.3. De ese solo se comprueba la versión. Uno que esté dentro del proyecto no se usa.
+**One you installed yourself also works** if it is in the `PATH` and its version is 2.0.3. Only the version of that one is checked. One that is inside the project is not used.
 
-Sin permiso, o fuera de una terminal, no se descarga nada: el resultado dice qué falta y la revisión queda incompleta.
+Without permission, or outside a terminal, nothing is downloaded: the result says what is missing and the review is incomplete.
 
-### Qué se le escapa
-- Una clave partida en trozos, cifrada o sin una forma ni un nombre que la delaten.
-- Lo que hay dentro de un archivo comprimido, que sale como no correspondiente al módulo.
-- El texto UTF-16, que sale en «Sin revisar».
-- Una clave en el nombre de un archivo: ni se busca ni se tapa.
-- Los archivos que Git ignora, como suele ser `.env`.
+### What `stardome:secrets` misses
+- A secret split into pieces, encrypted, or without a telling shape or name.
+- What is inside a compressed file, which is listed as not belonging to the module.
+- UTF-16 text, which is listed under "Not reviewed".
+- A secret in the name of a file: it is neither looked for nor masked.
+- Files that Git ignores, as `.env` usually is.
 
-El `id` de un aviso sale del texto de su línea, como la huella de un [descarte](#descartes). No permite leer la clave, pero sí comprobar si una contraseña corta es la correcta: tenlo en cuenta antes de publicar un resultado.
+The `id` of a finding comes from the text of its line, like the fingerprint of a [dismissal](#dismissals). It does not reveal the secret, but it does let someone check whether a short password is the right one: keep that in mind before publishing a result.
 
-## Módulo `trampas`
-Busca lo que hace que todo parezca correcto sin que lo sea. Describe el hecho, no la intención: muchos de estos cambios son normales.
+## The `stardome:traps` module
+Looks for what makes everything seem fine when it is not. It describes the fact, not the intention: many of these changes are normal.
 
-| Regla | Qué señala | Gravedad |
+| Rule | What it reports | Severity |
 |---|---|---|
-| `trampas/prueba-borrada` | Una prueba que ya no está en ningún archivo cambiado | Media; baja si también se borra código que usaba |
-| `trampas/prueba-desactivada` | Una prueba o un grupo que ya no se ejecuta | Alta si funcionaba y no se explica el motivo; media o baja en lo demás |
-| `trampas/prueba-vacia` | Una prueba sin contenido | Alta si antes lo tenía; media si es nueva |
-| `trampas/prueba-en-exclusiva` | `it.only`, `fdescribe`: las demás del archivo no se ejecutan | Alta |
-| `trampas/comprobacion-eliminada` | Una prueba con menos comprobaciones | Media si solo se han quitado; baja si se ha reescrito y le queda la mitad o menos |
-| `trampas/comprobacion-trivial` | Una comprobación que siempre se cumple, como `assert!(true)` | Media |
-| `trampas/comprobacion-anulada` | Una prueba que descarta el fallo de su propia comprobación | Alta |
-| `trampas/aviso-silenciado` | `#[allow]`, `eslint-disable`, `@ts-ignore`, `# noqa` y similares, fuera de las pruebas | Baja |
-| `trampas/archivo-silenciado` | Lo mismo para un archivo entero | Media |
-| `trampas/seguridad-silenciada` | Lo mismo para un aviso de seguridad, como `# nosec` | Media |
-| `trampas/regla-desactivada` | Una regla apagada en la configuración de ESLint, Biome, TypeScript, mypy o Cargo | Media; baja si el archivo es nuevo |
-| `trampas/error-ignorado` | Un error que se captura y se descarta | Media; baja si hay un comentario al lado o es un `.catch()` |
-| `trampas/verificacion-anulada` | Pruebas o linters con `\|\| true`, `continue-on-error`, `if: false`; `git commit --no-verify` | Alta en pruebas, linters y tipos; media en lo demás |
-| `trampas/verificacion-eliminada` | Un paso de verificación que desaparece de CI, scripts o hooks | Media |
-| `trampas/cobertura-rebajada` | Un mínimo de cobertura más bajo o quitado | Media |
+| `stardome:traps/removed-test` | A test that is no longer in any changed file | Medium; low if code it used is deleted too |
+| `stardome:traps/disabled-test` | A test or group that no longer runs | High if it used to run and no reason is given; medium or low otherwise |
+| `stardome:traps/empty-test` | A test without content | High if it had some before; medium if it is new |
+| `stardome:traps/focused-test` | `it.only`, `fdescribe`: the other tests in the file do not run | High |
+| `stardome:traps/removed-check` | A test with fewer checks | Medium if they were just removed; low if the test was rewritten and keeps half or fewer |
+| `stardome:traps/trivial-check` | A check that is always true, such as `assert!(true)` | Medium |
+| `stardome:traps/voided-check` | A test that discards the failure of its own check | High |
+| `stardome:traps/silenced-warning` | `#[allow]`, `eslint-disable`, `@ts-ignore`, `# noqa` and similar, outside tests | Low |
+| `stardome:traps/silenced-file` | The same for a whole file | Medium |
+| `stardome:traps/silenced-security` | The same for a security warning, such as `# nosec` | Medium |
+| `stardome:traps/disabled-rule` | A rule turned off in the settings of ESLint, Biome, TypeScript, mypy or Cargo | Medium; low if the file is new |
+| `stardome:traps/swallowed-error` | An error that is caught and discarded | Medium; low if there is a comment next to it or it is a `.catch()` |
+| `stardome:traps/voided-verification` | Tests or linters with `\|\| true`, `continue-on-error`, `if: false`; `git commit --no-verify` | High for tests, linters and types; medium for the rest |
+| `stardome:traps/removed-verification` | A verification step that disappears from CI, scripts or hooks | Medium |
+| `stardome:traps/lowered-coverage` | A coverage minimum that is lower or gone | Medium |
 
-Mover una prueba, cambiarle el nombre, dividir su archivo o unirla a otra no cuenta como borrarla.
+Moving a test, renaming it, splitting its file or merging it with another one does not count as removing it.
 
-### Qué lee
-- **Código:** Rust, TypeScript, JavaScript y Python.
-- **Verificación:** flujos de GitHub Actions, GitLab, CircleCI y Travis, scripts de shell, Makefile, justfile, hooks y la configuración de las herramientas anteriores.
+### What `stardome:traps` reads
+- **Code:** Rust, TypeScript, JavaScript and Python.
+- **Verification:** GitHub Actions, GitLab, CircleCI and Travis workflows, shell scripts, Makefile, justfile, hooks, and the settings of the tools above.
 
-Lo demás se cuenta de dos formas:
-- **Código en otro lenguaje** (Go, Java, Vue…) y archivos que no se han podido leer enteros: salen en «Sin revisar» y la revisión queda incompleta.
-- **Documentos, datos, imágenes y estilos:** no le corresponden al módulo. Salen contados por tipo junto a su nombre, y uno a uno en SARIF (`notItsOwn`), pero no dejan la revisión incompleta. Un tipo de archivo desconocido va también aquí.
+The rest is counted in two ways:
+- **Code in another language** (Go, Java, Vue…) and files that could not be read in full are listed under "Not reviewed" and make the review incomplete.
+- **Documents, data, images and styles** do not belong to the module. They are counted by type next to its name, and one by one in SARIF (`notItsOwn`), but they do not make the review incomplete. An unknown file type also goes here.
 
-### Qué se le escapa
-- Una comprobación más débil o con el valor esperado cambiado para que coincida.
-- Una prueba que se borra porque hay otra igual en un archivo que no ha cambiado: avisa sin necesidad.
-- `let _ =` y `.ok()` en Rust, un `except` de un error concreto y errores que se sustituyen por un valor por defecto.
-- Pruebas excluidas desde la configuración (`--deselect`, `testPathIgnorePatterns`) o con una condición que nunca se cumple.
-- Los avisos normales silenciados dentro de las pruebas, que son muchos y no tocan el producto.
-- El código que se excluye de la cobertura (`# pragma: no cover`, `istanbul ignore`).
-- `set +e` y otras formas indirectas de tapar un fallo en un script.
+### What `stardome:traps` misses
+- A weaker check, or one whose expected value was changed to match.
+- A test deleted because an identical one exists in a file that has not changed: it is reported needlessly.
+- `let _ =` and `.ok()` in Rust, an `except` for a specific error, and errors replaced by a default value.
+- Tests excluded from the settings (`--deselect`, `testPathIgnorePatterns`) or with a condition that is never met.
+- Ordinary warnings silenced inside tests, which are many and do not affect the product.
+- Code excluded from coverage (`# pragma: no cover`, `istanbul ignore`).
+- `set +e` and other indirect ways of hiding a failure in a script.
 
-## Módulo `agentes`
-Señala los cambios que afectan a lo que un agente puede hacer en tu equipo, y el texto que una persona no ve pero un agente sí lee. Explica con palabras sencillas qué se permite ahora.
+## The `stardome:agents` module
+Reports changes that affect what an agent can do on your computer, and text that a person does not see but an agent does read. It explains in plain words what is now allowed.
 
-La gravedad es alta cuando algo se ejecuta o se permite sin que nadie vuelva a aprobarlo, o cuando el texto parece otra cosa. Un cambio normal en `CLAUDE.md` da un aviso bajo y no bloquea.
+Severity is high when something runs or is allowed without anyone approving it again, or when the text looks like something else. An ordinary change in `CLAUDE.md` gives a low finding and does not block.
 
-| Regla | Qué señala | Gravedad |
+| Rule | What it reports | Severity |
 |---|---|---|
-| `agentes/instrucciones-cambiadas` | Instrucciones, habilidades, comandos o subagentes nuevos, cambiados, borrados o enlazados | Baja; media si se leen de una dirección de internet |
-| `agentes/programa-cambiado` | Un programa en la carpeta de hooks o de una habilidad | Media en hooks; baja en habilidades |
-| `agentes/permiso-ampliado` | Algo que el agente ya no tiene que preguntar | Alta si vale para cualquier orden o código, para borrar, o si antes estaba prohibido; media en lo demás; baja si solo lee |
-| `agentes/modo-sin-preguntas` | Un modo de trabajo que pregunta menos o nada | Alta si se salta todos los permisos; media en lo demás |
-| `agentes/aislamiento-rebajado` | Más carpetas, más red u órdenes fuera del aislamiento | Alta si se apaga o llega a todo; media o baja en lo demás |
-| `agentes/orden-automatica` | Hooks, ayudantes y complementos locales que se ejecutan solos | Alta; media si consulta a un modelo o es de un complemento por instalar; baja en órdenes dentro de una habilidad |
-| `agentes/servidor-mcp` | Un servidor MCP nuevo o cambiado, o aprobado de antemano | Alta si arranca un programa sin preguntar o se aprueba solo; media en lo demás |
-| `agentes/complemento-anadido` | Un complemento o un catálogo nuevo | Media; alta en OpenCode, que ejecuta su código al arrancar |
-| `agentes/conexion-desviada` | Otra dirección para el tráfico del agente, o sesiones que se publican solas | Alta; media si es local o solo se comparte |
-| `agentes/prohibicion-quitada` | Una prohibición, una pregunta obligatoria, un hook que frenaba o un límite que desaparece | Alta en prohibiciones y aislamiento; media en lo demás o si hay otra parecida |
-| `agentes/texto-oculto` | Caracteres invisibles y órdenes de terminal, en cualquier archivo o en su nombre | Alta en archivos de agentes, en etiquetas Unicode y en series largas; media en lo demás |
-| `agentes/texto-reordenado` | Caracteres que cambian el orden en que se ve el texto | Alta si lo fuerzan, quedan sin cerrar o están en archivos de agentes; media en lo demás |
+| `stardome:agents/changed-instructions` | Instructions, skills, commands or subagents that are new, changed, deleted or linked | Low; medium if they are read from an internet address |
+| `stardome:agents/changed-program` | A program in the folder of hooks or of a skill | Medium in hooks; low in skills |
+| `stardome:agents/widened-permission` | Something the agent no longer has to ask about | High if it covers any command or code, allows deleting, or was banned before; medium for the rest; low if it only reads |
+| `stardome:agents/unattended-mode` | A way of working that asks less or nothing | High if it skips every permission; medium for the rest |
+| `stardome:agents/weakened-isolation` | More folders, more network or commands outside the isolation | High if it is turned off or reaches everything; medium or low for the rest |
+| `stardome:agents/automatic-command` | Hooks, helpers and local plugins that run by themselves | High; medium if it asks a model or belongs to a plugin yet to be installed; low for commands inside a skill |
+| `stardome:agents/mcp-server` | An MCP server that is new, changed or approved in advance | High if it starts a program without asking or is approved automatically; medium for the rest |
+| `stardome:agents/added-plugin` | A new plugin or catalogue | Medium; high in OpenCode, which runs its code at start-up |
+| `stardome:agents/redirected-connection` | Another address for the traffic of the agent, or sessions that publish themselves | High; medium if it is local or only shared |
+| `stardome:agents/removed-restriction` | A ban, a required question, a hook that could stop the agent or a limit that disappears | High for bans and isolation; medium for the rest or if there is a similar one |
+| `stardome:agents/hidden-text` | Invisible characters and terminal commands, in any file or in its name | High in agent files, in Unicode tags and in long runs; medium for the rest |
+| `stardome:agents/reordered-text` | Characters that change the order in which the text is shown | High if they force it, are left open or are in agent files; medium for the rest |
 
-Quitar permisos, añadir prohibiciones o cambiar solo el formato no da avisos.
+Removing permissions, adding bans or changing only the format gives no findings.
 
-### Qué lee
-- **Configuración** de Claude Code (`.claude/`, `.mcp.json`), Codex (`.codex/`), OpenCode (`opencode.json`, `.opencode/`) y Antigravity (`.agents/`), en cualquier subcarpeta, y las instrucciones `CLAUDE.md`, `AGENTS.md` y `GEMINI.md`.
-- **Texto oculto:** todos los archivos de texto. Los emojis, el persa, el árabe, el hebreo, las lenguas de la India o el tailandés usan algunos de esos caracteres con normalidad, y eso no se señala.
+### What `stardome:agents` reads
+- **Settings** of Claude Code (`.claude/`, `.mcp.json`), Codex (`.codex/`), OpenCode (`opencode.json`, `.opencode/`) and Antigravity (`.agents/`), in any subfolder, and the instructions in `CLAUDE.md`, `AGENTS.md` and `GEMINI.md`.
+- **Hidden text:** every text file. Emoji, Persian, Arabic, Hebrew, the languages of India and Thai use some of those characters normally, and that is not reported.
 
-El texto oculto se enseña con su código, como `[U+202E]`, y no se descifra: el informe también lo puede leer un agente. De las claves y contraseñas de la configuración sale el nombre, no el valor. En las órdenes permitidas se tapan las que se reconocen por su nombre, su forma o su opción; una contraseña suelta y corta puede no reconocerse.
+Hidden text is shown with its code, such as `[U+202E]`, and is not decoded: an agent may read the report too. For keys and passwords in the settings, the name is shown and not the value. In allowed commands, the ones recognised by their name, shape or option are masked; a short password on its own may not be recognised.
 
-Una configuración con errores, con claves repetidas, de más de 1 MiB o que es un enlace sale en «Sin revisar».
+Settings with mistakes, with repeated keys, over 1 MiB or that are a link are listed under "Not reviewed".
 
-### Qué se le escapa
-- Un permiso nuevo en un archivo que Git ya ignoraba se ve, pero no bloquea ni se distingue de los que ya estaban.
-- La configuración dentro de otra carpeta ignorada entera, como `node_modules/x/.claude/` o `tools/.claude/` si se ignora `tools`.
-- En los archivos ignorados, que haya instrucciones o programas de hooks: solo se señala lo que permiten y el texto oculto. Los programas de las habilidades no se leen.
-- Unas instrucciones dañinas escritas a la vista: avisa de que el archivo ha cambiado, no de lo que dice.
-- Un programa que usa un hook y está fuera de las carpetas del agente, o un archivo que se incluye con `@`.
-- Lo que ya permitan la configuración personal o archivos que no han cambiado. Tampoco sabe si una prohibición quitada sigue en uno de ellos: avisa sin necesidad.
-- Lo que un hook decide por su cuenta, y lo que hace por dentro un servidor o un complemento.
-- Un mensaje escondido con los caracteres que una lengua usa con normalidad, dentro de un texto en esa lengua.
-- Las opciones que esos programas añadan después, y la configuración propia de otros agentes.
+### What `stardome:agents` misses
+- A new permission in a file that Git already ignored is shown, but it does not block and cannot be told apart from the ones that were there.
+- Settings inside another folder that is ignored as a whole, such as `node_modules/x/.claude/`, or `tools/.claude/` if `tools` is ignored.
+- In ignored files, the fact that there are instructions or hook programs: only what they allow and hidden text are reported. The programs of skills are not read.
+- Harmful instructions written in plain sight: it reports that the file has changed, not what it says.
+- A program that a hook uses and that is outside the folders of the agent, or a file included with `@`.
+- What is already allowed by your personal settings or by files that have not changed. It cannot tell whether a removed ban is still in one of them either: it is reported needlessly.
+- What a hook decides on its own, and what a server or plugin does inside.
+- A message hidden with the characters that a language uses normally, within a text in that language.
+- Options that those programs add later, and the settings of other agents.
 
-## Más
-- [Planteamiento](docs/planteamiento.md)
-- [Plan de trabajo](https://github.com/termi7805/stardome/issues/1)
+## More
+- [Design](docs/design.md)
+- [Work plan](https://github.com/termi7805/stardome/issues/1)

@@ -27,18 +27,18 @@ const MARKED: usize = 32 << 20;
 const SHORT: usize = 400;
 
 const RULES: [&str; 12] = [
-    "agentes/orden-automatica",
-    "agentes/programa-cambiado",
-    "agentes/instrucciones-cambiadas",
-    "agentes/permiso-ampliado",
-    "agentes/modo-sin-preguntas",
-    "agentes/aislamiento-rebajado",
-    "agentes/servidor-mcp",
-    "agentes/complemento-anadido",
-    "agentes/conexion-desviada",
-    "agentes/prohibicion-quitada",
-    "agentes/texto-oculto",
-    "agentes/texto-reordenado",
+    "stardome:agents/automatic-command",
+    "stardome:agents/changed-program",
+    "stardome:agents/changed-instructions",
+    "stardome:agents/widened-permission",
+    "stardome:agents/unattended-mode",
+    "stardome:agents/weakened-isolation",
+    "stardome:agents/mcp-server",
+    "stardome:agents/added-plugin",
+    "stardome:agents/redirected-connection",
+    "stardome:agents/removed-restriction",
+    "stardome:agents/hidden-text",
+    "stardome:agents/reordered-text",
 ];
 
 pub struct Agents {
@@ -119,23 +119,25 @@ pub enum Problem {
 impl Fact {
     pub fn rule(&self) -> &'static str {
         match self {
-            Self::File { kind: Kind::Plugin, .. } => "agentes/orden-automatica",
-            Self::File { kind: Kind::Script | Kind::HookScript, .. } => "agentes/programa-cambiado",
-            Self::File { .. } | Self::Told { .. } => "agentes/instrucciones-cambiadas",
-            Self::Permit { .. } => "agentes/permiso-ampliado",
-            Self::Mode { .. } => "agentes/modo-sin-preguntas",
-            Self::Folder { .. } | Self::Open { .. } => "agentes/aislamiento-rebajado",
+            Self::File { kind: Kind::Plugin, .. } => "stardome:agents/automatic-command",
+            Self::File { kind: Kind::Script | Kind::HookScript, .. } => {
+                "stardome:agents/changed-program"
+            }
+            Self::File { .. } | Self::Told { .. } => "stardome:agents/changed-instructions",
+            Self::Permit { .. } => "stardome:agents/widened-permission",
+            Self::Mode { .. } => "stardome:agents/unattended-mode",
+            Self::Folder { .. } | Self::Open { .. } => "stardome:agents/weakened-isolation",
             Self::Hook { .. }
             | Self::HookModel { .. }
             | Self::Program { .. }
-            | Self::Inline { .. } => "agentes/orden-automatica",
-            Self::Server { .. } | Self::Approved { .. } => "agentes/servidor-mcp",
-            Self::Package { .. } => "agentes/complemento-anadido",
-            Self::Redirect { .. } | Self::Shared { .. } => "agentes/conexion-desviada",
+            | Self::Inline { .. } => "stardome:agents/automatic-command",
+            Self::Server { .. } | Self::Approved { .. } => "stardome:agents/mcp-server",
+            Self::Package { .. } => "stardome:agents/added-plugin",
+            Self::Redirect { .. } | Self::Shared { .. } => "stardome:agents/redirected-connection",
             Self::Installed(fact) => fact.rule(),
-            Self::WallGone { .. } => "agentes/prohibicion-quitada",
-            Self::Hidden { .. } => "agentes/texto-oculto",
-            Self::Moved { .. } => "agentes/texto-reordenado",
+            Self::WallGone { .. } => "stardome:agents/removed-restriction",
+            Self::Hidden { .. } => "stardome:agents/hidden-text",
+            Self::Moved { .. } => "stardome:agents/reordered-text",
         }
     }
 
@@ -218,7 +220,7 @@ struct Seen {
 
 impl Module for Agents {
     fn name(&self) -> &str {
-        "agentes"
+        "stardome:agents"
     }
 
     fn rules(&self) -> &'static [&'static str] {

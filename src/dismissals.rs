@@ -9,7 +9,7 @@ use toml::de::{DeTable, DeValue};
 use toml_datetime::{Date, Datetime};
 
 use crate::clean;
-use crate::config::{self, Edited, How, Mistake, Source, Written, Wrong};
+use crate::config::{self, Edited, How, Mistake, Source, Written, Wrong, renamed};
 use crate::content::{Change, Content, RepoPath, Side, Version};
 use crate::findings::{self, Notice, Origin};
 use crate::git::Repo;
@@ -88,7 +88,7 @@ impl Dismissal {
 impl Entry {
     pub fn new(notice: &Notice, reason: &str, expires: Option<Date>) -> Result<Self, Problem> {
         let Finding { rule, severity, location, .. } = &notice.finding;
-        if is_own(config::owner(rule)) || notice.seal.is_empty() {
+        if config::is_own(rule) || notice.seal.is_empty() {
             return Err(Problem::NotDismissable(rule.clone()));
         }
         let path = String::from_utf8(location.path.as_bytes().to_vec());
@@ -247,10 +247,6 @@ impl Entry {
     fn dismissal(&self, state: State, was_in: Option<String>) -> Dismissal {
         Dismissal { state, reason: self.reason.clone(), expires: self.expires, was_in }
     }
-}
-
-fn is_own(module: &str) -> bool {
-    [config::NAME, NAME].contains(&module)
 }
 
 fn without(entries: Vec<Entry>, accepted: &[Entry]) -> Vec<Entry> {
@@ -418,8 +414,10 @@ fn wrong_text(key: &str, text: &str) -> Option<Wrong> {
         "file" if text.is_empty() => Some(Wrong::Missing("file")),
         "reason" if text.trim().is_empty() => Some(Wrong::Missing("reason")),
         "severity" if severity(text).is_none() => Some(Wrong::Severity(text.to_string())),
-        "rule" if is_own(config::owner(text)) => Some(Wrong::AlwaysOn),
-        "rule" if !text.contains('/') => Some(Wrong::Rule(text.to_string())),
+        "rule" if config::is_own(text) => Some(Wrong::AlwaysOn),
+        "rule" if !text.contains('/') || renamed::name(text).is_some() => {
+            Some(Wrong::Rule(text.to_string()))
+        }
         "finding" | "content" => {
             let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
             let whole = text.len() == FINGERPRINT && text.bytes().all(hex);
@@ -619,6 +617,7 @@ mod tests {
 
     #[test]
     fn every_mistake_has_its_line() {
+        const OLD: &str = "trampas/error-ignorado";
         let good = write(&[entry("a", 'a')]);
         let finding = "a".repeat(FINGERPRINT);
         let cases = [
@@ -628,12 +627,15 @@ mod tests {
             ("rule = ", "rules = ", 9, Wrong::Key("rules".into())),
             ("file = \"a\"", "file = 1", 8, Wrong::Kind("file".into())),
             ("file = \"a\"", "file = \"\"", 8, Wrong::Missing("file")),
-            ("\"medium\"", "\"media\"", 10, Wrong::Severity("media".into())),
+            ("\"medium\"", "\"mild\"", 10, Wrong::Severity("mild".into())),
             ("2030-02-28", "\"2030-02-28\"", 12, Wrong::Date("\"2030-02-28\"".into())),
             ("2030-02-28", "2030-02-28T00:00:00Z", 12, Wrong::Date("2030-02-28T00:00:00Z".into())),
             (&finding, "abc", 13, Wrong::Fingerprint("finding".into())),
             ("stardome:traps/swallowed-error", "traps", 9, Wrong::Rule("traps".into())),
             ("stardome:traps/swallowed-error", "dismissals/added", 9, Wrong::AlwaysOn),
+            ("stardome:traps/swallowed-error", "configuracion/rebajada", 9, Wrong::AlwaysOn),
+            ("stardome:traps/swallowed-error", OLD, 9, Wrong::Rule(OLD.into())),
+            ("stardome:", "", 9, Wrong::Rule("traps/swallowed-error".into())),
             ("[[dismissals]]", "<<<<<<< HEAD\n[[dismissals]]", 7, Wrong::Conflict),
         ];
         for (from, to, line, what) in cases {

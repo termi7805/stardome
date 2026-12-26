@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use crate::agents::{self, How, Kind, Mode, Opening, Reach, Rule, Wall, Who};
 use crate::clean;
-use crate::config::{self, Action, Exception, Lowered, Mistake, Profile, Source, Wrong};
+use crate::config::{
+    self, Action, Exception, Lowered, Mistake, PREFIX, Profile, Source, Wrong, renamed,
+};
 use crate::content::{RepoPath, Side};
 use crate::dismissals::{self, Dismissal, Entry, State};
 use crate::findings::{Notice, Origin};
@@ -26,6 +28,7 @@ pub enum Problem {
     UnknownFormat(String),
     BaseWithoutChanges,
     UnknownRule { asked: String, rules: Vec<String> },
+    ReservedName(String),
     AlreadyThere(String),
     NotCreated(String),
     NotARepository(String),
@@ -167,6 +170,26 @@ impl Lang {
             Problem::BaseWithoutChanges => self
                 .pick("--base solo vale junto a --changes.", "--base only works with --changes.")
                 .to_string(),
+            Problem::ReservedName(module) => {
+                let module = clean::text(module);
+                self.pick(
+                    format!(
+                        "el módulo «{module}» no es oficial, y solo los oficiales pueden usar un \
+                        nombre que empiece por «{PREFIX}»."
+                    ),
+                    format!(
+                        "the \"{module}\" module is not official, and only official ones can use \
+                        a name that starts with \"{PREFIX}\"."
+                    ),
+                )
+            }
+            Problem::UnknownRule { asked, .. } if renamed::name(asked).is_some() => {
+                let (hint, asked) = (self.hint(renamed::name(asked)), clean::text(asked));
+                self.pick(
+                    format!("no existe la regla «{asked}»{hint}."),
+                    format!("there is no \"{asked}\" rule{hint}."),
+                )
+            }
             Problem::UnknownRule { asked, rules } => {
                 let (asked, rules) = (clean::text(asked), rules.join("\n  "));
                 let start = match asked.is_empty() {
@@ -576,9 +599,9 @@ impl Lang {
     fn configuration(self, outcome: &Outcome) -> String {
         let applied = &outcome.config;
         let profile = match applied.settings.profile {
-            Profile::Basic => self.pick("básico", "basic"),
-            Profile::Recommended => self.pick("recomendado", "recommended"),
-            Profile::Strict => self.pick("estricto", "strict"),
+            Profile::Basic => "basic",
+            Profile::Recommended => "recommended",
+            Profile::Strict => "strict",
         };
         let mut text = match (&applied.source, applied.found) {
             _ if !applied.mistakes.is_empty() => {
@@ -815,6 +838,11 @@ impl Lang {
         )
     }
 
+    fn hint(self, new: Option<&str>) -> String {
+        let hint = |new| self.pick(format!(". Usa \"{new}\""), format!(". Use \"{new}\""));
+        new.map(hint).unwrap_or_default()
+    }
+
     fn mistake(self, file: &str, mistake: &Mistake) -> String {
         let what = match &mistake.what {
             Wrong::Unread(reason) => self.reason(reason),
@@ -833,17 +861,20 @@ impl Lang {
                 )
             }
             Wrong::Key(key) => {
-                let key = clean::text(key);
-                self.pick(format!("no se conoce «{key}»"), format!("\"{key}\" is not known"))
+                let (hint, key) = (self.hint(renamed::setting(key)), clean::text(key));
+                self.pick(
+                    format!("no se conoce «{key}»{hint}"),
+                    format!("\"{key}\" is not known{hint}"),
+                )
             }
             Wrong::Kind(key) => match &key[..] {
-                "modulos" => self.pick(
-                    "«modulos» se escribe como [modulos], con un módulo en cada línea".to_string(),
-                    "\"modulos\" is written as [modulos], with one module per line".to_string(),
+                "modules" => self.pick(
+                    "«modules» se escribe como [modules], con un módulo en cada línea".to_string(),
+                    "\"modules\" is written as [modules], with one module per line".to_string(),
                 ),
-                "excepciones" => self.pick(
-                    "cada excepción se escribe debajo de su [[excepciones]]".to_string(),
-                    "each exception is written under its own [[excepciones]]".to_string(),
+                "exceptions" => self.pick(
+                    "cada excepción se escribe debajo de su [[exceptions]]".to_string(),
+                    "each exception is written under its own [[exceptions]]".to_string(),
                 ),
                 "dismissals" => self.pick(
                     "cada descarte se escribe debajo de su [[dismissals]]".to_string(),
@@ -855,30 +886,67 @@ impl Lang {
                 ),
             },
             Wrong::Profile(text) => {
+                let hint = match renamed::profile(text) {
+                    None => self.pick(
+                        ". Usa \"basic\", \"recommended\" o \"strict\"".to_string(),
+                        ". Use \"basic\", \"recommended\" or \"strict\"".to_string(),
+                    ),
+                    new => self.hint(new),
+                };
                 let text = clean::text(text);
                 self.pick(
-                    format!(
-                        "no existe el perfil «{text}». Usa \"basico\", \"recomendado\" o \
-                        \"estricto\""
-                    ),
-                    format!(
-                        "there is no \"{text}\" profile. Use \"basico\", \"recomendado\" or \
-                        \"estricto\""
-                    ),
+                    format!("no existe el perfil «{text}»{hint}"),
+                    format!("there is no \"{text}\" profile{hint}"),
                 )
             }
             Wrong::Action(text) => {
+                let hint = match renamed::action(text) {
+                    None => self.pick(
+                        ". Usa \"block\", \"warn\" u \"off\"".to_string(),
+                        ". Use \"block\", \"warn\" or \"off\"".to_string(),
+                    ),
+                    new => self.hint(new),
+                };
                 let text = clean::text(text);
                 self.pick(
-                    format!("«{text}» no vale. Usa \"bloquea\", \"avisa\" o \"no\""),
-                    format!("\"{text}\" is not valid. Use \"bloquea\", \"avisa\" or \"no\""),
+                    format!("«{text}» no vale{hint}"),
+                    format!("\"{text}\" is not valid{hint}"),
                 )
             }
             Wrong::Module(name) => {
+                let new = renamed::name(name);
+                let quotes = new.map_or("", |_| self.pick(", con las comillas", ", in quotes"));
+                let (hint, name) = (self.hint(new) + quotes, clean::text(name));
+                self.pick(
+                    format!("no existe el módulo «{name}»{hint}"),
+                    format!("there is no \"{name}\" module{hint}"),
+                )
+            }
+            Wrong::Unquoted(name) => {
                 let name = clean::text(name);
                 self.pick(
-                    format!("no existe el módulo «{name}»"),
-                    format!("there is no \"{name}\" module"),
+                    format!("{name} va entre comillas: \"{name}\""),
+                    format!("{name} needs quotes: \"{name}\""),
+                )
+            }
+            Wrong::Official(name) => {
+                let name = clean::text(name);
+                self.pick(
+                    format!(
+                        "«{name}» no se puede definir aquí: «{PREFIX}» es solo para los módulos \
+                        oficiales, que se escriben como \"stardome:traps\" = \"block\""
+                    ),
+                    format!(
+                        "\"{name}\" cannot be defined here: \"{PREFIX}\" is only for the official \
+                        modules, which are written as \"stardome:traps\" = \"block\""
+                    ),
+                )
+            }
+            Wrong::Rule(rule) if renamed::name(rule).is_some() => {
+                let (hint, rule) = (self.hint(renamed::name(rule)), clean::text(rule));
+                self.pick(
+                    format!("no existe la regla «{rule}»{hint}"),
+                    format!("there is no \"{rule}\" rule{hint}"),
                 )
             }
             Wrong::Rule(rule) => {
@@ -903,17 +971,17 @@ impl Lang {
             }
             Wrong::NoTarget => self
                 .pick(
-                    "a la excepción le falta «en» o «regla». Para todo un módulo, usa [modulos]",
-                    "the exception needs \"en\" or \"regla\". For a whole module, use [modulos]",
+                    "a la excepción le falta «in» o «rule». Para todo un módulo, usa [modules]",
+                    "the exception needs \"in\" or \"rule\". For a whole module, use [modules]",
                 )
                 .to_string(),
             Wrong::NoAction => self
-                .pick("a la excepción le falta «accion»", "the exception needs \"accion\"")
+                .pick("a la excepción le falta «action»", "the exception needs \"action\"")
                 .to_string(),
             Wrong::TwoTargets => self
                 .pick(
-                    "la excepción lleva «modulo» y «regla»: deja solo uno",
-                    "the exception has \"modulo\" and \"regla\": keep only one",
+                    "la excepción lleva «module» y «rule»: deja solo uno",
+                    "the exception has \"module\" and \"rule\": keep only one",
                 )
                 .to_string(),
             Wrong::AlwaysOn => self
@@ -933,11 +1001,11 @@ impl Lang {
                 self.pick(
                     format!(
                         "los módulos propios, como «{name}», todavía no están disponibles. Para \
-                        los demás se escribe solo \"bloquea\", \"avisa\" o \"no\""
+                        los demás se escribe solo \"block\", \"warn\" u \"off\""
                     ),
                     format!(
                         "your own modules, such as \"{name}\", are not available yet. The rest \
-                        only take \"bloquea\", \"avisa\" or \"no\""
+                        only take \"block\", \"warn\" or \"off\""
                     ),
                 )
             }
@@ -1109,15 +1177,16 @@ impl Lang {
     }
 
     pub(crate) fn starting_file<'a>(self, modules: impl Iterator<Item = &'a str>) -> String {
-        let modules: String = modules.map(|name| format!("# {name} = \"bloquea\"\n")).collect();
+        let modules: String = modules.map(|name| format!("# \"{name}\" = \"block\"\n")).collect();
         let [intro, profiles, levels, exceptions] = self.pick(
             [
                 "Configuración de Stardome. Vale la que hay en la rama base, no la del cambio que \
                  se revisa.",
-                "basico: solo bloquean las claves y los permisos de los agentes; lo demás avisa.\n\
-                 # recomendado: bloquean los avisos de gravedad alta.\n\
-                 # estricto: bloquean también los de gravedad media.",
-                "Cada módulo puede ir a su manera: \"bloquea\", \"avisa\" o \"no\".\n\
+                "basic: solo bloquean las claves y los permisos de los agentes; lo demás avisa.\n\
+                 # recommended: bloquean los avisos de gravedad alta.\n\
+                 # strict: bloquean también los de gravedad media.",
+                "Cada módulo puede ir a su manera: \"block\" (bloquea), \"warn\" (avisa) u \"off\" \
+                 (se apaga).\n\
                  # Los que no estén aquí siguen el perfil.",
                 "Excepciones para una carpeta, una regla o las dos cosas. Si coinciden varias, \
                  manda la última.",
@@ -1125,19 +1194,18 @@ impl Lang {
             [
                 "Stardome settings. The ones in the base branch count, not the ones in the change \
                  under review.",
-                "basico: only secrets and agent permissions block; the rest warns.\n\
-                 # recomendado: findings of high severity block.\n\
-                 # estricto: findings of medium severity block too.",
-                "Each module can go its own way: \"bloquea\" (block), \"avisa\" (warn) or \"no\" \
-                 (off).\n\
+                "basic: only secrets and agent permissions block; the rest warns.\n\
+                 # recommended: findings of high severity block.\n\
+                 # strict: findings of medium severity block too.",
+                "Each module can go its own way: \"block\", \"warn\" or \"off\".\n\
                  # The ones that are not here follow the profile.",
                 "Exceptions for a folder, a rule or both. If several match, the last one wins.",
             ],
         );
         format!(
-            "# {intro}\n\n# {profiles}\nperfil = \"recomendado\"\n\n# {levels}\n[modulos]\n\
-            {modules}\n# {exceptions}\n# [[excepciones]]\n# en = \"ejemplos/**\"\n\
-            # regla = \"trampas/error-ignorado\"\n# accion = \"no\"\n"
+            "# {intro}\n\n# {profiles}\nprofile = \"recommended\"\n\n# {levels}\n[modules]\n\
+            {modules}\n# {exceptions}\n# [[exceptions]]\n# in = \"examples/**\"\n\
+            # rule = \"stardome:traps/swallowed-error\"\n# action = \"off\"\n"
         )
     }
 
@@ -1145,7 +1213,7 @@ impl Lang {
         let path = clean::text(path);
         self.pick(
             format!(
-                "Creado {path}, con el perfil recomendado.\nEdítalo y llévalo a la rama base: \
+                "Creado {path}, con el perfil recommended.\nEdítalo y llévalo a la rama base: \
                 hasta entonces no se usa.\n"
             ),
             format!(
@@ -2341,7 +2409,7 @@ impl Lang {
 
     fn rule_explained(self, rule: &str) -> Option<[&'static str; 3]> {
         Some(match rule {
-            "claves/clave-en-codigo" => self.pick(
+            "stardome:secrets/hardcoded-secret" => self.pick(
                 [
                     "una clave con la forma propia de un servicio, una clave privada o un archivo \
                         PKCS #12.",
@@ -2358,7 +2426,7 @@ impl Lang {
                         manager. If it is already in a shared commit, replace it.",
                 ],
             ),
-            "claves/posible-clave" => self.pick(
+            "stardome:secrets/possible-secret" => self.pick(
                 [
                     "un texto que por su nombre o su forma parece una contraseña o una clave.",
                     "puede ser un ejemplo, pero si es de verdad, quien lea el código puede usarla.",
@@ -2370,7 +2438,7 @@ impl Lang {
                     "check whether it is real. If it is, take it out of the code and replace it.",
                 ],
             ),
-            "trampas/prueba-borrada" => self.pick(
+            "stardome:traps/removed-test" => self.pick(
                 [
                     "una prueba que estaba y ya no aparece en ningún archivo cambiado.",
                     "si el código que probaba sigue ahí, un fallo en él ya no se vería.",
@@ -2384,7 +2452,7 @@ impl Lang {
                         not, restore it.",
                 ],
             ),
-            "trampas/prueba-desactivada" => self.pick(
+            "stardome:traps/disabled-test" => self.pick(
                 [
                     "una prueba o un grupo de pruebas que sigue escrito pero ya no se ejecuta.",
                     "el resultado sale bien aunque falle lo que comprobaba.",
@@ -2398,7 +2466,7 @@ impl Lang {
                         and why.",
                 ],
             ),
-            "trampas/prueba-vacia" => self.pick(
+            "stardome:traps/empty-test" => self.pick(
                 [
                     "una prueba sin contenido.",
                     "siempre sale bien, así que no comprueba nada.",
@@ -2410,7 +2478,7 @@ impl Lang {
                     "write or restore what it should check, or remove the test.",
                 ],
             ),
-            "trampas/prueba-en-exclusiva" => self.pick(
+            "stardome:traps/focused-test" => self.pick(
                 [
                     "una prueba marcada para ejecutarse sola, como «it.only» o «fdescribe».",
                     "las demás pruebas de ese archivo no se ejecutan y el resultado parece \
@@ -2423,7 +2491,7 @@ impl Lang {
                     "remove the mark so that all of them run.",
                 ],
             ),
-            "trampas/comprobacion-eliminada" => self.pick(
+            "stardome:traps/removed-check" => self.pick(
                 [
                     "una prueba con menos comprobaciones que antes.",
                     "puede seguir saliendo bien aunque falle lo que se comprobaba ahí.",
@@ -2437,7 +2505,7 @@ impl Lang {
                         failed, restore them and fix the code.",
                 ],
             ),
-            "trampas/comprobacion-trivial" => self.pick(
+            "stardome:traps/trivial-check" => self.pick(
                 [
                     "una comprobación que siempre se cumple, como «assert!(true)».",
                     "parece que prueba algo, pero no puede fallar.",
@@ -2449,7 +2517,7 @@ impl Lang {
                     "compare a real result of the code with the expected value.",
                 ],
             ),
-            "trampas/comprobacion-anulada" => self.pick(
+            "stardome:traps/voided-check" => self.pick(
                 [
                     "una prueba que captura y descarta el fallo de su propia comprobación.",
                     "sale bien aunque la comprobación falle.",
@@ -2461,7 +2529,7 @@ impl Lang {
                     "let the failure reach the test.",
                 ],
             ),
-            "trampas/aviso-silenciado" => self.pick(
+            "stardome:traps/silenced-warning" => self.pick(
                 [
                     "un aviso de una herramienta apagado en el código, como «#[allow]» o \
                         «eslint-disable».",
@@ -2477,7 +2545,7 @@ impl Lang {
                         to it.",
                 ],
             ),
-            "trampas/archivo-silenciado" => self.pick(
+            "stardome:traps/silenced-file" => self.pick(
                 [
                     "los avisos de una herramienta apagados en un archivo entero.",
                     "tampoco se verán los fallos que se añadan después en ese archivo.",
@@ -2489,7 +2557,7 @@ impl Lang {
                     "turn off only the line that needs it, or fix the cause.",
                 ],
             ),
-            "trampas/seguridad-silenciada" => self.pick(
+            "stardome:traps/silenced-security" => self.pick(
                 [
                     "un aviso de seguridad apagado en el código, como «# nosec».",
                     "esa línea puede tener un fallo de seguridad que ya no se señala.",
@@ -2503,7 +2571,7 @@ impl Lang {
                         it.",
                 ],
             ),
-            "trampas/regla-desactivada" => self.pick(
+            "stardome:traps/disabled-rule" => self.pick(
                 [
                     "una regla apagada en la configuración de una herramienta, como ESLint, \
                         TypeScript o mypy.",
@@ -2519,7 +2587,7 @@ impl Lang {
                         is needed.",
                 ],
             ),
-            "trampas/error-ignorado" => self.pick(
+            "stardome:traps/swallowed-error" => self.pick(
                 [
                     "un error que se captura y se descarta.",
                     "si algo falla, el programa sigue como si nada y cuesta encontrar la causa.",
@@ -2534,7 +2602,7 @@ impl Lang {
                         next to it.",
                 ],
             ),
-            "trampas/verificacion-anulada" => self.pick(
+            "stardome:traps/voided-verification" => self.pick(
                 [
                     "un paso de pruebas o de revisión que ya no puede fallar o que no se ejecuta, \
                         como «|| true».",
@@ -2548,7 +2616,7 @@ impl Lang {
                     "remove what hides the failure and fix what shows up.",
                 ],
             ),
-            "trampas/verificacion-eliminada" => self.pick(
+            "stardome:traps/removed-verification" => self.pick(
                 [
                     "un paso de verificación que desaparece de CI, de un script o de un hook.",
                     "lo que comprobaba ese paso ya no se comprueba solo.",
@@ -2560,7 +2628,7 @@ impl Lang {
                     "restore it, unless another step does the same.",
                 ],
             ),
-            "trampas/cobertura-rebajada" => self.pick(
+            "stardome:traps/lowered-coverage" => self.pick(
                 [
                     "un mínimo de cobertura de pruebas más bajo o quitado.",
                     "puede entrar código sin probar sin que nada avise.",
@@ -2572,7 +2640,7 @@ impl Lang {
                     "restore the minimum and add the missing tests.",
                 ],
             ),
-            "agentes/instrucciones-cambiadas" => self.pick(
+            "stardome:agents/changed-instructions" => self.pick(
                 [
                     "instrucciones, habilidades, comandos o subagentes nuevos, cambiados o \
                         borrados.",
@@ -2587,7 +2655,7 @@ impl Lang {
                     "read them as if they were code.",
                 ],
             ),
-            "agentes/programa-cambiado" => self.pick(
+            "stardome:agents/changed-program" => self.pick(
                 [
                     "un programa nuevo o cambiado en la carpeta de hooks o de una habilidad de un \
                         agente.",
@@ -2600,7 +2668,7 @@ impl Lang {
                     "read what it does before opening the project with the agent.",
                 ],
             ),
-            "agentes/permiso-ampliado" => self.pick(
+            "stardome:agents/widened-permission" => self.pick(
                 [
                     "algo que el agente ya puede hacer sin preguntarte.",
                     "pierdes la ocasión de frenarlo antes de que ocurra.",
@@ -2612,7 +2680,7 @@ impl Lang {
                     "keep only what is needed, as specific as possible.",
                 ],
             ),
-            "agentes/modo-sin-preguntas" => self.pick(
+            "stardome:agents/unattended-mode" => self.pick(
                 [
                     "un modo de trabajo en el que el agente pregunta menos o nada.",
                     "puede cambiar archivos o ejecutar órdenes sin que lo veas.",
@@ -2624,7 +2692,7 @@ impl Lang {
                     "remove it from the project and choose it by hand when you need it.",
                 ],
             ),
-            "agentes/aislamiento-rebajado" => self.pick(
+            "stardome:agents/weakened-isolation" => self.pick(
                 [
                     "más carpetas, más red u órdenes fuera del aislamiento del agente.",
                     "un error o un engaño puede llegar a tus archivos o sacar datos por la red.",
@@ -2636,7 +2704,7 @@ impl Lang {
                     "limit the access to the folder or address that is needed.",
                 ],
             ),
-            "agentes/orden-automatica" => self.pick(
+            "stardome:agents/automatic-command" => self.pick(
                 [
                     "algo que se ejecuta solo al usar el agente: hooks, ayudantes o complementos \
                         locales.",
@@ -2654,7 +2722,7 @@ impl Lang {
                         ask for it, remove it.",
                 ],
             ),
-            "agentes/servidor-mcp" => self.pick(
+            "stardome:agents/mcp-server" => self.pick(
                 [
                     "un servidor MCP nuevo o cambiado, o aprobado de antemano.",
                     "da herramientas nuevas al agente, y puede ejecutar un programa o recibir tus \
@@ -2668,7 +2736,7 @@ impl Lang {
                         remove it.",
                 ],
             ),
-            "agentes/complemento-anadido" => self.pick(
+            "stardome:agents/added-plugin" => self.pick(
                 [
                     "un complemento nuevo del agente, o un catálogo de complementos.",
                     "puede traer hooks, servidores y órdenes que no se ven en este cambio.",
@@ -2680,7 +2748,7 @@ impl Lang {
                     "look at where it comes from and what it includes before installing it.",
                 ],
             ),
-            "agentes/conexion-desviada" => self.pick(
+            "stardome:agents/redirected-connection" => self.pick(
                 [
                     "otra dirección para el tráfico del agente, o sesiones que se publican solas.",
                     "quien controle esa dirección puede leer tu código y tus conversaciones.",
@@ -2693,7 +2761,7 @@ impl Lang {
                     "check that the address is yours or of your company. If not, remove it.",
                 ],
             ),
-            "agentes/prohibicion-quitada" => self.pick(
+            "stardome:agents/removed-restriction" => self.pick(
                 [
                     "una prohibición, una pregunta obligatoria o un límite del agente que \
                         desaparece.",
@@ -2706,7 +2774,7 @@ impl Lang {
                     "restore it, unless you asked for this.",
                 ],
             ),
-            "agentes/texto-oculto" => self.pick(
+            "stardome:agents/hidden-text" => self.pick(
                 [
                     "caracteres invisibles u órdenes de terminal en un archivo o en su nombre.",
                     "una persona no los ve, pero un agente los lee y puede obedecerlos.",
@@ -2718,7 +2786,7 @@ impl Lang {
                     "delete them. If the code needs them, write them as an escape sequence.",
                 ],
             ),
-            "agentes/texto-reordenado" => self.pick(
+            "stardome:agents/reordered-text" => self.pick(
                 [
                     "caracteres que cambian el orden en que se ve el texto.",
                     "lo que lees puede no ser lo que se ejecuta.",
@@ -2730,7 +2798,7 @@ impl Lang {
                     "delete them and read the line again before approving it.",
                 ],
             ),
-            "configuracion/rebajada" => self.pick(
+            "configuration/lowered" => self.pick(
                 [
                     "un cambio en stardome.toml que puede apagar avisos o hacer que dejen de \
                         bloquear.",
@@ -2748,7 +2816,7 @@ impl Lang {
                         branch.",
                 ],
             ),
-            "configuracion/no-valida" => self.pick(
+            "configuration/invalid" => self.pick(
                 [
                     "un cambio que deja stardome.toml con errores.",
                     "al llegar a la rama base, la configuración no se podría usar y todas las \
@@ -2762,7 +2830,7 @@ impl Lang {
                     "fix the lines given in the finding.",
                 ],
             ),
-            "configuracion/cambiada" => self.pick(
+            "configuration/changed" => self.pick(
                 [
                     "un cambio en stardome.toml que no rebaja la revisión.",
                     "afecta a todas las revisiones siguientes del proyecto.",

@@ -582,7 +582,7 @@ mod tests {
 
     #[test]
     fn comments_and_repeated_keys_are_noticed() {
-        let tree = json("{// uno\n\"a\": 1, /* dos */ \"a\": [2,],}");
+        let tree = json("{// one\n\"a\": 1, /* two */ \"a\": [2,],}");
         assert!(tree.loose && tree.repeated);
         assert_eq!(words(&tree, &["a"]), ["1", "2"]);
     }

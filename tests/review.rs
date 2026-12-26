@@ -44,7 +44,7 @@ fn a_failed_module_is_never_clean_and_does_not_stop_the_rest() {
     let project = Project::with(&[("a.txt", "a\n")]);
     project.write("b.txt", "b\n");
     let failures: [(Review, &str); 3] = [
-        (|| Err("\u{1b}[2Jsin permiso".into()), "ha fallado (\\u{1b}[2Jsin permiso)"),
+        (|| Err("\u{1b}[2Jno permission".into()), "ha fallado (\\u{1b}[2Jno permission)"),
         (|| panic!("boom"), "error interno"),
         (
             || {
@@ -108,7 +108,7 @@ fn the_fingerprint_survives_moves_and_tells_twins_apart() {
     assert_eq!(prints(&project, &[], &secrets()), first);
     project.git(&["mv", "a.txt", "b.txt"]);
     assert_eq!(prints(&project, &["--changes"], &secrets()), first);
-    project.write("b.txt", "SECRET\nSECRET y otra cosa\n");
+    project.write("b.txt", "SECRET\nSECRET and more\n");
     let changed = prints(&project, &[], &secrets());
     assert_eq!(changed[0], first[0]);
     assert!(!first.contains(&changed[1]));

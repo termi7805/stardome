@@ -97,7 +97,12 @@ pub fn run(
     limits: &Limits,
     console: &mut Console,
 ) -> u8 {
-    match execute(args, folder, modules, limits, console) {
+    let impostor = modules.iter().find(|module| config::is_impostor(module.name()));
+    let done = match impostor {
+        Some(module) => Err(Problem::ReservedName(module.name().to_string())),
+        None => execute(args, folder, modules, limits, console),
+    };
+    match done {
         Ok(code) => code,
         Err(problem) => {
             let _ = writeln!(console.err, "stardome: {}", console.lang.problem(&problem));

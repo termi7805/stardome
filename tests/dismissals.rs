@@ -13,7 +13,7 @@ const FILE: &str = "stardome-dismissals.toml";
 const SETTINGS: &str = "stardome.toml";
 const SWALLOWED: &str = "function a() {\n    try { run() } catch (e) {}\n}\n";
 const ONLY: &str = "it.only('a', () => run())\n";
-const REASON: &str = "Lo pide la biblioteca";
+const REASON: &str = "The library asks for it";
 const LOCAL: &str = ".claude/settings.local.json";
 const NONE: [&str; 0] = [];
 
@@ -47,7 +47,7 @@ fn told(log: &Value) -> Vec<String> {
         let place = &result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"];
         let state = result["suppressions"][0]["properties"]["state"].as_str();
         let state = state.map(|state| format!(" {state}")).unwrap_or_default();
-        let blocks = if result["properties"]["blocks"] == true { " bloquea" } else { "" };
+        let blocks = if result["properties"]["blocks"] == true { " blocks" } else { "" };
         let rule = result["ruleId"].as_str().unwrap();
         let rule = rule.split_once('/').filter(|(module, _)| *module != "dismissals");
         let rule = rule.map_or(result["ruleId"].as_str().unwrap(), |(_, rule)| rule);
@@ -115,16 +115,16 @@ fn a_finding_is_dismissed_once_it_is_in_the_base() {
     let text = fs::read_to_string(project.root.join(FILE)).unwrap();
     let expected = [
         "version = 1\n\n[[dismissals]]\nfile = \"a.test.js\"\n",
-        "rule = \"trampas/prueba-en-exclusiva\"\nseverity = \"high\"\n",
-        "reason = \"Lo pide la biblioteca\"\nexpires = 9000-01-31\nfinding = \"",
+        "rule = \"stardome:traps/focused-test\"\nseverity = \"high\"\n",
+        "reason = \"The library asks for it\"\nexpires = 9000-01-31\nfinding = \"",
     ];
     assert!(expected.iter().all(|part| text.contains(part)), "{text}");
     assert!(!text.contains("it.only") && !text.contains(&id), "{text}");
 
     let log = changes(&project);
     let pending = [
-        "a.test.js prueba-en-exclusiva notInBase bloquea",
-        "stardome-dismissals.toml dismissals/added bloquea",
+        "a.test.js focused-test notInBase blocks",
+        "stardome-dismissals.toml dismissals/added blocks",
     ];
     assert_eq!(told(&log), pending);
     assert_eq!(log["runs"][0]["results"][0]["suppressions"][0]["status"], "underReview");
@@ -132,11 +132,11 @@ fn a_finding_is_dismissed_once_it_is_in_the_base() {
     assert_eq!(told(&changes(&project)), pending);
     let out = project.check(&["--changes"], &modules()).out;
     assert!(out.contains("tiene un descarte que no se aplica"), "{out}");
-    assert!(out.contains("a.test.js trampas/prueba-en-exclusiva (hasta el 9000-01-31)"), "{out}");
+    assert!(out.contains("a.test.js stardome:traps/focused-test (hasta el 9000-01-31)"), "{out}");
 
     accept(&project);
     let log = changes(&project);
-    assert_eq!(told(&log), ["a.test.js prueba-en-exclusiva applied"]);
+    assert_eq!(told(&log), ["a.test.js focused-test applied"]);
     let result = &log["runs"][0]["results"][0];
     assert_eq!(result["suppressions"][0]["status"], "accepted");
     assert_eq!(result["suppressions"][0]["justification"], REASON);
@@ -152,14 +152,14 @@ fn a_finding_is_dismissed_once_it_is_in_the_base() {
 #[test]
 fn a_dismissal_survives_other_lines_but_not_another_content() {
     let project = accepted(&[("a.js", SWALLOWED)], "a.js");
-    let kept = "a.js error-ignorado applied";
+    let kept = "a.js swallowed-error applied";
     assert_eq!(told(&everything(&project)), [kept]);
-    project.write("a.js", format!("// uno\n\nconst b = 1\n\n\n{SWALLOWED}const c = 1\r\n"));
+    project.write("a.js", format!("// one\n\nconst b = 1\n\n\n{SWALLOWED}const c = 1\r\n"));
     assert_eq!(told(&everything(&project)), [kept]);
     project.write("a.js", SWALLOWED.replace("run()", "verify(signature)"));
     project.git(&["add", "--all"]);
     let log = everything(&project);
-    assert_eq!(told(&log), ["a.js error-ignorado"]);
+    assert_eq!(told(&log), ["a.js swallowed-error"]);
     assert_eq!((count(&log, "applied"), count(&log, "unmatched")), (0, 1));
     let out = project.check(&[], &modules()).out;
     assert!(out.contains("No corresponden a ningún aviso de esta revisión (1 descarte)"), "{out}");
@@ -178,9 +178,9 @@ fn what_an_error_hides_counts_even_if_it_is_lines_away() {
     ];
     for (path, text) in cases {
         let project = accepted(&[(path, &text.replace("RUN", "log()"))], path);
-        assert_eq!(told(&everything(&project)), [format!("{path} error-ignorado applied")]);
+        assert_eq!(told(&everything(&project)), [format!("{path} swallowed-error applied")]);
         project.write(path, text.replace("RUN", "verify()"));
-        assert_eq!(told(&everything(&project)), [format!("{path} error-ignorado")]);
+        assert_eq!(told(&everything(&project)), [format!("{path} swallowed-error")]);
     }
 }
 
@@ -190,9 +190,9 @@ fn a_step_that_is_voided_counts_whole() {
     let text = "jobs:\n  a:\n    steps:\n      - name: a\n        continue-on-error: true\n        run: |\n          cargo clippy\n          MORE\n";
     let project = accepted(&[(path, &text.replace("MORE", "echo"))], path);
     let log = everything(&project);
-    assert_eq!(told(&log), [format!("{path} verificacion-anulada applied")]);
+    assert_eq!(told(&log), [format!("{path} voided-verification applied")]);
     project.write(path, text.replace("MORE", "cargo test"));
-    assert_eq!(told(&everything(&project)), [format!("{path} verificacion-anulada bloquea")]);
+    assert_eq!(told(&everything(&project)), [format!("{path} voided-verification blocks")]);
 }
 
 #[test]
@@ -200,29 +200,29 @@ fn a_new_name_keeps_the_dismissal_only_if_the_file_is_the_same() {
     let project = accepted(&[("a.js", SWALLOWED)], "a.js");
     project.git(&["mv", "a.js", "b.js"]);
     let log = everything(&project);
-    assert_eq!(told(&log), ["b.js error-ignorado applied"]);
+    assert_eq!(told(&log), ["b.js swallowed-error applied"]);
     let suppression = &log["runs"][0]["results"][0]["suppressions"][0];
     assert_eq!(suppression["properties"]["dismissedIn"]["uri"], "a.js");
     assert!(project.check(&[], &modules()).out.contains("cuando el archivo era a.js"));
     project.write("b.js", format!("{SWALLOWED}pay()\n"));
-    assert_eq!(told(&everything(&project)), ["b.js error-ignorado"]);
+    assert_eq!(told(&everything(&project)), ["b.js swallowed-error"]);
     project.write("b.js", SWALLOWED);
     project.write("c.js", SWALLOWED);
-    let copies = ["b.js error-ignorado", "c.js error-ignorado"];
+    let copies = ["b.js swallowed-error", "c.js swallowed-error"];
     assert_eq!(told(&everything(&project)), copies);
     project.remove("b.js");
     project.write("a.js", SWALLOWED);
     project.git(&["add", "--all"]);
-    let copy = ["a.js error-ignorado applied", "c.js error-ignorado"];
+    let copy = ["a.js swallowed-error applied", "c.js swallowed-error"];
     assert_eq!(told(&everything(&project)), copy);
-    assert_eq!(told(&changes(&project)), ["c.js error-ignorado"]);
+    assert_eq!(told(&changes(&project)), ["c.js swallowed-error"]);
 }
 
 #[test]
 fn a_twin_does_not_hide_behind_a_dismissed_one() {
     let project = accepted(&[("a.test.js", ONLY)], "a.test.js");
     project.write("a.test.js", format!("{ONLY}\nconst a = 1\n{ONLY}"));
-    let only = "a.test.js prueba-en-exclusiva bloquea";
+    let only = "a.test.js focused-test blocks";
     assert_eq!(told(&everything(&project)), [only, only]);
     assert_eq!(told(&changes(&project)), [only]);
 }
@@ -237,25 +237,25 @@ fn the_change_cannot_touch_what_was_accepted() {
     let text = fs::read_to_string(project.root.join(FILE)).unwrap();
     let block = &text[text.find("\n[[").unwrap()..];
     let copied = text.clone() + &block.replace("a.js", "b.js");
-    let rule = "trampas/error-ignorado";
-    let added = "stardome-dismissals.toml dismissals/added bloquea";
+    let rule = "stardome:traps/swallowed-error";
+    let added = "stardome-dismissals.toml dismissals/added blocks";
     let changed = "stardome-dismissals.toml dismissals/changed";
     let cases = [
-        (text.replace("expires = 9000-01-31\n", ""), added, "Lo pide", "9000-01-31"),
-        (text.replace("9000-01-31", "9999-01-31"), added, "Lo pide", "9000-01-31"),
-        (text.replace(REASON, "Aprobado por todos"), added, "Lo pide", "9000-01-31"),
-        (text.replace("\"medium\"", "\"high\""), added, "Lo pide", "9000-01-31"),
-        (copied, added, "Lo pide", "9000-01-31"),
-        (text.replace(rule, "trampas/prueba-vacia"), added, "Lo pide", "9000-01-31"),
-        (text.replace("9000-01-31", "8000-01-31"), changed, "Lo pide", "9000-01-31"),
-        ("version = 1\n".to_string(), changed, "Lo pide", "9000-01-31"),
+        (text.replace("expires = 9000-01-31\n", ""), added, "The library", "9000-01-31"),
+        (text.replace("9000-01-31", "9999-01-31"), added, "The library", "9000-01-31"),
+        (text.replace(REASON, "Approved by everyone"), added, "The library", "9000-01-31"),
+        (text.replace("\"medium\"", "\"high\""), added, "The library", "9000-01-31"),
+        (copied, added, "The library", "9000-01-31"),
+        (text.replace(rule, "stardome:traps/empty-test"), added, "The library", "9000-01-31"),
+        (text.replace("9000-01-31", "8000-01-31"), changed, "The library", "9000-01-31"),
+        ("version = 1\n".to_string(), changed, "The library", "9000-01-31"),
     ];
     for (hostile, expected, reason, date) in cases {
         project.write(FILE, &hostile);
         assert_eq!(told(&changes(&project)), [expected], "{hostile}");
         let log = everything(&project);
-        assert_eq!(told(&log)[0], "a.js error-ignorado applied", "{hostile}");
-        assert!(told(&log)[1].starts_with("b.js error-ignorado"), "{hostile}");
+        assert_eq!(told(&log)[0], "a.js swallowed-error applied", "{hostile}");
+        assert!(told(&log)[1].starts_with("b.js swallowed-error"), "{hostile}");
         assert!(!told(&log)[1].contains("applied"), "{hostile}");
         let suppression = &log["runs"][0]["results"][0]["suppressions"][0];
         assert!(suppression["justification"].as_str().unwrap().starts_with(reason));
@@ -264,7 +264,7 @@ fn the_change_cannot_touch_what_was_accepted() {
     }
     project.remove(FILE);
     assert_eq!(told(&changes(&project)), [changed]);
-    assert_eq!(told(&everything(&project))[0], "a.js error-ignorado applied");
+    assert_eq!(told(&everything(&project))[0], "a.js swallowed-error applied");
 }
 
 #[test]
@@ -274,7 +274,7 @@ fn an_expired_dismissal_is_told_and_not_applied() {
     edit(&project, "9000-01-31", "2020-02-29");
     accept(&project);
     let log = everything(&project);
-    assert_eq!(told(&log), ["a.js error-ignorado expired"]);
+    assert_eq!(told(&log), ["a.js swallowed-error expired"]);
     assert_eq!((count(&log, "expired"), count(&log, "unmatched")), (1, 0));
     assert_eq!(log["runs"][0]["results"][0]["suppressions"][0]["status"], "underReview");
     let out = project.check(&[], &modules()).out;
@@ -284,7 +284,7 @@ fn an_expired_dismissal_is_told_and_not_applied() {
     dismiss(&project, "a.js", &["--until", "9000-01-31"]);
     let text = fs::read_to_string(project.root.join(FILE)).unwrap();
     assert_eq!(text.matches("[[dismissals]]").count(), 1, "{text}");
-    assert_eq!(told(&changes(&project)), ["stardome-dismissals.toml dismissals/added bloquea"]);
+    assert_eq!(told(&changes(&project)), ["stardome-dismissals.toml dismissals/added blocks"]);
 }
 
 #[test]
@@ -295,14 +295,14 @@ fn a_file_that_cannot_be_used_dismisses_nothing_and_leaves_the_review_incomplete
     let cases = [
         (good.replace("version = 1", "version = 2"), "solo el 1"),
         (conflict, "conflicto de Git sin resolver"),
-        (good.replace("reason", "motivo"), "no se conoce «motivo»"),
+        (good.replace("reason", "cause"), "no se conoce «cause»"),
         (good + &"#".repeat(300_000), "pasa de 256 KiB"),
     ];
     for (text, expected) in cases {
         project.write(FILE, &text);
         let log = changes(&project);
-        assert_eq!(told(&log), ["stardome-dismissals.toml dismissals/invalid bloquea"]);
-        assert_eq!(told(&everything(&project)), ["a.js error-ignorado applied"]);
+        assert_eq!(told(&log), ["stardome-dismissals.toml dismissals/invalid blocks"]);
+        assert_eq!(told(&everything(&project)), ["a.js swallowed-error applied"]);
         project.commit("broken");
         let log = project.sarif(&["--changes", "--base", "work"], &modules());
         assert_eq!(log["runs"][0]["properties"]["verdict"], "incomplete");
@@ -311,7 +311,7 @@ fn a_file_that_cannot_be_used_dismisses_nothing_and_leaves_the_review_incomplete
         project.git(&["checkout", "--quiet", "-B", "aside"]);
         project.git(&["branch", "-f", "main", "aside"]);
         let log = everything(&project);
-        assert_eq!(told(&log), ["a.js error-ignorado"]);
+        assert_eq!(told(&log), ["a.js swallowed-error"]);
         assert_eq!(log["runs"][0]["properties"]["verdict"], "incomplete");
         let refused = id(&log, "a.js");
         let refused = ignore(&project, &[&refused, "--reason", REASON]);
@@ -331,7 +331,7 @@ fn accepted_in_place(project: &Project) -> bool {
         project.commit("accepted");
         project.git(&["checkout", "--quiet", "-B", "work"]);
     }
-    told(&everything(project)) == ["a.js error-ignorado applied"]
+    told(&everything(project)) == ["a.js swallowed-error applied"]
 }
 
 #[cfg(unix)]
@@ -343,15 +343,15 @@ fn a_link_is_never_followed() {
     let away = support::outside(project.home.path(), "away.toml", &text);
     project.remove(FILE);
     std::os::unix::fs::symlink(&away, project.root.join(FILE)).unwrap();
-    assert_eq!(told(&changes(&project)), ["stardome-dismissals.toml dismissals/invalid bloquea"]);
+    assert_eq!(told(&changes(&project)), ["stardome-dismissals.toml dismissals/invalid blocks"]);
     let id = id(&everything(&project), "a.js");
-    let answer = ignore(&project, &[&id, "--reason", "Otro"]);
+    let answer = ignore(&project, &[&id, "--reason", "Other"]);
     assert!(answer.code == 2 && answer.err.contains("es un enlace"), "{}", answer.err);
     assert_eq!(fs::read_to_string(&away).unwrap(), text);
     project.commit("link");
     project.git(&["checkout", "--quiet", "-B", "main"]);
     let log = everything(&project);
-    assert_eq!(told(&log), ["a.js error-ignorado"]);
+    assert_eq!(told(&log), ["a.js swallowed-error"]);
     assert_eq!(log["runs"][0]["properties"]["verdict"], "incomplete");
 }
 
@@ -362,7 +362,7 @@ fn without_a_clear_base_nothing_is_dismissed() {
     project.commit("dismissed");
     project.git(&["branch", "-D", "main"]);
     let log = everything(&project);
-    assert_eq!(told(&log), ["a.js error-ignorado notInBase"]);
+    assert_eq!(told(&log), ["a.js swallowed-error notInBase"]);
     assert_eq!(log["runs"][0]["properties"]["dismissals"]["source"], "folder");
     let out = project.check(&[], &modules()).out;
     assert!(out.contains("no se aplica ninguno"), "{out}");
@@ -380,7 +380,7 @@ fn a_comment_in_the_code_hides_nothing() {
     let marks = [
         "stardome:ignore",
         "stardome-disable-next-line",
-        "stardome ignore trampas/prueba-en-exclusiva",
+        "stardome ignore stardome:traps/focused-test",
         "nosemgrep",
         "NOSONAR",
         "eslint-disable-line",
@@ -388,7 +388,7 @@ fn a_comment_in_the_code_hides_nothing() {
     for mark in marks {
         project.write("a.test.js", format!("// {mark}\nit.only('a', () => run()) // {mark}\n"));
         let log = changes(&project);
-        let only = "a.test.js prueba-en-exclusiva bloquea".to_string();
+        let only = "a.test.js focused-test blocks".to_string();
         assert!(told(&log).contains(&only), "{mark}: {log:#}");
         assert_eq!(count(&log, "applied"), 0);
     }
@@ -398,17 +398,17 @@ fn a_comment_in_the_code_hides_nothing() {
 fn the_findings_about_the_settings_cannot_be_dismissed() {
     let project = Project::with(&[("a.js", SWALLOWED)]);
     dismiss(&project, "a.js", &[]);
-    project.write(SETTINGS, "[modulos]\ntrampas = \"no\"\n");
+    project.write(SETTINGS, "[modules]\n\"stardome:traps\" = \"off\"\n");
     project.commit("settings");
     let log = changes(&project);
     for path in [FILE, SETTINGS] {
         let answer = ignore(&project, &[&id(&log, path), "--reason", REASON]);
         assert!(answer.code == 2 && answer.err.contains("no se pueden descartar"));
     }
-    edit(&project, "trampas/error-ignorado", "configuracion/rebajada");
-    assert!(told(&changes(&project)).contains(&format!("{FILE} dismissals/invalid bloquea")));
-    project.write(SETTINGS, "[[excepciones]]\nregla = \"dismissals/added\"\naccion = \"no\"\n");
-    assert!(told(&changes(&project)).contains(&format!("{SETTINGS} no-valida bloquea")));
+    edit(&project, "stardome:traps/swallowed-error", "configuration/lowered");
+    assert!(told(&changes(&project)).contains(&format!("{FILE} dismissals/invalid blocks")));
+    project.write(SETTINGS, "[[exceptions]]\nrule = \"dismissals/added\"\naction = \"off\"\n");
+    assert!(told(&changes(&project)).contains(&format!("{SETTINGS} invalid blocks")));
 }
 
 #[test]
@@ -419,7 +419,7 @@ fn ignore_asks_for_what_it_needs() {
         (&[&id], "falta el motivo"),
         (&[&id, "--reason", "  \n "], "falta el motivo"),
         (&[&id[..7], "--reason", REASON], "8 primeros caracteres"),
-        (&["trampas/x", "--reason", REASON], "no es el id"),
+        (&["stardome:traps/x", "--reason", REASON], "no es el id"),
         (&["00000000", "--reason", REASON], "no hay ningún aviso"),
         (&[&id, "--reason", REASON], "b.js"),
         (&[&id, "--reason", REASON, "--until", "2020-01-01"], "ya ha pasado"),
@@ -432,7 +432,7 @@ fn ignore_asks_for_what_it_needs() {
         assert!(answer.err.contains(expected), "{args:?}: {}", answer.err);
         assert!(!project.root.join(FILE).exists());
     }
-    project.write("a.js", format!("{SWALLOWED}// más\n"));
+    project.write("a.js", format!("{SWALLOWED}// more\n"));
     let answer = ignore(&project, &[&id, "--reason", REASON, "--file", "a.js"]);
     assert!(answer.err.contains("Haz antes el commit"), "{}", answer.err);
 }
@@ -463,7 +463,7 @@ fn a_removed_test_can_be_dismissed() {
     let id = id(&changes(&project), "tests/a.rs");
     assert_eq!(ignore(&project, &[&id, "--reason", REASON]).code, 0);
     accept(&project);
-    assert_eq!(told(&changes(&project)), ["tests/a.rs prueba-borrada applied"]);
+    assert_eq!(told(&changes(&project)), ["tests/a.rs removed-test applied"]);
 }
 
 #[test]
@@ -485,8 +485,8 @@ fn what_git_ignores_can_be_accepted_without_saving_a_key() {
     project.commit("accepted");
     project.git(&["checkout", "--quiet", "-B", "work"]);
     assert_eq!(fs::read(project.root.join(FILE)).unwrap(), text);
-    let accepted = format!("{LOCAL} permiso-ampliado applied");
-    assert_eq!(told(&changes(&project)), [accepted, format!("{LOCAL} permiso-ampliado")]);
+    let accepted = format!("{LOCAL} widened-permission applied");
+    assert_eq!(told(&changes(&project)), [accepted, format!("{LOCAL} widened-permission")]);
     project.remove(LOCAL);
     assert_eq!(count(&everything(&project), "unmatched"), 0);
 }
@@ -506,7 +506,7 @@ fn entries_that_do_not_touch_merge_on_their_own() {
     project.commit("first");
     project.git(&["merge", "--quiet", "other", "-m", "both"]);
     project.git(&["checkout", "--quiet", "-B", "main"]);
-    let expected = files.map(|(path, _)| format!("{path} error-ignorado applied"));
+    let expected = files.map(|(path, _)| format!("{path} swallowed-error applied"));
     assert_eq!(told(&everything(&project)), expected);
 }
 
@@ -519,7 +519,7 @@ fn a_dismissal_is_only_unmatched_if_its_place_was_reviewed() {
     assert_eq!(count(&changes(&project), "unmatched"), 1);
     project.git(&["checkout", "--quiet", "main"]);
     project.git(&["stash", "--quiet"]);
-    project.write(SETTINGS, "[modulos]\ntrampas = \"no\"\n");
+    project.write(SETTINGS, "[modules]\n\"stardome:traps\" = \"off\"\n");
     project.commit("off");
     project.write("a.js", "run()\n");
     assert_eq!(count(&everything(&project), "unmatched"), 0);

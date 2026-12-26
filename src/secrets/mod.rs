@@ -16,7 +16,7 @@ use crate::texts::Lang;
 pub use tool::{Missing, VERSION};
 use tool::{Toolbox, quiet};
 
-pub const NAME: &str = "claves";
+pub const NAME: &str = "stardome:secrets";
 const MOST_FINDINGS: usize = 1000;
 const LONGEST_OUTPUT: usize = 64 << 20;
 const OPTIONS: [&str; 12] = [
@@ -46,7 +46,7 @@ const ARCHIVES: [&[u8]; 6] = [
     b"\x28\xb5\x2f\xfd",
 ];
 
-const RULES: [&str; 2] = ["claves/clave-en-codigo", "claves/posible-clave"];
+const RULES: [&str; 2] = ["stardome:secrets/hardcoded-secret", "stardome:secrets/possible-secret"];
 
 pub struct Secrets {
     lang: Lang,

@@ -1,12 +1,12 @@
-# Esquema de SARIF 2.1.0
+# SARIF 2.1.0 schema
 
-`sarif-schema-2.1.0.json` es una copia sin cambios del esquema oficial de OASIS y solo se usa en las pruebas. Pertenece a:
+`sarif-schema-2.1.0.json` is an unmodified copy of the official OASIS schema, used only in the tests. It belongs to:
 
 Static Analysis Results Interchange Format (SARIF) Version 2.1.0 Plus Errata 01. Edited by Michael C. Fanning and Laurence J. Golding. 28 August 2023. OASIS Standard incorporating Approved Errata. https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/sarif-v2.1.0-errata01-os-complete.html
 
-Origen: https://github.com/oasis-tcs/sarif-spec/blob/main/sarif-2.1/schema/sarif-schema-2.1.0.json
+Source: https://github.com/oasis-tcs/sarif-spec/blob/main/sarif-2.1/schema/sarif-schema-2.1.0.json
 
-Este es el aviso con el que OASIS permite copiarlo:
+This is the notice under which OASIS allows copying it:
 
 ## Notices
 

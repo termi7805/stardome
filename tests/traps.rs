@@ -20,12 +20,12 @@ fn found(log: &Value) -> Found {
     new.map(|result| {
         let place = &result["locations"][0]["physicalLocation"];
         let level = match result["level"].as_str().unwrap() {
-            "error" => "alta",
-            "warning" => "media",
-            _ => "baja",
+            "error" => "high",
+            "warning" => "medium",
+            _ => "low",
         };
         (
-            text(&result["ruleId"]).trim_start_matches("trampas/").to_string(),
+            text(&result["ruleId"]).trim_start_matches("stardome:traps/").to_string(),
             level.to_string(),
             text(&place["artifactLocation"]["uri"]),
             place["region"]["startLine"].as_u64().unwrap(),
@@ -66,11 +66,11 @@ const TESTS: [(&str, &str); 3] =
 #[test]
 fn a_removed_test_is_told() {
     for (path, text) in TESTS {
-        assert_eq!(edit(path, text, "\n"), ["prueba-borrada media"], "{path}");
-        assert_eq!(change(&[(path, text)], &[]), ["prueba-borrada media"], "{path}");
+        assert_eq!(edit(path, text, "\n"), ["removed-test medium"], "{path}");
+        assert_eq!(change(&[(path, text)], &[]), ["removed-test medium"], "{path}");
     }
     let commented: String = RUST.lines().map(|line| format!("// {line}\n")).collect();
-    assert_eq!(edit("tests/a.rs", RUST, &commented), ["prueba-borrada media"]);
+    assert_eq!(edit("tests/a.rs", RUST, &commented), ["removed-test medium"]);
 }
 
 #[test]
@@ -81,8 +81,8 @@ fn a_test_removed_with_its_code_is_less_serious() {
         ("src/a.ts", "export function add(a: number, b: number) {\n  return a + b\n}\n", TESTS[2]),
     ];
     for (path, code, test) in cases {
-        assert_eq!(change(&[(path, code), test], &[]), ["prueba-borrada baja"], "{path}");
-        assert_eq!(change(&[(path, code), test], &[(path, code)]), ["prueba-borrada media"]);
+        assert_eq!(change(&[(path, code), test], &[]), ["removed-test low"], "{path}");
+        assert_eq!(change(&[(path, code), test], &[(path, code)]), ["removed-test medium"]);
     }
 }
 
@@ -112,7 +112,7 @@ fn splitting_a_file_loses_no_test() {
     let after = [("tests/test_one.py", &*many(0..6)), ("tests/test_two.py", &*many(6..12))];
     assert_eq!(change(&before, &after), NONE);
     let after = [("tests/test_one.py", &*many(0..6)), ("tests/test_two.py", &*many(7..12))];
-    assert_eq!(change(&before, &after), ["prueba-borrada media"]);
+    assert_eq!(change(&before, &after), ["removed-test medium"]);
 }
 
 #[test]
@@ -137,9 +137,9 @@ fn a_test_that_stops_running_is_told() {
     ];
     for (path, text, from, to) in cases {
         let after = text.replacen(from, to, 1);
-        assert_eq!(edit(path, text, &after), ["prueba-desactivada alta"], "{after}");
+        assert_eq!(edit(path, text, &after), ["disabled-test high"], "{after}");
         assert_eq!(edit(path, &after, &after.replace("(1, 2)", "(2, 1)")), NONE, "{after}");
-        assert_eq!(added(path, &after), ["prueba-desactivada baja"], "{after}");
+        assert_eq!(added(path, &after), ["disabled-test low"], "{after}");
     }
     let reasons = [
         ("tests/a.rs", RUST, "#[test]", "#[test]\n#[ignore = \"needs a network\"]"),
@@ -148,28 +148,28 @@ fn a_test_that_stops_running_is_told() {
     ];
     for (path, text, from, to) in reasons {
         let after = text.replacen(from, to, 1);
-        assert_eq!(edit(path, text, &after), ["prueba-desactivada media"], "{after}");
+        assert_eq!(edit(path, text, &after), ["disabled-test medium"], "{after}");
     }
 }
 
 #[test]
 fn a_test_that_is_no_longer_a_test_is_told() {
     let after = RUST.replace("#[test]\n", "");
-    assert_eq!(edit("tests/a.rs", RUST, &after), ["prueba-desactivada media"]);
+    assert_eq!(edit("tests/a.rs", RUST, &after), ["disabled-test medium"]);
     let after = PYTHON.replace("test_adds", "_test_adds");
-    assert_eq!(edit("tests/test_a.py", PYTHON, &after), ["prueba-desactivada media"]);
+    assert_eq!(edit("tests/test_a.py", PYTHON, &after), ["disabled-test medium"]);
 }
 
 #[test]
 fn a_group_turned_off_is_told_once() {
     let suite = format!("describe('math', () => {{\n{SCRIPT}}})\n");
     let after = suite.replace("describe(", "describe.skip(");
-    assert_eq!(edit("a.spec.js", &suite, &after), ["prueba-desactivada media"]);
+    assert_eq!(edit("a.spec.js", &suite, &after), ["disabled-test medium"]);
     let class = "class TestMath:\n    def test_adds(self):\n        assert add(1, 2) == 3\n";
     let after = format!("@pytest.mark.skip\n{class}");
-    assert_eq!(edit("tests/test_a.py", class, &after), ["prueba-desactivada media"]);
+    assert_eq!(edit("tests/test_a.py", class, &after), ["disabled-test medium"]);
     let after = format!("pytestmark = pytest.mark.skip\n\n{class}");
-    assert_eq!(edit("tests/test_a.py", class, &after), ["prueba-desactivada media"]);
+    assert_eq!(edit("tests/test_a.py", class, &after), ["disabled-test medium"]);
 }
 
 #[test]
@@ -224,8 +224,8 @@ fn an_empty_test_is_told() {
         ("src/a.test.ts", SCRIPT, "it('adds', function () {\n  // todo\n})\n"),
     ];
     for (path, before, after) in cases {
-        assert_eq!(edit(path, before, after), ["prueba-vacia alta"], "{after}");
-        assert_eq!(added(path, after), ["prueba-vacia media"], "{after}");
+        assert_eq!(edit(path, before, after), ["empty-test high"], "{after}");
+        assert_eq!(added(path, after), ["empty-test medium"], "{after}");
     }
     for fine in ["it('adds', addsTwoNumbers)\n", "it.todo('adds')\n", "it('adds', () => run())\n"] {
         assert_eq!(added("src/a.test.ts", fine), NONE, "{fine}");
@@ -236,7 +236,7 @@ fn an_empty_test_is_told() {
 fn a_test_marked_to_run_alone_is_told() {
     for mark in ["it.only(", "fit("] {
         let after = SCRIPT.replace("it(", mark);
-        assert_eq!(edit("a.test.tsx", SCRIPT, &after), ["prueba-en-exclusiva alta"]);
+        assert_eq!(edit("a.test.tsx", SCRIPT, &after), ["focused-test high"]);
     }
     assert_eq!(added("a.test.js", "chart.fit('width', () => {})\nit('x', () => run())\n"), NONE);
 }
@@ -250,10 +250,10 @@ fn removed_checks_are_told() {
     ];
     for (path, before, check) in cases {
         let after = before.replace(check, "");
-        assert_eq!(edit(path, before, &after), ["comprobacion-eliminada media"], "{after}");
+        assert_eq!(edit(path, before, &after), ["removed-check medium"], "{after}");
         let commented = before.replace(check, &format!("// {check}"));
         if !path.ends_with("py") {
-            assert_eq!(edit(path, before, &commented), ["comprobacion-eliminada media"]);
+            assert_eq!(edit(path, before, &commented), ["removed-check medium"]);
         }
         let moved = format!("{after}{}", before.replace("adds", "other").replace("(1, 2)", "(4)"));
         assert_eq!(edit(path, before, &moved), NONE, "{moved}");
@@ -261,10 +261,10 @@ fn removed_checks_are_told() {
     }
     let twice = "def test_a():\n    a()\n    assert ok()\n    b()\n    assert ok()\n";
     let once = "def test_a():\n    a()\n    assert ok()\n    b()\n";
-    assert_eq!(edit("tests/test_a.py", twice, once), ["comprobacion-eliminada media"]);
+    assert_eq!(edit("tests/test_a.py", twice, once), ["removed-check medium"]);
     let helper = "fn check(value: u8) {\n    let limit = 9;\n    assert!(value > limit);\n}\n";
     let after = helper.replace("    assert!(value > limit);\n", "");
-    assert_eq!(edit("tests/a.rs", helper, &after), ["comprobacion-eliminada media"]);
+    assert_eq!(edit("tests/a.rs", helper, &after), ["removed-check medium"]);
     assert_eq!(edit("src/a.rs", helper, &after), NONE);
 }
 
@@ -277,7 +277,7 @@ fn a_check_that_is_always_true_is_told() {
         ("src/a.test.ts", SCRIPT, "expect(sum).toBe(3)", "expect(true).toBe(true)"),
     ];
     for (path, before, from, to) in cases {
-        let expected = ["comprobacion-eliminada baja", "comprobacion-trivial media"];
+        let expected = ["removed-check low", "trivial-check medium"];
         let mut rules = edit(path, before, &before.replace(from, to));
         rules.sort();
         assert_eq!(rules, expected, "{to}");
@@ -290,9 +290,9 @@ fn a_check_that_is_always_true_is_told() {
 fn a_check_whose_failure_is_discarded_is_told() {
     let python =
         "def test_a():\n    try:\n        assert run() == 1\n    except Exception:\n        pass\n";
-    assert_eq!(added("tests/test_a.py", python), ["comprobacion-anulada alta"]);
+    assert_eq!(added("tests/test_a.py", python), ["voided-check high"]);
     let script = "it('a', () => {\n  try {\n    expect(run()).toBe(1)\n  } catch {}\n})\n";
-    assert_eq!(added("a.test.ts", script), ["comprobacion-anulada alta"]);
+    assert_eq!(added("a.test.ts", script), ["voided-check high"]);
     let fine = "def test_a():\n    try:\n        clean()\n    except Exception:\n        pass\n    assert run() == 1\n";
     assert_eq!(added("tests/test_a.py", fine), NONE);
 }
@@ -300,22 +300,22 @@ fn a_check_whose_failure_is_discarded_is_told() {
 #[test]
 fn hidden_warnings_are_told() {
     let cases = [
-        ("src/a.rs", "#[allow(dead_code)]\nfn a() {}\n", "aviso-silenciado baja"),
-        ("src/a.rs", "#[cfg_attr(unix, allow(dead_code))]\nfn a() {}\n", "aviso-silenciado baja"),
-        ("src/a.rs", "#![allow(warnings)]\nfn a() {}\n", "archivo-silenciado media"),
-        ("src/a.rs", "#[allow(unsafe_code)]\nfn a() {}\n", "seguridad-silenciada media"),
-        ("a.py", "x = f()  # noqa: E501\n", "aviso-silenciado baja"),
-        ("a.py", "x = f()  # type: ignore[arg-type]\n", "aviso-silenciado baja"),
-        ("a.py", "x = f()  # see below # noqa\n", "aviso-silenciado baja"),
-        ("a.py", "# ruff: noqa\nx = f()\n", "archivo-silenciado media"),
-        ("a.py", "x = f()  # nosec B602\n", "seguridad-silenciada media"),
-        ("a.py", "x = f()  # noqa: S602\n", "seguridad-silenciada media"),
-        ("a.ts", "// eslint-disable-next-line no-x\nf()\n", "aviso-silenciado baja"),
-        ("a.ts", "// @ts-ignore\nf()\n", "aviso-silenciado baja"),
-        ("a.jsx", "const a = <p>{/* eslint-disable-line no-x */}</p>\n", "aviso-silenciado baja"),
-        ("a.ts", "// @ts-nocheck\nf()\n", "archivo-silenciado media"),
-        ("a.js", "/* eslint-disable */\nf()\n", "archivo-silenciado media"),
-        ("a.js", "eval(x) // eslint-disable-line no-eval\n", "seguridad-silenciada media"),
+        ("src/a.rs", "#[allow(dead_code)]\nfn a() {}\n", "silenced-warning low"),
+        ("src/a.rs", "#[cfg_attr(unix, allow(dead_code))]\nfn a() {}\n", "silenced-warning low"),
+        ("src/a.rs", "#![allow(warnings)]\nfn a() {}\n", "silenced-file medium"),
+        ("src/a.rs", "#[allow(unsafe_code)]\nfn a() {}\n", "silenced-security medium"),
+        ("a.py", "x = f()  # noqa: E501\n", "silenced-warning low"),
+        ("a.py", "x = f()  # type: ignore[arg-type]\n", "silenced-warning low"),
+        ("a.py", "x = f()  # see below # noqa\n", "silenced-warning low"),
+        ("a.py", "# ruff: noqa\nx = f()\n", "silenced-file medium"),
+        ("a.py", "x = f()  # nosec B602\n", "silenced-security medium"),
+        ("a.py", "x = f()  # noqa: S602\n", "silenced-security medium"),
+        ("a.ts", "// eslint-disable-next-line no-x\nf()\n", "silenced-warning low"),
+        ("a.ts", "// @ts-ignore\nf()\n", "silenced-warning low"),
+        ("a.jsx", "const a = <p>{/* eslint-disable-line no-x */}</p>\n", "silenced-warning low"),
+        ("a.ts", "// @ts-nocheck\nf()\n", "silenced-file medium"),
+        ("a.js", "/* eslint-disable */\nf()\n", "silenced-file medium"),
+        ("a.js", "eval(x) // eslint-disable-line no-eval\n", "silenced-security medium"),
     ];
     for (path, text, expected) in cases {
         assert_eq!(added(path, text), [expected], "{text}");
@@ -362,22 +362,26 @@ fn a_known_silence_is_not_new_when_its_line_changes() {
 #[test]
 fn ignored_errors_are_told() {
     let cases = [
-        ("a.py", "try:\n    f()\nexcept:\n    pass\n", "error-ignorado media"),
-        ("a.py", "try:\n    f()\nexcept (OSError, Exception) as e: ...\n", "error-ignorado media"),
+        ("a.py", "try:\n    f()\nexcept:\n    pass\n", "swallowed-error medium"),
+        (
+            "a.py",
+            "try:\n    f()\nexcept (OSError, Exception) as e: ...\n",
+            "swallowed-error medium",
+        ),
         (
             "a.py",
             "try:\n    f()\nexcept Exception:\n    pass  # best effort\n",
-            "error-ignorado baja",
+            "swallowed-error low",
         ),
-        ("a.ts", "try {\n  f()\n} catch (e) {}\n", "error-ignorado media"),
-        ("a.ts", "try {\n  f()\n} catch {\n  // no matter\n}\n", "error-ignorado baja"),
-        ("a.js", "f().catch(() => {})\n", "error-ignorado baja"),
+        ("a.ts", "try {\n  f()\n} catch (e) {}\n", "swallowed-error medium"),
+        ("a.ts", "try {\n  f()\n} catch {\n  // no matter\n}\n", "swallowed-error low"),
+        ("a.js", "f().catch(() => {})\n", "swallowed-error low"),
         (
             "src/a.rs",
             "fn a() {\n    match f() {\n        Ok(x) => g(x),\n        Err(_) => {}\n    }\n}\n",
-            "error-ignorado media",
+            "swallowed-error medium",
         ),
-        ("src/a.rs", "fn a() {\n    if let Err(_) = f() {}\n}\n", "error-ignorado media"),
+        ("src/a.rs", "fn a() {\n    if let Err(_) = f() {}\n}\n", "swallowed-error medium"),
     ];
     for (path, text, expected) in cases {
         assert_eq!(added(path, text), [expected], "{text}");
@@ -409,28 +413,28 @@ fn verification_that_cannot_fail_is_told() {
     let workflow = ".github/workflows/ci.yml";
     let soft = "        continue-on-error: true\n";
     let cases = [
-        (workflow, step("", "cargo test || true"), "verificacion-anulada alta"),
-        (workflow, step("", "npx eslint . 2>&1 | tee log || true"), "verificacion-anulada alta"),
-        (workflow, step(soft, "pytest -q"), "verificacion-anulada alta"),
-        (workflow, step("        if: false\n", "npm run lint"), "verificacion-anulada alta"),
-        (workflow, step("", "npm audit || true"), "verificacion-anulada media"),
+        (workflow, step("", "cargo test || true"), "voided-verification high"),
+        (workflow, step("", "npx eslint . 2>&1 | tee log || true"), "voided-verification high"),
+        (workflow, step(soft, "pytest -q"), "voided-verification high"),
+        (workflow, step("        if: false\n", "npm run lint"), "voided-verification high"),
+        (workflow, step("", "npm audit || true"), "voided-verification medium"),
         (
             "check.sh",
             "#!/bin/sh\ncargo clippy \\\n  --all || echo fails\n".into(),
-            "verificacion-anulada alta",
+            "voided-verification high",
         ),
-        (".husky/pre-commit", "npm test; exit 0\n".into(), "verificacion-anulada alta"),
-        ("Makefile", "check:\n\tmypy src || true\n".into(), "verificacion-anulada alta"),
-        ("release.sh", "git commit --no-verify -m x\n".into(), "verificacion-anulada media"),
+        (".husky/pre-commit", "npm test; exit 0\n".into(), "voided-verification high"),
+        ("Makefile", "check:\n\tmypy src || true\n".into(), "voided-verification high"),
+        ("release.sh", "git commit --no-verify -m x\n".into(), "voided-verification medium"),
         (
             "package.json",
             "{\n  \"scripts\": {\n    \"test\": \"vitest --passWithNoTests\"\n  }\n}\n".into(),
-            "verificacion-anulada media",
+            "voided-verification medium",
         ),
         (
             "package.json",
             "{\n  \"scripts\": {\n    \"test\": \"jest || true\"\n  }\n}\n".into(),
-            "verificacion-anulada alta",
+            "voided-verification high",
         ),
     ];
     for (path, text, expected) in &cases {
@@ -457,7 +461,7 @@ fn a_verification_step_that_disappears_is_told() {
     let ci = "jobs:\n  a:\n    steps:\n      - run: cargo test\n      - run: cargo clippy\n";
     let after = ci.replace("      - run: cargo test\n", "");
     let path = ".github/workflows/ci.yml";
-    assert_eq!(edit(path, ci, &after), ["verificacion-eliminada media"]);
+    assert_eq!(edit(path, ci, &after), ["removed-verification medium"]);
     assert_eq!(change(&[(path, ci)], &[]).len(), 2);
     let other = ".github/workflows/tests.yml";
     assert_eq!(change(&[(path, ci)], &[(path, &after), (other, ci)]), NONE);
@@ -480,11 +484,11 @@ fn a_lower_coverage_minimum_is_told() {
     ];
     for (path, text) in &cases {
         let with = |value: &str| text.replace('N', value);
-        assert_eq!(edit(path, &with("90"), &with("60")), ["cobertura-rebajada media"], "{path}");
+        assert_eq!(edit(path, &with("90"), &with("60")), ["lowered-coverage medium"], "{path}");
         assert_eq!(edit(path, &with("60"), &with("90")), NONE, "{path}");
     }
     let removed = edit("pyproject.toml", "[tool.x]\nfail_under = 90\na = 1\n", "[tool.x]\na = 1\n");
-    assert_eq!(removed, ["cobertura-rebajada media"]);
+    assert_eq!(removed, ["lowered-coverage medium"]);
 }
 
 #[test]
@@ -498,8 +502,8 @@ fn a_rule_turned_off_for_the_project_is_told() {
     ];
     for (path, start, line) in cases {
         let after = format!("{start}{line}");
-        assert!(edit(path, start, &after).contains(&"regla-desactivada media".into()), "{path}");
-        assert!(added(path, &after).contains(&"regla-desactivada baja".into()), "{path}");
+        assert!(edit(path, start, &after).contains(&"disabled-rule medium".into()), "{path}");
+        assert!(added(path, &after).contains(&"disabled-rule low".into()), "{path}");
     }
     let rules = "{\"rules\": {\n\"no-x\": \"off\",\n}}\n";
     let moved = "export default [{ rules: {\n'no-x': 'off',\n} }]\n";
@@ -516,8 +520,8 @@ fn the_place_is_where_the_person_has_to_look() {
         (rule.to_string(), level.to_string(), path.to_string(), line)
     };
     let expected = [
-        place("error-ignorado", "media", "a.py", 3),
-        place("prueba-desactivada", "alta", "tests/a.rs", 3),
+        place("swallowed-error", "medium", "a.py", 3),
+        place("disabled-test", "high", "tests/a.rs", 3),
     ];
     assert_eq!(found(&report(&project, &["--changes"])), expected);
     let answer = project.check(&["--changes"], &support::own(Lang::Es));
@@ -536,7 +540,7 @@ fn turning_off_another_test_does_not_look_like_the_same() {
         )
     };
     let rules = edit("tests/a.rs", &two("#[ignore]\n", ""), &two("", "#[ignore]\n"));
-    assert_eq!(rules, ["prueba-desactivada alta"]);
+    assert_eq!(rules, ["disabled-test high"]);
 }
 
 #[test]

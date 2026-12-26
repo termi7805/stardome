@@ -27,9 +27,9 @@ fn told(log: &Value) -> Vec<(String, String)> {
     new.map(|result| {
         let properties = &result["properties"];
         let place = &result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"];
-        let rule = result["ruleId"].as_str().unwrap().trim_start_matches("agentes/");
-        let blocks = if properties["blocks"] == true { " bloquea" } else { "" };
-        let ignored = if properties["ignored"] == true { " ignorado" } else { "" };
+        let rule = result["ruleId"].as_str().unwrap().trim_start_matches("stardome:agents/");
+        let blocks = if properties["blocks"] == true { " blocks" } else { "" };
+        let ignored = if properties["ignored"] == true { " ignored" } else { "" };
         (place.as_str().unwrap().to_string(), format!("{rule}{ignored}{blocks}"))
     })
     .collect()
@@ -50,7 +50,7 @@ fn an_ignored_permission_is_told_every_time_and_does_not_block() {
     for args in BOTH {
         for _ in 0..2 {
             let log = report(&project, args);
-            assert_eq!(told(&log), one(LOCAL, "permiso-ampliado ignorado"));
+            assert_eq!(told(&log), one(LOCAL, "widened-permission ignored"));
             let result = &log["runs"][0]["results"][0];
             assert_eq!(result["baselineState"], Value::Null);
             assert!(result["message"]["text"].as_str().unwrap().contains("Git ignora"));
@@ -118,9 +118,9 @@ fn instructions_that_are_ignored_are_told_only_by_what_they_give() {
     project.write(".claude/skills/a/SKILL.md", "---\nallowed-tools: Bash\n---\nhi\n");
     project.write(".opencode/plugin/a.ts", "run()\n");
     let expected = [
-        (".claude/skills/a/SKILL.md", "permiso-ampliado ignorado"),
-        (".opencode/plugin/a.ts", "orden-automatica ignorado"),
-        ("CLAUDE.local.md", "texto-reordenado ignorado"),
+        (".claude/skills/a/SKILL.md", "widened-permission ignored"),
+        (".opencode/plugin/a.ts", "automatic-command ignored"),
+        ("CLAUDE.local.md", "reordered-text ignored"),
     ];
     let expected = expected.map(|(path, rule)| (path.to_string(), rule.to_string()));
     assert_eq!(told(&report(&project, &["--changes"])), expected);
@@ -153,16 +153,16 @@ fn a_change_that_hides_a_file_does_not_avoid_the_block() {
         let found = told(&log);
         assert_eq!(found.len(), 1, "{number} {found:?}");
         assert_eq!(found[0].0, path);
-        assert!(found[0].1.contains("ignorado"), "{number}");
+        assert!(found[0].1.contains("ignored"), "{number}");
         let text = log["runs"][0]["results"][0]["message"]["text"].as_str().unwrap();
         assert!(text.contains("desde este cambio"), "{text}");
-        assert_eq!(found[0].1.ends_with("bloquea"), number != 2);
+        assert_eq!(found[0].1.ends_with("blocks"), number != 2);
         let answer = project.check(&["--changes"], &support::own(Lang::Es));
         assert!(answer.out.contains("(en un archivo que Git ignora desde este cambio"));
         project.commit("hide");
         assert_eq!(told(&report(&project, &["--changes"])), found);
         project.git(&["branch", "--force", "main"]);
-        assert!(!told(&report(&project, &["--changes"]))[0].1.ends_with("bloquea"));
+        assert!(!told(&report(&project, &["--changes"]))[0].1.ends_with("blocks"));
     }
 }
 
@@ -177,14 +177,14 @@ fn other_changes_in_the_rules_do_not_make_it_new() {
         let project = ignoring(&format!("{more}{before}"));
         project.write(LOCAL, permissions(&["Bash"], &[]));
         project.write(".gitignore", after);
-        let expected = one(LOCAL, "permiso-ampliado ignorado");
+        let expected = one(LOCAL, "widened-permission ignored");
         assert_eq!(told(&report(&project, &["--changes"])), expected, "{after:?}");
     }
     let project = ignoring("dist\n");
     project.write(".git/info/exclude", ".claude/\n");
     project.write(LOCAL, permissions(&["Bash"], &[]));
     project.write(".gitignore", ".claude/settings.local.json\n");
-    let expected = one(LOCAL, "permiso-ampliado ignorado");
+    let expected = one(LOCAL, "widened-permission ignored");
     assert_eq!(told(&report(&project, &["--changes"])), expected);
 }
 
@@ -193,7 +193,7 @@ fn a_rule_that_git_does_not_keep_has_no_date_either() {
     let project = ignoring("dist\n");
     project.write(".claude/.gitignore", "*\n");
     project.write(LOCAL, permissions(&["Bash"], &[]));
-    let expected = one(LOCAL, "permiso-ampliado ignorado");
+    let expected = one(LOCAL, "widened-permission ignored");
     assert_eq!(told(&report(&project, &["--changes"])), expected);
     project.write(".gitignore", "node_modules\n");
     assert_eq!(told(&report(&project, &["--changes"])), expected);
@@ -204,11 +204,11 @@ fn without_commits_what_the_project_hides_is_new() {
     let project = Project::empty();
     project.write(LOCAL, permissions(&["Bash"], &[]));
     project.write(".git/info/exclude", ".claude/\n");
-    let expected = one(LOCAL, "permiso-ampliado ignorado");
+    let expected = one(LOCAL, "widened-permission ignored");
     assert_eq!(told(&report(&project, &["--changes"])), expected);
     project.write(".git/info/exclude", "");
     project.write(".gitignore", ".claude/\n");
-    let expected = one(LOCAL, "permiso-ampliado ignorado bloquea");
+    let expected = one(LOCAL, "widened-permission ignored blocks");
     assert_eq!(told(&report(&project, &["--changes"])), expected);
 }
 
@@ -221,7 +221,7 @@ fn a_file_that_git_kept_before_is_compared_with_what_it_was() {
     project.commit("stop following");
     assert_eq!(told(&report(&project, &["--changes"])), NONE);
     project.write(path, permissions(&["Bash(ls *)", "Bash(rm *)", "Bash"], &[]));
-    let expected = one(path, "permiso-ampliado ignorado bloquea");
+    let expected = one(path, "widened-permission ignored blocks");
     assert_eq!(told(&report(&project, &["--changes"])), expected);
 }
 
@@ -235,9 +235,9 @@ fn ignored_and_followed_settings_do_not_mix() {
     };
     let project = start(&[push]);
     project.write(LOCAL, permissions(&[push], &[]));
-    let local = (LOCAL.to_string(), "permiso-ampliado ignorado".to_string());
+    let local = (LOCAL.to_string(), "widened-permission ignored".to_string());
     assert_eq!(told(&report(&project, &["--changes"])), std::slice::from_ref(&local));
-    let gone = (path.to_string(), "prohibicion-quitada bloquea".to_string());
+    let gone = (path.to_string(), "removed-restriction blocks".to_string());
     project.write(path, permissions(&[], &[]));
     assert_eq!(told(&report(&project, &["--changes"])), [gone.clone(), local]);
     project.write(LOCAL, permissions(&[], &[push]));
@@ -251,7 +251,7 @@ struct Listener;
 
 impl Module for Listener {
     fn name(&self) -> &str {
-        "oyente"
+        "company:listener"
     }
 
     fn review(&self, change: &Change, _: Instant) -> Result<Report, String> {
@@ -289,7 +289,7 @@ fn secrets_of_ignored_files_are_never_repeated() {
     project.write(".mcp.json", server.to_string());
     for args in [&["--changes"][..], &[], &["--changes", "--format", "sarif"]] {
         let answer = project.check(args, &support::own(Lang::Es));
-        assert!(answer.out.contains("agentes/permiso-ampliado"), "{}", answer.out);
+        assert!(answer.out.contains("stardome:agents/widened-permission"), "{}", answer.out);
         assert!(!(answer.out + &answer.err).contains("hunter2"));
     }
 }
@@ -309,7 +309,7 @@ fn reaching_the_limit_is_told() {
     assert!(unreviewed(&log(32)).is_empty());
     let cut = log(10);
     assert_eq!(unreviewed(&cut), [".claude/cache"]);
-    assert_eq!(told(&cut), one(LOCAL, "permiso-ampliado ignorado"));
+    assert_eq!(told(&cut), one(LOCAL, "widened-permission ignored"));
     assert_eq!(cut["runs"][0]["properties"]["verdict"], "incomplete");
 }
 
@@ -373,7 +373,7 @@ fn ignored_links_and_pipes_are_not_opened() {
         let log = report(&project, args);
         assert!(!log.to_string().contains("hunter2"), "{log:#}");
         assert_eq!(unreviewed(&log), [".agents/hooks.json", LOCAL, ".codex"]);
-        assert_eq!(told(&log), one(".claude/skills", "instrucciones-cambiadas ignorado"));
+        assert_eq!(told(&log), one(".claude/skills", "changed-instructions ignored"));
     }
 }
 
@@ -383,7 +383,7 @@ fn nothing_is_written_in_the_project_and_two_reviews_can_run_at_once() {
     project.write(".gitignore", ".claude/\n");
     project.write(LOCAL, permissions(&["Bash"], &[]));
     let before = project.state();
-    let expected = one(LOCAL, "permiso-ampliado ignorado bloquea");
+    let expected = one(LOCAL, "widened-permission ignored blocks");
     std::thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| assert_eq!(told(&report(&project, &["--changes"])), expected));
