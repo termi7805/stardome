@@ -8,6 +8,77 @@ It compares the code before and after a change and reports what is new: secrets 
 
 **Status:** in development. `stardome check` already reviews changes with three modules: [`stardome:secrets`](#the-stardomesecrets-module), [`stardome:traps`](#the-stardometraps-module) and [`stardome:agents`](#the-stardomeagents-module). [`stardome.toml`](#settings) decides what blocks and what only warns, and a single finding can be [dismissed with a reason](#dismissals).
 
+## Installing
+> **There is nothing to download yet.** No version has been published and this repository is still private. For now, [build it](#building). This section describes how it will work from the first version on.
+
+Each version will be published in the [releases of this repository](https://github.com/termi7805/stardome/releases), with one executable per system and no installer. You also need Git and, on Linux and macOS, `curl` and `tar` if you want Stardome to [download Betterleaks](#betterleaks).
+
+| System | Processor | File |
+|---|---|---|
+| Linux | x86_64 | `stardome-<version>-linux-x86_64` |
+| Linux | arm64 | `stardome-<version>-linux-aarch64` |
+| macOS | Apple silicon | `stardome-<version>-macos-aarch64` |
+| macOS | Intel | `stardome-<version>-macos-x86_64` |
+| Windows | x86_64 | `stardome-<version>-windows-x86_64.exe` |
+| Windows | arm64 | `stardome-<version>-windows-aarch64.exe` |
+| All | | `stardome-<version>-SHA256SUMS` |
+
+The address is always the same, with a `v` before the version in the folder but not in the file:
+
+```
+https://github.com/termi7805/stardome/releases/download/v<version>/<file>
+```
+
+These names do not change between versions, so that other programs can rely on them. `SHA256SUMS` has one line per executable: the SHA-256 sum, two spaces and the file name. A system that is not in that list has no executable in that version.
+
+The executables are not signed. The sum tells you that the file arrived whole and is the one in the release, not who made it. The Linux ones do not depend on the libraries of the system, so they also work in old distributions.
+
+### Linux
+```
+version=0.1.0
+file=stardome-$version-linux-$(uname -m)
+from=https://github.com/termi7805/stardome/releases/download/v$version
+curl -fLO "$from/$file" -O "$from/stardome-$version-SHA256SUMS"
+sha256sum --check --ignore-missing "stardome-$version-SHA256SUMS" &&
+    install -D -m 755 "$file" ~/.local/bin/stardome
+```
+
+`~/.local/bin` has to be in your `PATH`.
+
+### macOS
+```
+version=0.1.0
+file=stardome-$version-macos-$(uname -m | sed s/arm64/aarch64/)
+from=https://github.com/termi7805/stardome/releases/download/v$version
+curl -fLO "$from/$file" -O "$from/stardome-$version-SHA256SUMS"
+grep " $file\$" "stardome-$version-SHA256SUMS" | shasum -a 256 --check &&
+    mkdir -p ~/.local/bin && install -m 755 "$file" ~/.local/bin/stardome
+```
+
+`~/.local/bin` has to be in your `PATH`. If you download it with a browser instead, macOS blocks it because it is not signed. Once you have checked the sum, allow it with `xattr -d com.apple.quarantine <file>`.
+
+### Windows
+In PowerShell:
+
+```
+$version = "0.1.0"
+$file = "stardome-$version-windows-x86_64.exe"
+$from = "https://github.com/termi7805/stardome/releases/download/v$version"
+Invoke-WebRequest "$from/$file" -OutFile $file
+Invoke-WebRequest "$from/stardome-$version-SHA256SUMS" -OutFile SHA256SUMS
+$sum = (Get-FileHash $file).Hash
+if (Select-String -Quiet -SimpleMatch "$sum  $file" SHA256SUMS) {
+    $folder = "$env:LOCALAPPDATA\Programs\Stardome"
+    New-Item -ItemType Directory -Force $folder | Out-Null
+    Move-Item -Force $file "$folder\stardome.exe"
+} else { "The sum does not match" }
+```
+
+Add that folder to your `Path`. Windows may warn that it does not know the program, because it is not signed.
+
+### Updating, going back and removing
+To update or to go back, put the executable of the other version in the same place. Your `stardome.toml` files and dismissals are in your projects, not next to the program, and installing does not touch them. To remove it, delete the executable.
+
 ## Building
 You need Rust 1.100 or later to build it, and Git to use it. The `stardome:secrets` module also needs Betterleaks, which [can be downloaded the first time](#betterleaks).
 
@@ -16,6 +87,15 @@ cargo build --release
 ```
 
 The program ends up in `target/release/stardome`.
+
+### Preparing a release
+```
+scripts/package 0.1.0
+```
+
+It needs Python 3.11 or later. It builds the executable of the computer where it runs, checks that the version is the one in `Cargo.toml`, and leaves the executable and the list of sums in `dist/` with the names of [Installing](#installing). It publishes nothing and creates no tags.
+
+On Linux it needs the Rust target `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`. With `--target` it builds for another one, if its Rust target and linker are there. To put together what several computers have built, gather the executables in `dist/` and run `scripts/package 0.1.0 --sums`, which makes the list again.
 
 ## Usage
 ```

@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Builds the release executable of Stardome for one system and lists its SHA-256 sum.
+
+It leaves dist/stardome-<version>-<system>-<processor> and dist/stardome-<version>-SHA256SUMS.
+It publishes nothing and creates no tags.
+"""
+import argparse
+import hashlib
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DIST = Path(os.environ.get("DIST", ROOT / "dist"))
+BUILT = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+CARGO = os.environ.get("CARGO", "cargo")
+SYSTEMS = {
+    "linux": "unknown-linux-musl",
+    "macos": "apple-darwin",
+    "windows": "pc-windows-msvc",
+}
+PROCESSORS = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}
+
+
+def here():
+    system = {"darwin": "macos"}.get(platform.system().lower(), platform.system().lower())
+    processor = PROCESSORS.get(platform.machine().lower())
+    if system not in SYSTEMS or processor is None:
+        sys.exit(f"package: no release for {platform.system()} on {platform.machine()}")
+    return system, processor
+
+
+def parts(target):
+    processor = target.split("-")[0]
+    system = next((s for s, word in (("linux", "linux"), ("macos", "darwin"), ("windows", "windows")) if word in target), None)
+    if system is None or processor not in PROCESSORS.values():
+        sys.exit(f"package: no release for {target}")
+    return system, processor
+
+
+def build(target, system):
+    home = os.environ.get("CARGO_HOME", str(Path.home() / ".cargo"))
+    flags = [f"--remap-path-prefix={home}=/cargo", f"--remap-path-prefix={ROOT}=/stardome"]
+    env = dict(os.environ)
+    if system != "macos":
+        flags.append("-Ctarget-feature=+crt-static")
+    if system == "linux":
+        env.setdefault(f"CARGO_TARGET_{target.upper().replace('-', '_')}_LINKER", "rust-lld")
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
+    subprocess.run([CARGO, "build", "--locked", "--release", "--target", target], cwd=ROOT, env=env, check=True)
+    return BUILT / target / "release" / ("stardome.exe" if system == "windows" else "stardome")
+
+
+def add_sums(version):
+    sums = DIST / f"stardome-{version}-SHA256SUMS"
+    files = sorted(f for f in DIST.glob(f"stardome-{version}-*") if f != sums)
+    if not files:
+        sys.exit(f"package: nothing to list in {DIST}")
+    lines = [f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in files]
+    sums.write_text("".join(lines), encoding="utf-8", newline="\n")
+    print(sums.read_text(encoding="utf-8"), end="")
+
+
+def main():
+    options = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    options.add_argument("version", help="the version to release, as in Cargo.toml; a leading v is accepted")
+    options.add_argument("--target", help="Rust target to build for, instead of the one of this computer")
+    options.add_argument("--sums", action="store_true", help="only list again the executables gathered in dist")
+    asked = options.parse_args()
+
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    if asked.version.removeprefix("v") != version:
+        sys.exit(f"package: asked for {asked.version}, but Cargo.toml says {version}")
+    if asked.sums:
+        return add_sums(version)
+
+    own = here()
+    system, processor = parts(asked.target) if asked.target else own
+    target = asked.target or f"{processor}-{SYSTEMS[system]}"
+    program = build(target, system)
+    if (system, processor) == own:
+        said = subprocess.run([program, "--version"], capture_output=True, text=True, check=True).stdout.strip()
+        if said != f"stardome {version}":
+            sys.exit(f"package: the executable says {said!r}, not version {version}")
+    else:
+        print(f"package: {target} cannot run here, so the executable has not been tried", file=sys.stderr)
+
+    DIST.mkdir(parents=True, exist_ok=True)
+    name = f"stardome-{version}-{system}-{processor}" + (".exe" if system == "windows" else "")
+    shutil.copy2(program, DIST / name)
+    add_sums(version)
+
+
+if __name__ == "__main__":
+    main()
