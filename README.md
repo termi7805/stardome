@@ -80,11 +80,22 @@ To tell the two cases of 0 apart, SARIF has `clean`, `warnings`, `blocking` or `
   "findings": [
     {
       "rule": "stardome:traps/lowered-coverage",
+      "name": "Lower coverage",
       "severity": "medium",
       "blocks": false,
       "text": "What happened.",
       "fix": "What to do.",
-      "places": [{ "id": "a77e8fac68c4", "path": "codecov.yml", "line": 4, "removed": false }],
+      "places": [
+        {
+          "id": "a77e8fac68c4",
+          "path": "codecov.yml",
+          "line": 4,
+          "column": 5,
+          "endLine": 4,
+          "endColumn": 16,
+          "removed": false
+        }
+      ],
       "morePlaces": 0
     }
   ],
@@ -95,7 +106,8 @@ To tell the two cases of 0 apart, SARIF has `clean`, `warnings`, `blocking` or `
 ```
 
 - **`severity`** is `high`, `medium` or `low`, and **`verdict`** is `clean`, `warnings`, `blocking` or `incomplete`.
-- **`line`** is `null` if the finding is about the whole file. With `removed`, the line is the one it had before the change.
+- **`name`** says the rule in a few words. It is `null` for rules of other modules.
+- **`line`**, **`column`**, **`endLine`** and **`endColumn`** mark the fragment. They start at 1, columns count characters and `endColumn` is the one after the last. They are `null` if the finding is about the whole file. With `removed`, they are the ones it had before the change.
 - **`notes`** says what could not be reviewed.
 - **Limits:** up to 100 findings, 20 places in each and 20 notes. `more…` counts the rest. Each text has up to 1000 characters.
 - **Compatibility:** `format` changes only if a field is removed or changes its meaning. New fields can appear at any time and must be ignored. `stardome info` gives the format in `summaryFormat` without reviewing anything.

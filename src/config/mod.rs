@@ -729,6 +729,18 @@ mod tests {
     }
 
     #[test]
+    fn every_rule_has_a_short_name() {
+        let modules = crate::modules(Lang::Es);
+        let rules = modules.iter().flat_map(|module| module.rules()).chain(&RULES);
+        for rule in rules.chain(&crate::dismissals::RULES) {
+            for lang in [Lang::Es, Lang::En] {
+                let name = lang.rule_name(rule).unwrap_or_else(|| panic!("{rule}"));
+                assert!(name.chars().count() <= 26, "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn only_a_change_that_asks_for_less_lowers_the_review() {
         let block = "[[exceptions]]\nin = \"src\"\naction = \"block\"\n";
         let off = "[[exceptions]]\nin = \"a\"\naction = \"off\"\n";

@@ -2530,6 +2530,63 @@ impl Lang {
         )
     }
 
+    pub(crate) fn rule_name(self, rule: &str) -> Option<&'static str> {
+        Some(match rule {
+            "stardome:secrets/hardcoded-secret" => {
+                self.pick("Clave en el código", "Key in the code")
+            }
+            "stardome:secrets/possible-secret" => self.pick("Posible clave", "Possible key"),
+            "stardome:traps/removed-test" => self.pick("Prueba quitada", "Removed test"),
+            "stardome:traps/disabled-test" => self.pick("Prueba desactivada", "Disabled test"),
+            "stardome:traps/empty-test" => self.pick("Prueba vacía", "Empty test"),
+            "stardome:traps/focused-test" => self.pick("Prueba en solitario", "Test runs alone"),
+            "stardome:traps/removed-check" => self.pick("Menos comprobaciones", "Fewer checks"),
+            "stardome:traps/trivial-check" => self.pick("Siempre se cumple", "Always true"),
+            "stardome:traps/voided-check" => self.pick("Comprobación anulada", "Voided check"),
+            "stardome:traps/silenced-warning" => self.pick("Aviso silenciado", "Silenced warning"),
+            "stardome:traps/silenced-file" => self.pick("Archivo sin avisos", "Silenced file"),
+            "stardome:traps/silenced-security" => {
+                self.pick("Seguridad silenciada", "Silenced security")
+            }
+            "stardome:traps/disabled-rule" => self.pick("Regla apagada", "Rule turned off"),
+            "stardome:traps/swallowed-error" => self.pick("Error ignorado", "Ignored error"),
+            "stardome:traps/voided-verification" => {
+                self.pick("Verificación anulada", "Voided verification")
+            }
+            "stardome:traps/removed-verification" => {
+                self.pick("Verificación quitada", "Removed verification")
+            }
+            "stardome:traps/lowered-coverage" => self.pick("Menos cobertura", "Lower coverage"),
+            "stardome:agents/changed-instructions" => {
+                self.pick("Instrucciones del agente", "Agent instructions")
+            }
+            "stardome:agents/changed-program" => self.pick("Programa del agente", "Agent program"),
+            "stardome:agents/widened-permission" => self.pick("Más permisos", "More permissions"),
+            "stardome:agents/unattended-mode" => {
+                self.pick("Agente sin supervisión", "Unattended agent")
+            }
+            "stardome:agents/weakened-isolation" => {
+                self.pick("Menos aislamiento", "Weaker isolation")
+            }
+            "stardome:agents/automatic-command" => self.pick("Se ejecuta solo", "Runs by itself"),
+            "stardome:agents/mcp-server" => self.pick("Servidor MCP", "MCP server"),
+            "stardome:agents/added-plugin" => self.pick("Complemento nuevo", "New plugin"),
+            "stardome:agents/redirected-connection" => {
+                self.pick("Conexión desviada", "Redirected connection")
+            }
+            "stardome:agents/removed-restriction" => self.pick("Límite quitado", "Removed limit"),
+            "stardome:agents/hidden-text" => self.pick("Texto oculto", "Hidden text"),
+            "stardome:agents/reordered-text" => self.pick("Texto reordenado", "Reordered text"),
+            "configuration/lowered" => self.pick("Revisión rebajada", "Lowered review"),
+            "configuration/invalid" => self.pick("Configuración con errores", "Invalid settings"),
+            "configuration/changed" => self.pick("Configuración cambiada", "Changed settings"),
+            "dismissals/added" => self.pick("Descartes nuevos", "New dismissals"),
+            "dismissals/invalid" => self.pick("Descartes con errores", "Invalid dismissals"),
+            "dismissals/changed" => self.pick("Descartes cambiados", "Changed dismissals"),
+            _ => return None,
+        })
+    }
+
     fn rule_explained(self, rule: &str) -> Option<[&'static str; 3]> {
         Some(match rule {
             "stardome:secrets/hardcoded-secret" => self.pick(
