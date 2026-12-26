@@ -372,3 +372,136 @@ fn the_right_fix_is_chosen() {
     assert_eq!(flaw.severity, Severity::High);
     assert_eq!(of(json!([{"introduced": "0"}, {"last_affected": "3.0.0"}])).fix, None);
 }
+
+#[cfg(unix)]
+struct Server {
+    home: TempDir,
+    curl: std::path::PathBuf,
+    toolbox: Toolbox,
+}
+
+#[cfg(unix)]
+impl Server {
+    fn new() -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let home = TempDir::new().unwrap();
+        let files = home.path().join("server");
+        fs::create_dir(&files).unwrap();
+        fs::write(files.join("scanner"), "scanner").unwrap();
+        for name in ["npm", "Go"] {
+            fs::write(files.join(name), format!("PK\x03\x04{name}PK\x05\x06")).unwrap();
+        }
+        let sum = Box::leak(toolbox::sum(&files.join("scanner")).unwrap().into_boxed_str());
+        let curl = home.path().join("curl");
+        let script = "#!/bin/sh\ncd \"${0%/*}/server\"\n\
+            for word; do case $before in --output) to=$word;; esac; before=$word\n\
+            case $word in *vulnerabilities*) name=${word%/all.zip}; name=${name##*/};;\n\
+            https:*) name=scanner;; --head) head=1;; esac; done\n\
+            [ -e \"$name\" ] || exit 6\n\
+            if [ \"$head\" ]; then\n\
+            printf 'content-length: %s\\r\\netag: %s\\r\\n' $(wc -c < $name) $(cksum < $name | tr -d ' ')\n\
+            elif [ -e slow-$name ]; then head -c 3 $name > \"$to\"; exec sleep 30\n\
+            else cat $name > \"$to\"; fi\n";
+        fs::write(&curl, script).unwrap();
+        fs::set_permissions(&curl, fs::Permissions::from_mode(0o700)).unwrap();
+        let release = toolbox::Release { file: "scanner", size: 7, sum };
+        let folder = home.path().join("data");
+        let toolbox = Toolbox { release: Some(release), folder: Some(folder) };
+        Self { home, curl, toolbox }
+    }
+
+    fn file(&self, name: &str) -> std::path::PathBuf {
+        self.home.path().join("server").join(name)
+    }
+
+    fn get(
+        &self,
+        names: &[&'static str],
+        stop_at: Option<&str>,
+    ) -> Result<(u64, u64), toolbox::Trouble> {
+        let mut last = (0, 0);
+        let mut tell = |event: download::Event| match event {
+            download::Event::Plan { .. } => true,
+            download::Event::Progress { what, done, total } => {
+                assert!(done >= last.0 && done <= total);
+                last = (done, total);
+                stop_at.is_none_or(|stop| what != stop)
+            }
+        };
+        download::download(&self.toolbox, &self.curl, names.iter().copied(), &mut tell)?;
+        Ok(last)
+    }
+
+    fn drafts(&self) -> usize {
+        let mut folders = vec![self.home.path().join("data")];
+        let mut drafts = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap().flatten() {
+                match entry.path().is_dir() {
+                    true => folders.push(entry.path()),
+                    false => {
+                        drafts += usize::from(entry.path().extension().is_some_and(|e| e == "part"))
+                    }
+                }
+            }
+        }
+        drafts
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_download_leaves_everything_or_nothing() {
+    let server = Server::new();
+    let toolbox = &server.toolbox;
+    assert_eq!(toolbox.missing_size(&["Go"]), Some(7 + toolbox::usual_size("Go")));
+    fs::write(server.file("slow-npm"), "").unwrap();
+    let start = Instant::now();
+    assert_eq!(server.get(&["Go", "npm"], Some("npm")), Err(toolbox::Trouble::Stopped));
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert!(!toolbox.is_set_up() && toolbox.scanner().is_ok() && server.drafts() == 0);
+
+    fs::remove_file(server.file("slow-npm")).unwrap();
+    assert_eq!(server.get(&["Go", "npm"], None), Ok((21, 21)));
+    assert!(toolbox.data("Go").is_ok() && toolbox.data("npm").is_ok() && server.drafts() == 0);
+    assert_eq!(server.get(&["Go", "npm"], None), Ok((0, 0)), "nothing has changed");
+
+    fs::write(server.file("npm"), "PK\x03\x04morePK\x05\x06").unwrap();
+    fs::write(server.file("slow-npm"), "").unwrap();
+    assert_eq!(server.get(&["npm"], Some("npm")), Err(toolbox::Trouble::Stopped));
+    assert_eq!(toolbox.data("npm").unwrap().size, 11, "what was there stays");
+    fs::remove_file(server.file("npm")).unwrap();
+    let failed = server.get(&["npm"], None).unwrap_err();
+    assert_eq!(failed.kind(), "connection");
+    fs::write(server.file("npm"), "something else").unwrap();
+    fs::remove_file(server.file("slow-npm")).unwrap();
+    assert_eq!(server.get(&["npm"], None).unwrap_err().kind(), "changed");
+    assert!(toolbox.data("npm").is_ok() && server.drafts() == 0);
+
+    toolbox.remove().unwrap();
+    assert!(
+        !toolbox.is_set_up() && toolbox.size() == 0 && !server.home.path().join("data").exists()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn only_abandoned_drafts_are_cleared() {
+    let server = Server::new();
+    server.get(&["Go"], None).unwrap();
+    let folder = server.home.path().join("data");
+    let drafts =
+        [folder.join("osv/osv-scalibr/Go/all.zip.1.part"), folder.join("osv-scanner-1.1.part")];
+    for draft in &drafts {
+        fs::write(draft, "x").unwrap();
+    }
+    server.toolbox.clear_leftovers();
+    assert_eq!(server.drafts(), 2);
+    for draft in &drafts {
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        fs::File::options().write(true).open(draft).unwrap().set_modified(old).unwrap();
+    }
+    server.toolbox.clear_leftovers();
+    assert_eq!(server.drafts(), 0);
+    assert!(server.toolbox.data("Go").is_ok() && server.toolbox.scanner().is_ok());
+}

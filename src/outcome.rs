@@ -6,7 +6,7 @@ use crate::config::{self, Action, Applied, Treatment};
 use crate::content::{Change, RepoPath, Side};
 use crate::dismissals::{self, Dismissals, Entry};
 use crate::findings::{self, Notice, Origin};
-use crate::module::{self, Failure, Finding, Module, Report};
+use crate::module::{self, Failure, Finding, Module, Need, Report};
 use crate::scope::{Base, Collected, Scope, Unreviewed};
 use crate::texts::{Lang, Reason};
 
@@ -35,6 +35,13 @@ pub struct ModuleState {
     pub failures: Vec<Failure>,
     pub outside: BTreeSet<RepoPath>,
     pub remarks: BTreeSet<String>,
+    pub asleep: bool,
+    pub pending: Option<Pending>,
+}
+
+pub struct Pending {
+    pub kinds: BTreeSet<&'static str>,
+    pub need: Need,
 }
 
 pub struct Outcome {
@@ -94,7 +101,7 @@ pub fn review(
     config.mistakes.iter().cloned().map(Reason::Configuration).for_each(&mut tell);
     dismissals.mistakes.iter().cloned().map(Reason::Dismissals).for_each(&mut tell);
     settings.missing(modules).into_iter().map(Reason::NotAvailable).for_each(&mut tell);
-    if !modules.is_empty() && !modules.iter().any(|module| settings.runs(module.name())) {
+    if !modules.is_empty() && !modules.iter().any(|module| settings.works(&**module)) {
         tell(Reason::EverythingOff);
     }
     let binaries = worktree
@@ -114,6 +121,8 @@ pub fn review(
             failures: Vec::new(),
             outside: BTreeSet::new(),
             remarks: BTreeSet::new(),
+            asleep: settings.runs(module.name()) && !settings.works(&**module),
+            pending: None,
         })
         .collect();
     let views = [
@@ -124,8 +133,17 @@ pub fn review(
     ];
     let takes = |module: &dyn Module, origin| {
         let is_its_own = matches!(origin, Origin::Current | Origin::Staged);
-        settings.runs(module.name()) && (is_its_own || module.reads_ignored())
+        settings.works(module) && (is_its_own || module.reads_ignored())
     };
+    for (state, module) in states.iter_mut().zip(modules).filter(|(state, _)| state.asleep) {
+        let changes = views.iter().filter(|(origin, _)| *origin != Origin::Ignored);
+        let waiting = changes.flat_map(|(_, change)| module.waits_for(change));
+        let read = waiting.filter(|(path, _)| settings.reads(&**module, path));
+        let kinds: BTreeSet<_> = read.map(|(_, kind)| kind).collect();
+        if !kinds.is_empty() {
+            state.pending = Some(Pending { need: module.needs(&kinds), kinds });
+        }
+    }
     let mut paths = BTreeSet::new();
     let mut stages = Vec::new();
     let mut jobs = Vec::new();
@@ -217,7 +235,7 @@ pub fn review(
         let module = modules.iter().zip(&states).find(|(_, state)| state.name == entry.module());
         let on = module.is_none_or(|(_, state)| {
             let treatment = settings.treatment(&state.name, &entry.rule, &path);
-            state.runs && state.failures.is_empty() && treatment != Treatment::Off
+            state.runs && !state.asleep && state.failures.is_empty() && treatment != Treatment::Off
         });
         on && (!only_changes || paths.contains(&path))
             && !unreviewed.iter().any(|item| item.path.as_ref() == Some(&path))

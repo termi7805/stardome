@@ -51,6 +51,7 @@ fn the_format_is_stable() {
         "notes": [],
         "moreNotes": 0,
         "remarks": [],
+        "pending": [],
     });
     assert_eq!((code, shown), (0, expected));
 }

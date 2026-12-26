@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
@@ -19,6 +20,15 @@ pub trait Module: Send + Sync {
     fn reads_ignored(&self) -> bool {
         false
     }
+    fn is_asleep(&self) -> bool {
+        false
+    }
+    fn waits_for(&self, _: &Change) -> Vec<(RepoPath, &'static str)> {
+        Vec::new()
+    }
+    fn needs(&self, _: &BTreeSet<&'static str>) -> Need {
+        Need::default()
+    }
     fn review(&self, change: &Change, deadline: Instant) -> Result<Report, String>;
     fn prefers_together(&self) -> bool {
         false
@@ -30,6 +40,13 @@ pub trait Module: Send + Sync {
     ) -> Result<Vec<Report>, String> {
         changes.iter().map(|change| self.review(change, deadline)).collect()
     }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Need {
+    pub text: String,
+    pub size: Option<u64>,
+    pub from: &'static [&'static str],
 }
 
 #[derive(Clone, Debug, Default)]

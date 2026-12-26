@@ -1,4 +1,5 @@
 mod declared;
+pub mod download;
 mod kinds;
 mod place;
 mod scanner;
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::content::{Change, File, RepoPath, Side, Version};
-use crate::module::{Finding, Location, Module, Report, Severity};
+use crate::module::{Finding, Location, Module, Need, Report, Severity};
 use crate::texts::Lang;
 use declared::Declared;
 use kinds::{Kind, Role};
@@ -274,6 +275,23 @@ impl Module for Dependencies {
 
     fn rules(&self) -> &'static [&'static str] {
         &RULES
+    }
+
+    fn is_asleep(&self) -> bool {
+        !self.toolbox.is_set_up()
+    }
+
+    fn waits_for(&self, change: &Change) -> Vec<(RepoPath, &'static str)> {
+        let view = self.look(change, &mut Vec::new(), &mut Vec::new());
+        let locks = view.locks.into_iter().map(|lock| (lock.version.path.clone(), lock.kind));
+        let manifests = view.manifests.into_iter().map(|one| (one.path, one.kind));
+        locks.chain(manifests).map(|(path, kind)| (path, kind.ecosystem)).collect()
+    }
+
+    fn needs(&self, kinds: &BTreeSet<&'static str>) -> Need {
+        let kinds: Vec<_> = kinds.iter().copied().collect();
+        let size = self.toolbox.missing_size(&kinds);
+        Need { text: self.lang.waiting(&kinds, size), size, from: &toolbox::HOSTS }
     }
 
     fn prefers_together(&self) -> bool {

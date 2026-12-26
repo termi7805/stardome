@@ -53,6 +53,7 @@ The first version has `stardome:secrets`, `stardome:traps`, `stardome:agents` an
 It receives the changed files, each with its before, its after, and the added and removed lines. In the whole project, everything is new and there is no before. It returns findings with file, range, severity, rule, explanation and fix, the list of what it could not review and the list of what does not belong to it.
 
 - **It does not have to know what is new.** Stardome calls it again with the previous version of those files and discounts the findings that were already there.
+- **It can be asleep** (`is_asleep`) while something it needs has never been downloaded. Unless the settings ask for it by name, it does not run: it says which files it would have read (`waits_for`) and what it needs (`needs`), and that goes in `pending`, apart from the findings and from what could not be reviewed.
 - **It can compare on its own.** In that second call, the change is marked as `starting`. A module that has already compared before and after, such as `stardome:dependencies`, returns nothing then.
 - **The range must include what makes the finding unique.** For a disabled test, that is the mark and also the function: if only the mark were reported, disabling another test would look like the same finding moved.
 - **It can say where a finding comes from.** If the line has changed but the finding is the same, the module gives the place where it was (`was`). Stardome only accepts it if the previous version had a finding of that rule at that point.
@@ -240,6 +241,9 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 | Our own engine with the rules of Betterleaks, instead of running its program | There is nothing to download, check or keep updated, and it is faster because no program has to start. In exchange, a new version of the rules has to be imported and compared |
 | OSV-Scanner is downloaded on request, and not included | It weighs several times more than Stardome, and whoever does not use the module does not need it |
 | Only our own copy of OSV-Scanner is used, and not the one of the system | Its options and messages change between versions, and an unexpected one could look like "no problems" |
+| `stardome:dependencies` is not in use until the person downloads what it needs | Otherwise, every change in dependencies would leave the review incomplete for people who never asked for it. It is still said, in `pending`, so that it does not look like "no problems". Once downloaded, or if the settings ask for it, whatever is missing makes the review incomplete |
+| The first download is kept whole or not at all | If only some kinds were kept after canceling, the module would be in use and the others would leave the review incomplete |
+| A program that downloads cancels by closing the standard input | It works the same on every system, and also if that program closes or fails. Stardome has time to delete what was half done |
 | `curl` for downloads, and not a library | Only one command needs the internet. Without network code in the program, a review cannot use it by mistake |
 | Data that is more than 30 days old makes the review incomplete | New vulnerabilities appear every day: with old data, "nothing found" says little |
 | `regex`, `aho-corasick` and `memchr` | They are the usual Rust libraries to search text, and their time grows with the size of the text whatever the pattern: a file cannot block the review |

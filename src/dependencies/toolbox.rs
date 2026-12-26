@@ -15,9 +15,11 @@ use crate::scope::hex;
 pub const VERSION: &str = "2.8.1";
 pub const SCANNER_HOST: &str = "github.com/google/osv-scanner";
 pub const DATA_HOST: &str = "osv-vulnerabilities.storage.googleapis.com";
+pub const HOSTS: [&str; 2] = [SCANNER_HOST, DATA_HOST];
 const NAME: &str = "osv-scanner";
 const ANSWER: Duration = Duration::from_secs(60);
 const DOWNLOAD: Duration = Duration::from_secs(3600);
+const ABANDONED: Duration = Duration::from_secs(600);
 const LARGEST: u64 = 2 << 30;
 const HEADERS: usize = 64 << 10;
 const DAY: u64 = 86400;
@@ -44,6 +46,7 @@ pub enum Trouble {
     Download(String, Option<i32>),
     Unexpected(String),
     Write(String),
+    Stopped,
 }
 
 pub struct Toolbox {
@@ -111,6 +114,62 @@ impl Toolbox {
         read().ok_or(Missing::Altered)
     }
 
+    pub fn is_set_up(&self) -> bool {
+        ECOSYSTEMS.iter().any(|name| self.has(name))
+    }
+
+    pub fn has(&self, ecosystem: &str) -> bool {
+        let places = [self.data_place(ecosystem), self.record_place(ecosystem)];
+        places.into_iter().flatten().any(|place| place.is_file())
+    }
+
+    pub fn missing_size(&self, ecosystems: &[&str]) -> Option<u64> {
+        let release = self.release.filter(|_| self.folder.is_some())?;
+        let scanner = if self.scanner().is_ok() { 0 } else { release.size };
+        Some(scanner + ecosystems.iter().map(|name| usual_size(name)).sum::<u64>())
+    }
+
+    pub fn remove(&self) -> Result<(), Trouble> {
+        let folder = self.folder.as_ref().ok_or(Trouble::Missing(Missing::NoFolder))?;
+        let data = folder.join("osv");
+        if data.symlink_metadata().is_ok() {
+            fs::remove_dir_all(data).map_err(unwritten)?;
+        }
+        for scanner in self.scanners() {
+            fs::remove_file(scanner).map_err(unwritten)?;
+        }
+        let _ = fs::remove_dir(folder);
+        Ok(())
+    }
+
+    pub fn size(&self) -> u64 {
+        let data = ECOSYSTEMS.iter().filter_map(|name| self.data_place(name).ok());
+        let sizes = data.chain(self.scanners()).filter_map(|place| place.metadata().ok());
+        sizes.map(|found| found.len()).sum()
+    }
+
+    fn scanners(&self) -> Vec<PathBuf> {
+        let entries = self.folder.iter().filter_map(|folder| fs::read_dir(folder).ok()).flatten();
+        let places = entries.flatten().map(|entry| entry.path());
+        let is_scanner = |place: &PathBuf| {
+            let name = place.file_name().map(|name| name.to_string_lossy().into_owned());
+            name.is_some_and(|name| name.starts_with(&format!("{NAME}-")))
+        };
+        places.filter(is_scanner).collect()
+    }
+
+    pub fn clear_leftovers(&self) {
+        let data = ECOSYSTEMS.iter().filter_map(|name| self.data_place(name).ok());
+        let data = data.filter_map(|place| fs::read_dir(place.parent()?).ok()).flatten().flatten();
+        for place in data.map(|entry| entry.path()).chain(self.scanners()) {
+            let touched = place.metadata().and_then(|data| data.modified()).ok();
+            let age = touched.and_then(|time| time.elapsed().ok()).unwrap_or_default();
+            if place.extension().is_some_and(|end| end == "part") && age > ABANDONED {
+                let _ = fs::remove_file(place);
+            }
+        }
+    }
+
     fn scanner_place(&self) -> Result<PathBuf, Missing> {
         let name = format!("{NAME}-{VERSION}{}", env::consts::EXE_SUFFIX);
         Ok(self.folder.as_ref().ok_or(Missing::NoFolder)?.join(name))
@@ -146,24 +205,32 @@ impl Toolbox {
         Ok(Offer { ecosystem, size, is_current, tag })
     }
 
-    pub fn take(&self, curl: &Path, offer: &Offer) -> Result<(), Trouble> {
+    pub fn take(&self, curl: &Path, offer: &Offer, watch: Watch) -> Result<Taken, Trouble> {
         let ecosystem = offer.ecosystem;
-        let place = self.data_place(ecosystem).map_err(Trouble::Missing)?;
-        let record = self.record_place(ecosystem).map_err(Trouble::Missing)?;
-        let mut data = match self.record(ecosystem) {
-            Ok(data) if offer.is_current => data,
+        let (draft, data) = match self.record(ecosystem) {
+            Ok(data) if offer.is_current => (None, data),
             _ => {
-                let draft = download(curl, &address(ecosystem), &place, ecosystem, offer.size)?;
+                let place = self.data_place(ecosystem).map_err(Trouble::Missing)?;
+                let address = address(ecosystem);
+                let draft = download(curl, &address, &place, (ecosystem, offer.size), watch)?;
                 let unexpected = || Trouble::Unexpected(ecosystem.to_string());
                 if !is_archive(&draft.0).unwrap_or(false) {
                     return Err(unexpected());
                 }
                 let sum = sum(&draft.0).map_err(|_| unexpected())?;
-                draft.keep(&place)?;
-                Data { size: offer.size, sum, tag: offer.tag.clone(), checked: 0 }
+                let data = Data { size: offer.size, sum, tag: offer.tag.clone(), checked: 0 };
+                (Some(draft), data)
             }
         };
-        data.checked = now();
+        Ok(Taken { ecosystem, draft, data: Data { checked: now(), ..data } })
+    }
+
+    pub fn keep(&self, Taken { ecosystem, draft, data }: Taken) -> Result<(), Trouble> {
+        let place = self.data_place(ecosystem).map_err(Trouble::Missing)?;
+        let record = self.record_place(ecosystem).map_err(Trouble::Missing)?;
+        if let Some(draft) = draft {
+            draft.keep(&place)?;
+        }
         let text = json!({
             "size": data.size, "sha256": data.sum, "tag": data.tag, "checked": data.checked,
         });
@@ -172,12 +239,12 @@ impl Toolbox {
         draft.keep(&record)
     }
 
-    pub fn take_scanner(&self, curl: &Path) -> Result<(), Trouble> {
+    pub fn take_scanner(&self, curl: &Path, watch: Watch) -> Result<(), Trouble> {
         let release = self.release.ok_or(Trouble::Missing(Missing::NoBuild))?;
         let place = self.scanner_place().map_err(Trouble::Missing)?;
         let address =
             format!("https://{SCANNER_HOST}/releases/download/v{VERSION}/{}", release.file);
-        let draft = download(curl, &address, &place, NAME, release.size)?;
+        let draft = download(curl, &address, &place, (NAME, release.size), watch)?;
         if sum(&draft.0).map_or(true, |sum| sum != release.sum) {
             return Err(Trouble::Unexpected(NAME.to_string()));
         }
@@ -187,7 +254,26 @@ impl Toolbox {
             let mode = fs::Permissions::from_mode(0o700);
             fs::set_permissions(&draft.0, mode).map_err(unwritten)?;
         }
-        draft.keep(&place)
+        draft.keep(&place)?;
+        let is_old = |other: &PathBuf| {
+            *other != place && !other.extension().is_some_and(|end| end == "part")
+        };
+        for old in self.scanners().into_iter().filter(is_old) {
+            let _ = fs::remove_file(old);
+        }
+        Ok(())
+    }
+}
+
+impl Trouble {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Missing(_) | Self::NoCurl => "system",
+            Self::Download(_, Some(23)) | Self::Write(_) => "disk",
+            Self::Download(..) => "connection",
+            Self::Unexpected(_) => "changed",
+            Self::Stopped => "stopped",
+        }
     }
 }
 
@@ -201,7 +287,15 @@ impl Data {
     }
 }
 
-struct Draft(PathBuf);
+pub struct Draft(PathBuf);
+
+pub struct Taken {
+    ecosystem: &'static str,
+    draft: Option<Draft>,
+    data: Data,
+}
+
+pub type Watch<'a> = &'a mut dyn FnMut(u64) -> bool;
 
 impl Draft {
     fn beside(place: &Path) -> Result<Self, Trouble> {
@@ -241,14 +335,16 @@ fn download(
     curl: &Path,
     address: &str,
     place: &Path,
-    what: &str,
-    size: u64,
+    (what, size): (&str, u64),
+    watch: Watch,
 ) -> Result<Draft, Trouble> {
     let draft = Draft::beside(place)?;
     let mut command = fetch(curl, address);
     command.arg("--max-filesize").arg(size.to_string()).arg("--output").arg(&draft.0);
-    let code = match programs::run(command, HEADERS, Instant::now() + DOWNLOAD) {
-        Ok(answer) => answer.code,
+    let goes_on = || watch(draft.0.metadata().map_or(0, |found| found.len()));
+    let code = match programs::watch(command, Instant::now() + DOWNLOAD, goes_on) {
+        Ok(code) => code,
+        Err(programs::Fault::Stopped) => return Err(Trouble::Stopped),
         Err(_) => None,
     };
     if code != Some(0) {
@@ -257,6 +353,21 @@ fn download(
     match draft.0.metadata() {
         Ok(found) if found.len() == size => Ok(draft),
         _ => Err(Trouble::Unexpected(what.to_string())),
+    }
+}
+
+pub fn usual_size(ecosystem: &str) -> u64 {
+    match ecosystem {
+        "npm" => 225_000_000,
+        "PyPI" => 39_000_000,
+        "Go" => 13_000_000,
+        "Packagist" => 12_000_000,
+        "Maven" => 11_000_000,
+        "RubyGems" => 5_500_000,
+        "crates.io" => 4_200_000,
+        "NuGet" => 2_900_000,
+        "Hex" => 1_500_000,
+        _ => 100_000,
     }
 }
 

@@ -77,7 +77,7 @@ pub fn scan(toolbox: &Toolbox, staged: &[Staged], deadline: Instant) -> Result<A
     let command = command(&program, &data, folder.folder());
     let answer = programs::run(command, LONGEST_ANSWER, deadline).map_err(|fault| match fault {
         Fault::Start(detail) => Trouble::Start(detail),
-        Fault::Slow => Trouble::Slow,
+        Fault::Slow | Fault::Stopped => Trouble::Slow,
         Fault::Endless => Trouble::Endless,
     })?;
     read(answer, folder.folder(), staged.len()).ok_or(Trouble::Strange)

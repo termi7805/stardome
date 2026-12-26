@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use std::{env, thread};
 
 const PAUSE: Duration = Duration::from_millis(2);
+const GLANCE: Duration = Duration::from_millis(100);
 const BUSY: usize = 50;
 
 #[derive(Debug)]
@@ -20,6 +21,7 @@ pub enum Fault {
     Start(String),
     Slow,
     Endless,
+    Stopped,
 }
 
 struct Running(Child);
@@ -61,6 +63,25 @@ pub fn run(mut command: Command, most: usize, deadline: Instant) -> Result<Answe
             return Ok(Answer { code: status.code(), out, err });
         }
         thread::sleep(PAUSE);
+    }
+    Err(Fault::Slow)
+}
+
+pub fn watch(
+    mut command: Command,
+    deadline: Instant,
+    mut goes_on: impl FnMut() -> bool,
+) -> Result<Option<i32>, Fault> {
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = Running(start(&mut command).map_err(|error| Fault::Start(error.to_string()))?);
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.0.try_wait() {
+            return Ok(status.code());
+        }
+        if !goes_on() {
+            return Err(Fault::Stopped);
+        }
+        thread::sleep(GLANCE);
     }
     Err(Fault::Slow)
 }

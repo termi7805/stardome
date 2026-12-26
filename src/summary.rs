@@ -6,7 +6,7 @@ use crate::clean;
 use crate::content::Side;
 use crate::findings::Notice;
 use crate::module::Severity;
-use crate::outcome::{Outcome, Verdict};
+use crate::outcome::{Outcome, Pending, Verdict};
 use crate::texts::Lang;
 
 pub const FORMAT: u32 = 1;
@@ -42,6 +42,9 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
     });
     let notes: Vec<_> = lang.missing(outcome).iter().map(|note| short(note)).collect();
     let remarks = outcome.modules.iter().flat_map(|module| &module.remarks);
+    let pending = outcome.modules.iter().filter_map(|module| {
+        module.pending.as_ref().map(|pending| pending_of(&module.name, pending, lang))
+    });
     let verdict = outcome.verdict();
     let summary = json!({
         "format": FORMAT,
@@ -53,10 +56,22 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
         "findings": groups.iter().take(MOST_FINDINGS).map(|group| finding(group, lang)).collect::<Vec<_>>(),
         "moreFindings": groups.len().saturating_sub(MOST_FINDINGS),
         "notes": notes.iter().take(MOST_NOTES).collect::<Vec<_>>(),
+        "pending": pending.collect::<Vec<_>>(),
         "remarks": remarks.map(|one| short(one)).collect::<Vec<_>>(),
         "moreNotes": notes.len().saturating_sub(MOST_NOTES),
     });
     format!("{summary}\n")
+}
+
+pub fn pending_of(module: &str, Pending { kinds, need }: &Pending, lang: Lang) -> Value {
+    json!({
+        "module": short(module),
+        "title": lang.module_told(module).map(|[title, _]| title),
+        "text": short(&need.text),
+        "kinds": kinds,
+        "size": need.size,
+        "from": need.from,
+    })
 }
 
 pub fn name(verdict: Verdict) -> &'static str {

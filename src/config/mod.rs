@@ -215,6 +215,22 @@ impl Settings {
         self.modules.contains_key(module)
     }
 
+    pub fn asks_for(&self, module: &str) -> bool {
+        let names = |one: &Exception| match &one.target {
+            Target::Everything => false,
+            Target::Module(name) => name == module,
+            Target::Rule(rule) => owner(rule) == module,
+        };
+        let mut exceptions = self.exceptions.iter().filter(|one| one.action != Action::Off);
+        let asked = self.modules.get(module).is_some_and(|action| *action != Action::Off);
+        asked || exceptions.any(names)
+    }
+
+    pub fn works(&self, module: &dyn Module) -> bool {
+        let name = module.name();
+        self.runs(name) && (self.asks_for(name) || !module.is_asleep())
+    }
+
     pub fn exceptions(&self) -> impl Iterator<Item = &Exception> {
         self.exceptions.iter()
     }

@@ -56,9 +56,103 @@ fn go(version: &str) -> String {
     format!("module x\n\ngo 1.21.0\n\nrequire golang.org/x/text v{version}\n")
 }
 
+fn with_rules(rules: &str) -> Project {
+    let project = Project::with(&[("package-lock.json", &npm(&[])), ("stardome.toml", rules)]);
+    project.write("package-lock.json", npm(&[("lodash", "4.17.10")]));
+    project
+}
+
+const ON: &str = "[modules]\n\"stardome:dependencies\" = \"warn\"\n";
+
+#[test]
+fn before_the_first_download_it_only_says_what_is_missing() {
+    let project = with_rules("profile = \"strict\"\n");
+    let home = project.home.path();
+    let (code, told) = summary(&project, home);
+    assert_eq!((code, &told["complete"]), (Some(0), &Value::Bool(true)), "{told}");
+    assert!(told["notes"].as_array().unwrap().is_empty());
+    let pending = &told["pending"][0];
+    assert_eq!(
+        (&pending["module"], &pending["kinds"][0]),
+        (&"stardome:dependencies".into(), &"npm".into())
+    );
+    assert!(pending["size"].as_u64() > Some(200_000_000), "{pending}");
+    assert!(pending["from"][0].as_str().unwrap().contains("github.com"));
+    let (_, out, _) = stardome(&project, home, &["check", "--changes"]);
+    assert!(out.contains("not in use") && out.contains("Dependencies not reviewed (npm)"), "{out}");
+    let (_, out, _) = stardome(&project, home, &["check", "--changes", "--format", "sarif"]);
+    let log = serde_json::from_str(&out).unwrap();
+    support::validate(&log);
+    let modules = &log["runs"][0]["properties"]["modules"];
+    let own = modules.as_array().unwrap().iter().find(|one| one["name"] == "stardome:dependencies");
+    assert_eq!(
+        (&own.unwrap()["complete"], &own.unwrap()["pending"]["kinds"][0]),
+        (&false.into(), &"npm".into())
+    );
+    project.write("package-lock.json", npm(&[]));
+    project.write("Podfile.lock", "x");
+    assert!(summary(&project, home).1["pending"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn what_the_settings_say_about_dependencies_counts() {
+    let project = with_rules(&ON.replace("warn", "off"));
+    let (code, told) = summary(&project, project.home.path());
+    assert_eq!((code, told["pending"].as_array().unwrap().len()), (Some(0), 0), "{told}");
+    let excepted = "[[exceptions]]\nmodule = \"stardome:dependencies\"\naction = ";
+    let project = with_rules(&format!("{excepted}\"off\"\nin = \"package-lock.json\"\n"));
+    let (code, told) = summary(&project, project.home.path());
+    assert_eq!((code, told["pending"].as_array().unwrap().len()), (Some(0), 0), "{told}");
+    for rules in [ON, &format!("{excepted}\"warn\"\nin = \"**\"\n")] {
+        let project = with_rules(rules);
+        let (code, told) = summary(&project, project.home.path());
+        assert_eq!((code, &told["complete"]), (Some(3), &Value::Bool(false)), "{told}");
+        assert!(told["pending"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn after_the_first_download_what_is_missing_is_told() {
+    let project = with_rules("");
+    let folder = |home: &Path| match (cfg!(windows), cfg!(target_os = "macos")) {
+        (false, true) => home.join("Library/Application Support/stardome"),
+        _ => home.join("stardome"),
+    };
+    let home = project.home.path();
+    let data = folder(home).join("osv/osv-scalibr/Go");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("all.zip"), "x").unwrap();
+    assert_eq!(summary(&project, home).0, Some(3));
+    let tools = || serde_json::from_str::<Value>(&stardome(&project, home, &["tools"]).1).unwrap();
+    let told = tools();
+    assert_eq!((&told["ready"], &told["needed"][0]), (&true.into(), &"npm".into()), "{told}");
+    assert_eq!((&told["missing"][0], &told["missing"][1]), (&"npm".into(), &"Go".into()));
+    assert_eq!((&told["data"][0]["ready"], &told["size"]), (&false.into(), &1.into()));
+    assert!(told["install"].as_u64() > Some(200_000_000));
+    std::fs::write(folder(home).join("mine"), "x").unwrap();
+    assert_eq!(stardome(&project, home, &["download", "--remove"]).0, Some(0));
+    assert!(folder(home).join("mine").exists() && !folder(home).join("osv").exists());
+    assert_eq!((&tools()["ready"], summary(&project, home).0), (&false.into(), Some(0)));
+    assert_eq!(stardome(&project, home, &["download", "--remove"]).0, Some(0));
+    assert_eq!(stardome(&project, home, &["download", "--remove", "npm"]).0, Some(2));
+}
+
+#[test]
+fn errors_are_told_to_other_programs() {
+    let project = Project::with(&[("a.txt", "a\n")]);
+    let home = project.home.path();
+    let (code, out, err) = stardome(&project, home, &["download", "--format", "json"]);
+    let event: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (code, &event["event"], &event["kind"]),
+        (Some(2), &"error".into(), &"other".into())
+    );
+    assert!(err.contains(event["text"].as_str().unwrap()));
+}
+
 #[test]
 fn without_the_scanner_the_rest_is_still_reviewed() {
-    let project = Project::with(&[("package-lock.json", &npm(&[]))]);
+    let project = with_rules(ON);
     project.write("package-lock.json", npm(&[("lodash", "4.17.10")]));
     let key = format!("const key = \"ghp_{}\";\n", "a8Kd93LmQz7XvB2nR5tYw1PcE6uHs4Jf0GiT");
     project.write("a.js", key);
@@ -98,7 +192,6 @@ fn what_to_download_has_to_be_known() {
 #[ignore = "needs OSV-Scanner and its data"]
 fn the_real_scanner_reviews_offline() {
     let data = PathBuf::from(env::var_os("STARDOME_DATA").unwrap());
-
     let found = |path: &str, before: Option<&str>, after: &str| {
         let project = match before {
             Some(before) => Project::with(&[("a.txt", "a\n"), (path, before)]),

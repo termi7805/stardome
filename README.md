@@ -112,6 +112,7 @@ stardome restore <fingerprint>          removes a dismissal
 stardome settings                       shows the settings and dismissals, in JSON
 stardome set <setting> <value>          changes stardome.toml and leaves the rest
 stardome download [ecosystem…]          downloads what is needed to review dependencies
+stardome download --remove              deletes everything that was downloaded
 stardome tools                          tells what is downloaded and how old it is, in JSON
 stardome licenses                       shows the notices of what it includes from others
 ```
@@ -190,7 +191,8 @@ To tell the two cases of 0 apart, SARIF has `clean`, `warnings`, `blocking` or `
   "moreFindings": 0,
   "notes": [],
   "moreNotes": 0,
-  "remarks": []
+  "remarks": [],
+  "pending": []
 }
 ```
 
@@ -199,6 +201,7 @@ To tell the two cases of 0 apart, SARIF has `clean`, `warnings`, `blocking` or `
 - **`line`**, **`column`**, **`endLine`** and **`endColumn`** mark the fragment. They start at 1, columns count characters and `endColumn` is the one after the last. They are `null` if the finding is about the whole file. With `removed`, they are the ones it had before the change.
 - **`notes`** says what could not be reviewed.
 - **`remarks`** says other things worth knowing, such as the date of the vulnerability data. They do not change the result.
+- **`pending`** says what is not reviewed because [a download is missing](#getting-it-ready): `module`, `title` and `text`, the `kinds` of dependencies, the approximate `size` in bytes (`null` if this system cannot use it) and `from` where. It is not a finding, and does not change the verdict: whoever shows the result should say it.
 - **Limits:** up to 100 findings, 20 places in each and 20 notes. `more…` counts the rest. Each text has up to 1000 characters.
 - **Compatibility:** `format` changes only if a field is removed or changes its meaning. New fields can appear at any time and must be ignored. `stardome info` gives the format in `summaryFormat` without reviewing anything.
 
@@ -450,7 +453,7 @@ Settings with mistakes, with repeated keys, over 1 MiB or that are a link are li
 - Options that those programs add later, and the settings of other agents.
 
 ## The `stardome:dependencies` module
-Looks for dependencies with known vulnerabilities, or listed as malicious, in the [OSV](https://osv.dev) database. It uses [OSV-Scanner](https://github.com/google/osv-scanner) 2.8.1 (Apache-2.0 license), which does not come with Stardome: you download it once.
+Looks for dependencies with known vulnerabilities, or listed as malicious, in the [OSV](https://osv.dev) database. It uses [OSV-Scanner](https://github.com/google/osv-scanner) 2.8.1 (Apache-2.0 license), which does not come with Stardome. **Until you download it, this module is not in use:** if a change touches dependencies, the result says that they are not reviewed and what is missing, but the review is not incomplete.
 
 | Rule | What it reports | Severity |
 |---|---|---|
@@ -474,8 +477,8 @@ It downloads OSV-Scanner and the data for the kinds of dependencies in the proje
 
 - **What is sent.** Only requests for those files, to `github.com` and `osv-vulnerabilities.storage.googleapis.com`. Those servers see your address and which kinds of dependencies you ask for (npm, PyPI…), never which ones you have.
 - **`stardome check` never uses the internet,** and downloads nothing on its own. OSV-Scanner runs in its offline mode.
-- **Updating the data:** run `stardome download` again. It only downloads what has changed.
-- **How old it is.** Every review that uses the data says its date. When it is more than 30 days old, the review is incomplete until you update it.
+- **Updating the data:** run `stardome download` again. Without names, it covers what the project needs and what you already had. It only downloads what has changed.
+- **How old it is.** From the first download on, every review that uses the data says its date. When it is more than 30 days old, the review is incomplete until you update it.
 - **`stardome tools`** says what is there, its date and its size, in one line of JSON.
 
 It needs `curl`, which comes with Windows, macOS and most Linux distributions. Everything goes in one folder; delete it to remove it:
@@ -488,7 +491,22 @@ It needs `curl`, which comes with Windows, macOS and most Linux distributions. E
 
 Only that exact version of OSV-Scanner is used, and its SHA-256 sum is checked in every review. Another copy you may have installed is not used. You can also put it there yourself, with the name `osv-scanner-2.8.1` (`osv-scanner-2.8.1.exe` on Windows).
 
-If you do not want this module, [turn it off](#settings) with `"stardome:dependencies" = "off"`.
+- **If the download stops halfway,** nothing incomplete is used: what you had stays as it was.
+- **Deleting it:** `stardome download --remove`. The module goes back to not being in use.
+
+The [settings](#settings) of the project can ask for more or less:
+- `"stardome:dependencies" = "off"` turns it off, and nothing is said about it.
+- `"block"` or `"warn"` ask for it: without the download, a change in dependencies leaves the review incomplete.
+
+#### From another program
+`stardome tools`, in the folder of the project, says in JSON what there is:
+
+- **`ready`**: whether the first download has been made. **`data`** has the date, `size` and age in `days` of each kind, whether it is `old`, and whether it is `ready` or damaged.
+- **`needed`**: the kinds of dependencies in the project, or `null` outside a repository. **`missing`**: the ones that are not there or are damaged.
+- **`install`** and **`update`**: about how many bytes it takes to download what is missing, or everything again. `null` if this system cannot use it. **`size`** is what it takes up now.
+- **`from`**: where it is downloaded from.
+
+`stardome download --format json` gives one line of JSON per event: `plan`, with the exact sizes; `progress`, with the bytes `done` out of `total` and `what` is being downloaded; and at the end `done` or `error`. An error has a `text` for the person and a `kind`: `connection`, `disk`, `changed`, `system`, `stopped` or `other`. To cancel, close its standard input, which must stay open until then: it cleans up and stops.
 
 ### What `stardome:dependencies` reads
 | Dependencies | Files |
@@ -509,12 +527,12 @@ If you do not want this module, [turn it off](#settings) with `"stardome:depende
 
 If none of them changes, OSV-Scanner does not even start.
 
-These are listed under "Not reviewed" and make the review incomplete:
+Once the module is in use, these are listed under "Not reviewed" and make the review incomplete:
 - **Dependencies that change without their lockfile,** or that are not in it. For example, a new one in `package.json` when `package-lock.json` stays the same.
 - **Versions that are not exact** in `requirements.txt`, such as `flask>=1`, and other files it includes with `-r`.
 - **Kinds of project that are not reviewed yet:** Deno, CocoaPods, Carthage, Conan, vcpkg, Conda, Pixi, sbt, Clojure, Erlang (Rebar), Crystal, Nix, Bazel, Perl, Julia, Zig, Paket, `go.work` and `bun.lockb`.
 - **What the dependencies of a `pom.xml` or a `*.csproj` bring,** and the indirect ones of a `go.mod` for Go 1.16 or earlier.
-- **Everything, if something fails:** OSV-Scanner or its data are missing or damaged, it takes too long, or it does not understand a file. The other modules still work.
+- **Everything, if something fails** after the first download: OSV-Scanner or its data are missing or damaged, it takes too long, or it does not understand a file. The other modules still work.
 
 The project cannot hide findings: its `osv-scanner.toml` is not used. Stardome does not run package managers or code of the project either.
 
