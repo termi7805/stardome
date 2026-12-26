@@ -1507,7 +1507,25 @@ impl Lang {
 
     pub(crate) fn trap(self, fact: &Fact) -> (String, &'static str) {
         match fact {
-            Fact::TestRemoved { name, with_code } => {
+            Fact::TestRemoved { name, with_code, other } => {
+                if let Some(other) = other {
+                    return (
+                        self.pick(
+                            format!(
+                                "La prueba «{name}» ya no está. En su archivo hay una nueva \
+                                parecida: «{other}»."
+                            ),
+                            format!(
+                                "The test \"{name}\" is gone. There is a similar new one in its \
+                                file: \"{other}\"."
+                            ),
+                        ),
+                        self.pick(
+                            "comprueba que la nueva cubre lo mismo.",
+                            "check that the new one covers the same.",
+                        ),
+                    );
+                }
                 let rest = match with_code {
                     true => self.pick(
                         "También se ha borrado código que usaba, así que puede ser normal.",

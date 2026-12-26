@@ -1,6 +1,7 @@
+mod fallback;
 mod tool;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -18,6 +19,7 @@ use tool::{Toolbox, quiet};
 
 pub const NAME: &str = "stardome:secrets";
 const MOST_FINDINGS: usize = 1000;
+const NEARBY: usize = 20;
 const LONGEST_OUTPUT: usize = 64 << 20;
 const OPTIONS: [&str; 12] = [
     "stdin",
@@ -189,9 +191,20 @@ impl Module for Secrets {
         if versions.is_empty() {
             return Ok(report);
         }
-        let found = self
+        let mut places = Vec::new();
+        for index in 0..versions.len() {
+            if let Some((rewritten, lines)) = fallback::rewritten(&versions[index]) {
+                versions.push(rewritten);
+                places.push((index, lines));
+            }
+        }
+        let mut found = self
             .scan(program, &versions, deadline)
             .map_err(|problem| self.lang.secrets_problem(problem).to_string())?;
+        let more = found.split_off(versions.len() - places.len());
+        for ((index, lines), hits) in places.iter().zip(more) {
+            add_fallbacks(&mut found[*index], lines, hits);
+        }
         for (version, mut hits) in versions.iter().zip(found) {
             hits.sort();
             if hits.len() > MOST_FINDINGS {
@@ -203,6 +216,27 @@ impl Module for Secrets {
         }
         Ok(report)
     }
+}
+
+fn add_fallbacks(known: &mut Vec<Hit>, places: &[fallback::Lines], mut more: Vec<Hit>) {
+    for hit in &mut more {
+        hit.lines = hit.lines.and_then(|[line, ..]| places.get(line.checked_sub(1)?).copied());
+    }
+    more.sort();
+    let mut told = HashSet::new();
+    let mut direct: Vec<_> = known.iter().filter_map(|hit| hit.lines).collect();
+    direct.sort_unstable();
+    more.retain(|hit| {
+        let Some([line, start, _, end]) = hit.lines else { return true };
+        let near = direct.partition_point(|direct| (direct[0], direct[1]) <= (line, end));
+        let seen = direct[..near]
+            .iter()
+            .rev()
+            .take(NEARBY)
+            .any(|direct| (direct[2], direct[3]) >= (line, start));
+        !seen && told.insert([line, start])
+    });
+    known.append(&mut more);
 }
 
 fn send(output: &mut impl Write, index: usize, version: &Version) -> io::Result<()> {

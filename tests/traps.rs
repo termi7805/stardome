@@ -102,6 +102,27 @@ fn moving_or_renaming_a_test_is_not_removing_it() {
 }
 
 #[test]
+fn a_test_rewritten_with_another_name_is_less_serious() {
+    let test = |name: &str, body: &str| format!("test(\"{name}\", () => {{\n{body}}})\n");
+    let path = "src/a.test.ts";
+    let old = test("formatDateForTimeline() works", "  expect(old(1)).toBe('a')\n");
+    let new = |name: &str, body: &str| edit(path, &old, &test(name, body));
+    let checks = "  const x = other(2)\n  expect(x).toBe('b')\n";
+    assert_eq!(new("formatDate() works", checks), ["removed-test low"]);
+    assert_eq!(new("reads the settings", checks), ["removed-test medium"]);
+    let unchecked = "  const x = other(2)\n  run(x)\n";
+    assert_eq!(new("formatDate() works", unchecked), ["removed-test medium"]);
+    let trivial = "  const x = other(2)\n  expect(true).toBe(true)\n";
+    assert!(new("formatDate() works", trivial).contains(&"removed-test medium".to_string()));
+    let two =
+        format!("{old}{}", test("formatMonthForTimeline() works", "  expect(m(3)).toBe(4)\n"));
+    let one = test("formatDate() works", checks);
+    assert_eq!(edit(path, &two, &one), ["removed-test low", "removed-test medium"]);
+    let elsewhere = change(&[(path, &old)], &[("src/b.test.ts", &one)]);
+    assert_eq!(elsewhere, ["removed-test medium"]);
+}
+
+#[test]
 fn splitting_a_file_loses_no_test() {
     let many = |range: std::ops::Range<usize>| -> String {
         let test =
