@@ -1,4 +1,5 @@
 use super::Hit;
+use super::worth::{Worth, is_encrypted, is_random};
 use crate::content::Version;
 use crate::module::Severity;
 
@@ -6,6 +7,8 @@ const NEAR: usize = 80;
 const SHORTEST_NAMED: usize = 30;
 const LONGEST: usize = 4000;
 const VERY_LONG: usize = 140;
+const SHORTEST_RANDOM: usize = 16;
+pub const NAMED: [&str; 4] = ["hex-key", "long-token", "random-key", "connection-password"];
 
 pub fn find(version: &Version) -> Vec<Hit> {
     let mut hits = Vec::new();
@@ -23,6 +26,7 @@ pub fn find(version: &Version) -> Vec<Hit> {
             }
             at = end;
         }
+        random(line, number, &mut hits);
         if let Some((from, to)) = connection(line) {
             hits.push(hit("connection-password", false, number, from, to));
         }
@@ -33,7 +37,7 @@ pub fn find(version: &Version) -> Vec<Hit> {
 fn hit(kind: &str, sure: bool, line: usize, from: usize, to: usize) -> Hit {
     let severity = std::cmp::Reverse(if sure { Severity::High } else { Severity::Medium });
     let lines = Some([line, from + 1, line, to]);
-    Hit { severity, lines, kind: kind.to_string(), sure, decoded: false }
+    Hit { severity, lines, kind: kind.to_string(), sure, decoded: false, worth: Worth::Unknown }
 }
 
 fn is_inside(byte: u8) -> bool {
@@ -62,6 +66,56 @@ fn shape(line: &[u8], at: usize, end: usize) -> Option<(&'static str, usize, usi
         return None;
     }
     Some((if hex { "hex-key" } else { "long-token" }, at, end, false))
+}
+
+fn random(line: &[u8], number: usize, hits: &mut Vec<Hit>) {
+    let mut at = 0;
+    while let Some(sign) = line[at..].iter().position(|byte| matches!(byte, b'=' | b':')) {
+        let sign = at + sign;
+        at = sign + 1;
+        let spaces = line[at..].iter().take_while(|byte| matches!(byte, b' ' | b'\t')).count();
+        let mut from = at + spaces;
+        let quote = line.get(from).copied().filter(|byte| matches!(byte, b'"' | b'\'' | b'`'));
+        from += usize::from(quote.is_some());
+        let ends = |byte: &u8| quote.map_or(byte.is_ascii_whitespace(), |quote| *byte == quote);
+        let near = &line[from..line.len().min(from + VERY_LONG)];
+        let to = match near.iter().position(ends) {
+            Some(length) => from + length,
+            None if quote.is_none() && near.len() < VERY_LONG => line.len(),
+            None => continue,
+        };
+        let name = line[..sign].trim_ascii();
+        let name = name.strip_prefix(b"- ").or(name.strip_prefix(b"export ")).unwrap_or(name);
+        let rest = line[to..].trim_ascii();
+        let alone =
+            name.iter().all(|byte| is_inside(*byte)) && (rest.is_empty() || rest.starts_with(b"#"));
+        if quote.is_none() && !alone {
+            continue;
+        }
+        let start = if line[from..to].starts_with(b"base64:") { from + 7 } else { from };
+        let value = &line[start..to];
+        let code: &[u8] = if quote.is_some() { b"/.$<{@" } else { b"/.$<{@(" };
+        let plain = value.iter().all(u8::is_ascii_graphic)
+            && value.first().is_some_and(|byte| !code.contains(byte))
+            && (quote.is_some() || !value.contains(&b'('))
+            && ![&b"://"[..], b"${", b"{{", b"publishable", b"pk_live_", b"pk_test_"]
+                .iter()
+                .any(|way| value.windows(way.len()).any(|part| part == *way));
+        let known = hits.iter().any(|hit| {
+            hit.lines
+                .is_some_and(|[line, first, _, last]| line == number && first <= to && last > start)
+        });
+        if value.len() >= SHORTEST_RANDOM
+            && plain
+            && !known
+            && !is_encrypted(value)
+            && is_random(value)
+            && is_named(line, from)
+        {
+            hits.push(hit("random-key", false, number, start, to));
+            at = to;
+        }
+    }
 }
 
 fn distinct(text: &[u8]) -> usize {
@@ -96,6 +150,8 @@ fn is_named(line: &[u8], at: usize) -> bool {
         "tokens",
         "password",
         "passwd",
+        "pass",
+        "passphrase",
         "pwd",
         "credential",
         "credentials",

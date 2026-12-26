@@ -193,12 +193,13 @@ Looks for passwords and keys written in the files, with [Betterleaks](https://gi
 | Rule | What it reports | Severity |
 |---|---|---|
 | `stardome:secrets/hardcoded-secret` | A key with the shape of a known service, a private key or a PKCS #12 file | High |
-| `stardome:secrets/possible-secret` | Something that looks like a password or key because of its name or shape | Medium |
+| `stardome:secrets/possible-secret` | Something that looks like a password or key because of its name or shape | High if its value looks random, like a real key; low if it looks like an example, such as `changeme`; medium for the rest |
 
 Identifiers, such as a `client-id`, have low severity with either rule.
 
 - **Fallback values are read too,** such as `process.env.API_KEY || "…"` or `${API_KEY:-…}`. Betterleaks does not see many of them as they are, so Stardome also sends them as if they were an assignment.
-- **What Betterleaks misses.** Stardome adds a few shapes of its own: Telegram bot tokens, hexadecimal keys and very long tokens with a telling name, and passwords in database connection strings.
+- **What Betterleaks misses.** Stardome adds a few shapes of its own: Telegram bot tokens, hexadecimal, very long or random values with a telling name, and passwords in database connection strings.
+- **Where it is counts.** In tests, documents and files such as `.env.example`, or with a public name such as `VITE_…`, a random value is medium.
 - **The secret is never repeated.** The finding gives the type and the place, never the value. The value does not go through temporary files or show up in errors either.
 - **Stardome does not check whether it works,** because that would send it over the internet.
 - **The project cannot hide findings.** `.betterleaks.toml`, `.betterleaksignore`, `betterleaks:allow` comments and `BETTERLEAKS_*` variables are not used. No file is skipped because of its name either, as Betterleaks would do with `node_modules`, `package-lock.json` or `jquery.js`.
