@@ -355,12 +355,11 @@ fn hit(finding: &Value) -> Option<(usize, Hit)> {
     let place = &finding["location"];
     let index = place["path"].as_str()?.split('/').next()?.parse().ok()?;
     let number = |name: &str| place[name].as_u64().map(|number| number as usize);
-    let lines = match number("start_line") {
-        Some(line) => {
-            Some([line, number("start_column")?, number("end_line")?, number("end_column")?])
-        }
-        None => None,
-    };
+    let column = |name: &str| number(name).unwrap_or(0);
+    let lines = number("start_line").map(|line| {
+        let last = number("end_line").unwrap_or(line);
+        [line, column("start_column"), last, column("end_column")]
+    });
     let sure = finding["confidence"] == "high";
     let severity = match (kind.ends_with("-id"), sure) {
         (true, _) => Severity::Low,

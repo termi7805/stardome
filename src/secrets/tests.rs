@@ -100,6 +100,33 @@ fn an_answer_that_does_not_fit_is_not_trusted() {
 }
 
 #[test]
+fn a_place_left_out_does_not_hide_the_other_findings() {
+    let versions = [version("a", b"abc\nde\n"), version("b", b"fgh\n")];
+    let secrets = Secrets::new(Lang::En);
+    for (left_out, lines, shown) in [
+        (&["end_column"][..], Some([1, 1, 2, 0]), Some(0..4)),
+        (&["start_column"], Some([1, 0, 2, 2]), Some(0..6)),
+        (&["start_column", "end_column"], Some([1, 0, 2, 0]), Some(0..4)),
+        (&["end_line"], Some([1, 1, 1, 2]), Some(0..2)),
+        (&["start_line", "start_column", "end_line", "end_column"], None, None),
+    ] {
+        let mut odd = found("0/file", 1);
+        let place = &mut odd["finding"]["location"];
+        place["end_line"] = 2.into();
+        for name in left_out {
+            place.as_object_mut().unwrap().remove(*name);
+        }
+        let mut hits = read(&self::lines(&[odd, found("1/file", 1), scan(11, 2)]), &versions)
+            .unwrap_or_else(|| panic!("{left_out:?}"));
+        assert_eq!((hits[0].len(), hits[1].len()), (1, 1), "{left_out:?}");
+        assert_eq!(hits[0][0].lines, lines, "{left_out:?}");
+        let mut hit = hits[0].remove(0);
+        grade(&mut hit, &versions[0]);
+        assert_eq!(secrets.finding(&versions[0], hit).location.range, shown, "{left_out:?}");
+    }
+}
+
+#[test]
 fn a_fallback_value_is_sent_as_an_assignment() {
     let sent = |line: &str| {
         let version = version("a.js", format!("x\n{line}\n").as_bytes());
