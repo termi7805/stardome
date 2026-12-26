@@ -1,6 +1,7 @@
 mod fallback;
 mod shapes;
 mod tool;
+mod worth;
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -17,6 +18,7 @@ use crate::programs::{self, Fault};
 use crate::texts::Lang;
 pub use tool::{Missing, VERSION};
 use tool::{Toolbox, quiet};
+pub use worth::Worth;
 
 pub const NAME: &str = "stardome:secrets";
 const MOST_FINDINGS: usize = 1000;
@@ -73,6 +75,7 @@ struct Hit {
     kind: String,
     sure: bool,
     decoded: bool,
+    worth: Worth,
 }
 
 impl Secrets {
@@ -128,7 +131,7 @@ impl Secrets {
 
     fn finding(&self, version: &Version, hit: Hit) -> Finding {
         let rule = if hit.sure { RULES[0] } else { RULES[1] };
-        let (explanation, fix) = self.lang.secret(&hit.kind, hit.sure, hit.decoded);
+        let (explanation, fix) = self.lang.secret(&hit.kind, hit.sure, hit.decoded, hit.worth);
         Finding {
             rule: rule.to_string(),
             severity: hit.severity.0,
@@ -208,6 +211,7 @@ impl Module for Secrets {
         }
         for (hits, version) in found.iter_mut().zip(&versions) {
             add_unseen(hits, shapes::find(version));
+            hits.iter_mut().for_each(|hit| grade(hit, version));
         }
         for (version, mut hits) in versions.iter().zip(found) {
             hits.sort();
@@ -227,6 +231,20 @@ fn add_fallbacks(known: &mut Vec<Hit>, places: &[fallback::Lines], mut more: Vec
         hit.lines = hit.lines.and_then(|[line, ..]| places.get(line.checked_sub(1)?).copied());
     }
     add_unseen(known, more);
+}
+
+fn grade(hit: &mut Hit, version: &Version) {
+    let guessed = hit.kind.starts_with("generic-") || shapes::NAMED.contains(&&hit.kind[..]);
+    if hit.sure || hit.decoded || hit.severity.0 != Severity::Medium || !guessed {
+        return;
+    }
+    let Some(lines) = hit.lines else { return };
+    hit.worth = worth::worth(version, lines);
+    hit.severity.0 = match hit.worth {
+        Worth::Random => Severity::High,
+        Worth::Unknown => Severity::Medium,
+        Worth::Example => Severity::Low,
+    };
 }
 
 fn add_unseen(known: &mut Vec<Hit>, mut more: Vec<Hit>) {
@@ -331,7 +349,17 @@ fn hit(finding: &Value) -> Option<(usize, Hit)> {
         (false, false) => Severity::Medium,
     };
     let decoded = finding.get("encodings").is_some();
-    Some((index, Hit { severity: std::cmp::Reverse(severity), lines, kind, sure, decoded }))
+    Some((
+        index,
+        Hit {
+            severity: std::cmp::Reverse(severity),
+            lines,
+            kind,
+            sure,
+            decoded,
+            worth: Worth::Unknown,
+        },
+    ))
 }
 
 #[cfg(test)]

@@ -346,7 +346,7 @@ fn kind(path: &str, bytes: &[u8]) -> Kind {
     }
 }
 
-fn is_test_file(path: &str) -> bool {
+pub(crate) fn is_test_file(path: &str) -> bool {
     let mut parts: Vec<_> = path.split('/').collect();
     let name = parts.pop().unwrap_or_default();
     let stem = name.split('.').next().unwrap_or_default();

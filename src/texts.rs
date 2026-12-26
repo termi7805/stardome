@@ -3162,7 +3162,13 @@ impl Lang {
         }
     }
 
-    pub(crate) fn secret(self, kind: &str, sure: bool, decoded: bool) -> (String, &'static str) {
+    pub(crate) fn secret(
+        self,
+        kind: &str,
+        sure: bool,
+        decoded: bool,
+        worth: secrets::Worth,
+    ) -> (String, &'static str) {
         let mut text = match sure {
             true => self.pick(
                 format!("Hay una clave o contraseña a la vista (tipo: {kind})."),
@@ -3174,6 +3180,17 @@ impl Lang {
                 ),
                 format!("This looks like a key, a password or access data (type: {kind})."),
             ),
+        };
+        text += match worth {
+            secrets::Worth::Random => self.pick(
+                " Su valor parece generado al azar, como el de una clave de verdad.",
+                " Its value looks random, like that of a real key.",
+            ),
+            secrets::Worth::Example => self.pick(
+                " Por su valor o su lugar, puede ser un ejemplo o estar cifrado.",
+                " Because of its value or place, it may be an example or encrypted.",
+            ),
+            secrets::Worth::Unknown => "",
         };
         if decoded {
             text += self.pick(

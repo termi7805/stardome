@@ -183,6 +183,81 @@ fn keys_that_betterleaks_misses_are_found() {
 }
 
 #[test]
+fn a_random_value_with_a_telling_name_is_found() {
+    let kinds = |line: &str| -> Vec<String> {
+        shapes::find(&version("a", line.as_bytes())).into_iter().map(|hit| hit.kind).collect()
+    };
+    for line in [
+        "PROXY_PASS = 'qk3m9ZtL2xV7bN4w'",
+        "SECRET_KEY = 'd8^av1w=8c%4bZ2#nesf6=_1k7r#r'",
+        "      APP_KEY: base64:6qEq8Zr2T/7bN+w4Lk9sX1cV5mH3dY2Q==",
+        "SECRET_KEY = 'django-insecure-(av1w=8c%4bZ2#nesf6=_1k7r#r'",
+        "SECRET_KEY = '(t_@2%*#-r)ia2&v-owr@5z9dg_7t4'",
+        "SECRET_KEY = '(t_@2%*#-r)4&v-9z#7*kqzvbnmxwrt-1%c$8!a_3'",
+        "PUSHER_KEY=25e2f7a90b1c8d3e4f56 # the key",
+    ] {
+        assert_eq!(kinds(line), ["random-key"], "{line}");
+    }
+    for line in [
+        "password = load(\"qk3m9ZtL2xV7bN4w\")",
+        "name = 'qk3m9ZtL2xV7bN4w'",
+        "key = 'qk3m9ZtL2xV7bN4w'",
+        "TOKEN_URL='https://a.b/9ZtL2xV7bN4wqk3m'",
+        "PASSWORD=${qk3m9ZtL2xV7bN4w}",
+        "password: ENC[AES256_GCM,data:qk3m9ZtL2xV7bN4w==,iv:6qEq8Zr2T7bN=,type:str]",
+        "API_KEY = 'sb_publishable_qk3m9ZtL2xV7bN4w_1kR7'",
+        "SECRET_NAME = 'my-secret-for-2024-and-2025'",
+        "token = qk3m9ZtL2xV7bN4w + other",
+        "api_key: \"api_key_for_the_client_1_2\"",
+    ] {
+        assert!(kinds(line).is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn a_key_with_two_shapes_is_told_once() {
+    let line = b"ApiKey = \"&units=metric&appid=60a1f7c93be24d08a5e6172bd94c3f80\"";
+    assert_eq!(shapes::find(&version("a.cs", line)).len(), 1);
+}
+
+#[test]
+fn a_guess_is_graded_by_its_value_and_place() {
+    let grade = |path: &str, line: &str, value: &str| {
+        let start = line.find(value).unwrap() + 1;
+        worth::worth(&version(path, line.as_bytes()), [1, start, 1, start + value.len() - 1])
+    };
+    let key = "60a1f7c93be24d08a5e6172bd94c3f80";
+    let line = format!("X_AUTH_TOKEN = \"{key}\"");
+    assert_eq!(grade("src/a.py", &line, key), Worth::Random);
+    assert_eq!(grade("src/a.py", &line, &line), Worth::Random);
+    for path in ["tests/a.py", ".env.example", "README.md"] {
+        assert_eq!(grade(path, &line, key), Worth::Unknown, "{path}");
+    }
+    for name in ["SENTRY_KEY", "VITE_MAP_KEY", "tokenAddress", "PUBLIC_KEY"] {
+        let line = format!("{name} = \"{key}\"");
+        assert_eq!(grade("src/a.py", &line, key), Worth::Unknown, "{name}");
+    }
+    for value in ["changeme", "postgres", "123456", "your_app_password", "admin1", "zk_local_dev"] {
+        assert_eq!(grade("a.yml", &format!("PASSWORD: {value}"), value), Worth::Example, "{value}");
+    }
+    let long = "change-me-to-a-secure-32-char-secret!";
+    assert_eq!(grade("a.yml", &format!("jwt_secret: {long}"), long), Worth::Example);
+    let sealed = format!("Ag{}", "qk3m9ZtL2xV7bN4w".repeat(20));
+    assert_eq!(grade("a.yml", &format!("apikey: {sealed}"), &sealed), Worth::Example);
+    let mine = "AdminPassword2024x";
+    assert_eq!(grade("a.ts", &format!("password: '{mine}'"), mine), Worth::Unknown);
+    let app = "oscwqkzjtrbnmxva";
+    assert_eq!(grade("NOTES.md", &format!("SMTP_PASSWORD={app}"), app), Worth::Unknown);
+    let url = "postgres://user:password@localhost:5432/a";
+    assert_eq!(grade("a.yml", &format!("URL={url}"), url), Worth::Example);
+    let url = "mysql://app:Vx7-kQ2_mZ@db.example.net/a";
+    assert_eq!(grade("a.yml", &format!("URL={url}"), url), Worth::Unknown);
+    assert_eq!(grade("a.yml", "PASSWORD: Admin@123", "Admin@123"), Worth::Example);
+    assert_eq!(grade("a.yml", "PASSWORD: Orquidea#77", "Orquidea#77"), Worth::Unknown);
+    assert_eq!(grade("a.test.js", "password: 'some62'", "some62"), Worth::Example);
+}
+
+#[test]
 fn a_key_seen_twice_is_told_once() {
     let hit = |lines, severity| Hit {
         severity: std::cmp::Reverse(severity),
@@ -190,6 +265,7 @@ fn a_key_seen_twice_is_told_once() {
         kind: "x".into(),
         sure: true,
         decoded: false,
+        worth: Worth::Unknown,
     };
     let places = [[3, 5, 3, 20], [3, 5, 3, 20], [4, 1, 4, 9], [9, 1, 9, 9]];
     let extra = |line, severity| hit([line, 1, line, 30], severity);
@@ -211,7 +287,8 @@ fn an_impossible_place_does_not_lose_the_finding() {
     let version = version("a", "ñandú\nx\n".as_bytes());
     let range = |lines| {
         let severity = std::cmp::Reverse(Severity::High);
-        let hit = Hit { severity, lines, kind: "x".into(), sure: true, decoded: false };
+        let (kind, worth) = ("x".into(), Worth::Unknown);
+        let hit = Hit { severity, lines, kind, sure: true, decoded: false, worth };
         secrets.finding(&version, hit).location.range
     };
     assert_eq!(range(Some([1, 3, 1, 4])), Some(2..4));
