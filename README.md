@@ -127,6 +127,7 @@ El texto oculto se enseña con su código, como `[U+202E]`, y no se descifra: el
 Una configuración con errores, con claves repetidas, de más de 1 MiB o que es un enlace sale en «Sin revisar».
 
 ### Qué se le escapa
+- La configuración que Git ignora, como suele pasar con `.claude/settings.local.json`: los permisos que se añadan ahí no se ven ([#21](https://github.com/termi7805/stardome/issues/21)).
 - Unas instrucciones dañinas escritas a la vista: avisa de que el archivo ha cambiado, no de lo que dice.
 - Un programa que usa un hook y está fuera de las carpetas del agente, o un archivo que se incluye con `@`.
 - Lo que ya permitan la configuración personal o archivos que no han cambiado. Tampoco sabe si una prohibición quitada sigue en uno de ellos: avisa sin necesidad.
