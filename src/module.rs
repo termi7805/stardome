@@ -13,6 +13,9 @@ const STACK: usize = 8 << 20;
 
 pub trait Module: Send + Sync {
     fn name(&self) -> &str;
+    fn rules(&self) -> &'static [&'static str] {
+        &[]
+    }
     fn reads_ignored(&self) -> bool {
         false
     }

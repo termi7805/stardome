@@ -4,7 +4,7 @@ Revisión de seguridad para cambios hechos por agentes de programación: en loca
 
 Compara el código antes y después de un cambio y avisa de lo nuevo: claves escritas en el código, pruebas desactivadas, avisos silenciados, permisos ampliados o texto oculto para engañar a un agente.
 
-**Estado:** en desarrollo. `stardome check` ya revisa los cambios con dos módulos, [`trampas`](#módulo-trampas) y [`agentes`](#módulo-agentes). Las claves todavía no se revisan.
+**Estado:** en desarrollo. `stardome check` ya revisa los cambios con dos módulos, [`trampas`](#módulo-trampas) y [`agentes`](#módulo-agentes). Las claves todavía no se revisan. Lo que bloquea y lo que solo avisa se elige en [`stardome.toml`](#configuración).
 
 ## Compilar
 Hace falta Rust 1.100 o posterior. Para usarlo, Git.
@@ -21,6 +21,8 @@ stardome check                          revisa el proyecto entero
 stardome check --changes                revisa solo lo que ha cambiado
 stardome check --changes --base <ref>   elige con qué rama o commit comparar
 stardome check --format sarif           da el resultado en SARIF 2.1.0
+stardome init                           crea la configuración, stardome.toml
+stardome explain <regla>                explica un aviso
 ```
 
 El resultado sale por la salida estándar; el progreso y los errores, por la de errores. Los textos salen en español o en inglés, según el idioma del sistema.
@@ -59,12 +61,64 @@ Se buscan los archivos del módulo [`agentes`](#módulo-agentes) en las carpetas
 | 2 | No se ha podido empezar o escribir el resultado |
 | 3 | Revisión incompleta |
 
-Para distinguir los dos casos del 0, SARIF lleva `clean`, `warnings`, `blocking` o `incomplete` en `runs[0].properties.verdict`. `complete` dice aparte si se ha revisado todo.
+Para distinguir los dos casos del 0, SARIF lleva `clean`, `warnings`, `blocking` o `incomplete` en `runs[0].properties.verdict`. `complete` dice aparte si se ha revisado todo, y `configuration`, con qué configuración.
 
 ### Qué no revisa
 Lo que no se ha podido revisar sale en el resultado y deja la revisión incompleta: archivos de más de 10 MiB, lo que pase de 256 MiB en total, archivos ilegibles, submódulos y otros repositorios dentro del proyecto.
 
 No mira los commits intermedios: algo que se añadió y se quitó en la misma rama no se ve, aunque siga en la historia.
+
+## Configuración
+`stardome init` crea `stardome.toml` en la raíz del proyecto. Sin ese archivo se usa el perfil recomendado.
+
+```toml
+perfil = "recomendado"
+
+[modulos]
+trampas = "avisa"
+
+[[excepciones]]
+en = "ejemplos/**"
+regla = "trampas/error-ignorado"
+accion = "no"
+```
+
+| Perfil | Qué bloquea |
+|---|---|
+| `basico` | Los avisos altos de `claves` y `agentes`. Los demás módulos solo avisan |
+| `recomendado` | Los avisos altos de todos los módulos |
+| `estricto` | Los avisos altos y medios de todos los módulos |
+
+En `[modulos]`, cada módulo puede cambiar lo que dice el perfil: `"bloquea"`, `"avisa"` o `"no"`, que lo apaga.
+
+**Excepciones.** Cada `[[excepciones]]` lleva una `accion` con esos mismos valores, y al menos `en` o `regla`:
+- `en`: una carpeta o un archivo, desde la raíz y con `/`. `*` vale por cualquier texto dentro de un nombre, y `**` por cualquier número de carpetas.
+- `regla`: una regla, como `trampas/error-ignorado`. Con `"bloquea"`, bloquea con cualquier gravedad.
+- `modulo`: en lugar de `regla`, un módulo entero dentro de `en`. Sin ninguno de los dos, vale para todos.
+
+Si coinciden varias, manda la última. Lo que se apaga se cuenta en el resultado.
+
+### Qué configuración se usa
+**La de la rama base**, en su último commit. Así, quien hace el cambio no puede aflojar su propia revisión. El resultado dice siempre cuál se ha usado.
+
+Crear, modificar o borrar `stardome.toml` da un aviso que no se puede apagar:
+
+| Regla | Qué señala | Gravedad |
+|---|---|---|
+| `configuracion/rebajada` | El cambio puede apagar avisos o hacer que dejen de bloquear | Alta |
+| `configuracion/no-valida` | El cambio deja el archivo con errores, o es un enlace | Alta |
+| `configuracion/cambiada` | El cambio no rebaja nada | Baja |
+
+`stardome check`, sin `--changes`, usa también la de la rama base. Si la de tu carpeta es distinta, lo dice y no la usa. Solo usa la de tu carpeta cuando no hay una rama base clara, y también lo dice.
+
+### Errores
+Si la configuración de la rama base tiene un error, no se usa nada de ella: se revisa con el perfil recomendado, se explica cada error con su línea y la revisión queda incompleta. También queda incompleta si pide un módulo que esta versión todavía no tiene, o si apaga todos.
+
+El archivo tiene que ser texto UTF-8, de 64 KiB como mucho, y no puede ser un enlace.
+
+### Qué se le escapa
+- Un cambio que mueve código a una carpeta con una excepción lo deja fuera de la revisión, como pide la excepción.
+- `configuracion/rebajada` es prudente: avisa de una excepción nueva que no bloquea aunque en la práctica no rebaje nada.
 
 ## Módulo `trampas`
 Busca lo que hace que todo parezca correcto sin que lo sea. Describe el hecho, no la intención: muchos de estos cambios son normales.

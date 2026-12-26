@@ -26,6 +26,21 @@ const MOST_FINDINGS: usize = 1000;
 const MARKED: usize = 32 << 20;
 const SHORT: usize = 400;
 
+const RULES: [&str; 12] = [
+    "agentes/orden-automatica",
+    "agentes/programa-cambiado",
+    "agentes/instrucciones-cambiadas",
+    "agentes/permiso-ampliado",
+    "agentes/modo-sin-preguntas",
+    "agentes/aislamiento-rebajado",
+    "agentes/servidor-mcp",
+    "agentes/complemento-anadido",
+    "agentes/conexion-desviada",
+    "agentes/prohibicion-quitada",
+    "agentes/texto-oculto",
+    "agentes/texto-reordenado",
+];
+
 pub struct Agents {
     pub lang: Lang,
 }
@@ -188,6 +203,10 @@ struct Seen {
 impl Module for Agents {
     fn name(&self) -> &str {
         "agentes"
+    }
+
+    fn rules(&self) -> &'static [&'static str] {
+        &RULES
     }
 
     fn reads_ignored(&self) -> bool {

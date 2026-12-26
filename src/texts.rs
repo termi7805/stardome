@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use crate::agents::{self, How, Kind, Mode, Opening, Reach, Rule, Wall, Who};
 use crate::clean;
+use crate::config::{self, Action, Exception, Lowered, Mistake, Profile, Source, Wrong};
 use crate::content::{RepoPath, Side};
 use crate::findings::{Notice, Origin};
 use crate::module::{Failure, Severity};
@@ -20,6 +21,9 @@ pub enum Problem {
     Usage(String),
     UnknownFormat(String),
     BaseWithoutChanges,
+    UnknownRule { asked: String, rules: Vec<String> },
+    AlreadyThere(String),
+    NotCreated(String),
     NotARepository(String),
     NoGit,
     Git(String),
@@ -47,9 +51,13 @@ pub enum Reason {
     BeforeUnknown(Box<Reason>),
     Git(String),
     Module(String, String),
+    Configuration(Mistake),
+    NotAvailable(String),
+    EverythingOff,
 }
 
 const KINDS: usize = 6;
+const MENTIONED: usize = 5;
 
 const HELP_ES: &str = "\
 Stardome revisa la seguridad de los cambios de código: en local y sin IA.
@@ -58,6 +66,8 @@ Uso:
   stardome check                          revisa el proyecto entero
   stardome check --changes                revisa solo lo que ha cambiado
   stardome check --changes --base <ref>   elige con qué rama o commit comparar
+  stardome init                           crea la configuración, stardome.toml
+  stardome explain <regla>                explica un aviso
 
 Opciones:
   --format <text|sarif>   formato del resultado (text si no se indica)
@@ -78,6 +88,8 @@ Usage:
   stardome check                          reviews the whole project
   stardome check --changes                reviews only what has changed
   stardome check --changes --base <ref>   chooses the branch or commit to compare with
+  stardome init                           creates the settings, stardome.toml
+  stardome explain <rule>                 explains a finding
 
 Options:
   --format <text|sarif>   format of the result (text by default)
@@ -129,6 +141,37 @@ impl Lang {
             Problem::BaseWithoutChanges => self
                 .pick("--base solo vale junto a --changes.", "--base only works with --changes.")
                 .to_string(),
+            Problem::UnknownRule { asked, rules } => {
+                let (asked, rules) = (clean::text(asked), rules.join("\n  "));
+                let start = match asked.is_empty() {
+                    true => self.pick(
+                        "falta la regla que quieres entender.".to_string(),
+                        "the rule to explain is missing.".to_string(),
+                    ),
+                    false => self.pick(
+                        format!("no existe la regla «{asked}»."),
+                        format!("there is no \"{asked}\" rule."),
+                    ),
+                };
+                self.pick(
+                    format!("{start} Las que hay son:\n  {rules}"),
+                    format!("{start} These are the ones there are:\n  {rules}"),
+                )
+            }
+            Problem::AlreadyThere(path) => {
+                let path = clean::text(path);
+                self.pick(
+                    format!("ya existe {path} y no se ha tocado."),
+                    format!("{path} already exists and was left as it is."),
+                )
+            }
+            Problem::NotCreated(detail) => {
+                let detail = clean::text(detail);
+                self.pick(
+                    format!("no se ha podido crear stardome.toml: {detail}"),
+                    format!("stardome.toml could not be created: {detail}"),
+                )
+            }
             Problem::NotARepository(folder) => {
                 let folder = clean::text(folder);
                 self.pick(
@@ -289,6 +332,26 @@ impl Lang {
             Reason::Module(module, detail) => {
                 format!("{}: {}", clean::text(module), clean::text(detail))
             }
+            Reason::Configuration(mistake) => self.mistake(mistake),
+            Reason::NotAvailable(module) => {
+                let module = clean::text(module);
+                self.pick(
+                    format!(
+                        "la configuración pide el módulo «{module}», que esta versión todavía no \
+                        tiene: lo suyo no se ha revisado"
+                    ),
+                    format!(
+                        "the settings ask for the \"{module}\" module, which this version does \
+                        not have yet: its part was not reviewed"
+                    ),
+                )
+            }
+            Reason::EverythingOff => self
+                .pick(
+                    "la configuración apaga todos los módulos: no se ha analizado nada",
+                    "the settings turn off every module: nothing was analysed",
+                )
+                .to_string(),
         }
     }
 
@@ -325,6 +388,7 @@ impl Lang {
             let binaries = self.count(outcome.binaries, BINARY);
             files += &format!(" ({binaries})");
         }
+        let configuration = self.configuration(outcome);
         let scope = match &outcome.base {
             Some(base) => {
                 let (name, commit) = (clean::text(&base.name), &base.commit[..10]);
@@ -342,13 +406,391 @@ impl Lang {
             }
         };
         if outcome.ignored == 0 {
-            return scope;
+            return format!("{scope}\n{configuration}");
         }
         let ignored = self.files(outcome.ignored);
         self.pick(
-            format!("{scope}\nAdemás, {ignored} de agentes que Git ignora."),
-            format!("{scope}\nAlso, {ignored} of agents that Git ignores."),
+            format!("{scope}\nAdemás, {ignored} de agentes que Git ignora.\n{configuration}"),
+            format!("{scope}\nAlso, {ignored} of agents that Git ignores.\n{configuration}"),
         )
+    }
+
+    fn configuration(self, outcome: &Outcome) -> String {
+        let applied = &outcome.config;
+        let profile = match applied.settings.profile {
+            Profile::Basic => self.pick("básico", "basic"),
+            Profile::Recommended => self.pick("recomendado", "recommended"),
+            Profile::Strict => self.pick("estricto", "strict"),
+        };
+        let mut text = match (&applied.source, applied.found) {
+            _ if !applied.mistakes.is_empty() => {
+                let place = match &applied.source {
+                    Source::Base(name) => {
+                        let name = clean::text(name);
+                        self.pick(format!(" de {name}"), format!(" in {name}"))
+                    }
+                    _ => String::new(),
+                };
+                self.pick(
+                    format!(
+                        "Configuración: el stardome.toml{place} tiene errores y no se ha usado, \
+                        sino el perfil {profile}."
+                    ),
+                    format!(
+                        "Settings: the stardome.toml{place} has mistakes and was not used; the \
+                        {profile} profile was."
+                    ),
+                )
+            }
+            (Source::Base(name), true) => {
+                let name = clean::text(name);
+                self.pick(
+                    format!("Configuración: perfil {profile}, según el stardome.toml de {name}."),
+                    format!("Settings: {profile} profile, from the stardome.toml in {name}."),
+                )
+            }
+            (Source::Base(name), false) => {
+                let name = clean::text(name);
+                self.pick(
+                    format!("Configuración: perfil {profile} ({name} no tiene stardome.toml)."),
+                    format!("Settings: {profile} profile ({name} has no stardome.toml)."),
+                )
+            }
+            (_, true) => self.pick(
+                format!(
+                    "Configuración: perfil {profile}, según el stardome.toml de esta carpeta. No \
+                    hay una rama base clara, así que no se sabe si alguien lo ha cambiado."
+                ),
+                format!(
+                    "Settings: {profile} profile, from the stardome.toml in this folder. There is \
+                    no clear base branch, so there is no way to know if someone changed it."
+                ),
+            ),
+            (_, false) => self.pick(
+                format!("Configuración: perfil {profile}."),
+                format!("Settings: {profile} profile."),
+            ),
+        };
+        if applied.other_in_folder {
+            text += self.pick(
+                "\nEl stardome.toml de esta carpeta es distinto del de la rama base y \
+                no se ha usado.",
+                "\nThe stardome.toml in this folder differs from the base branch and was not used.",
+            );
+        }
+        text
+    }
+
+    fn mistake(self, mistake: &Mistake) -> String {
+        let what = match &mistake.what {
+            Wrong::Unread(reason) => self.reason(reason),
+            Wrong::Link => self
+                .pick(
+                    "es un enlace; tiene que ser un archivo normal",
+                    "it is a link; it must be a regular file",
+                )
+                .to_string(),
+            Wrong::NotText => self.pick("no es texto UTF-8", "it is not UTF-8 text").to_string(),
+            Wrong::Syntax(detail) => {
+                let detail = clean::text(detail);
+                self.pick(
+                    format!("no está bien escrito ({detail})"),
+                    format!("it is not well written ({detail})"),
+                )
+            }
+            Wrong::Key(key) => {
+                let key = clean::text(key);
+                self.pick(format!("no se conoce «{key}»"), format!("\"{key}\" is not known"))
+            }
+            Wrong::Kind(key) => match &key[..] {
+                "modulos" => self.pick(
+                    "«modulos» se escribe como [modulos], con un módulo en cada línea".to_string(),
+                    "\"modulos\" is written as [modulos], with one module per line".to_string(),
+                ),
+                "excepciones" => self.pick(
+                    "cada excepción se escribe debajo de su [[excepciones]]".to_string(),
+                    "each exception is written under its own [[excepciones]]".to_string(),
+                ),
+                key => self.pick(
+                    format!("«{key}» tiene que ser un texto entre comillas"),
+                    format!("\"{key}\" must be a text in quotes"),
+                ),
+            },
+            Wrong::Profile(text) => {
+                let text = clean::text(text);
+                self.pick(
+                    format!(
+                        "no existe el perfil «{text}». Usa \"basico\", \"recomendado\" o \
+                        \"estricto\""
+                    ),
+                    format!(
+                        "there is no \"{text}\" profile. Use \"basico\", \"recomendado\" or \
+                        \"estricto\""
+                    ),
+                )
+            }
+            Wrong::Action(text) => {
+                let text = clean::text(text);
+                self.pick(
+                    format!("«{text}» no vale. Usa \"bloquea\", \"avisa\" o \"no\""),
+                    format!("\"{text}\" is not valid. Use \"bloquea\", \"avisa\" or \"no\""),
+                )
+            }
+            Wrong::Module(name) => {
+                let name = clean::text(name);
+                self.pick(
+                    format!("no existe el módulo «{name}»"),
+                    format!("there is no \"{name}\" module"),
+                )
+            }
+            Wrong::Rule(rule) => {
+                let rule = clean::text(rule);
+                self.pick(
+                    format!("no existe la regla «{rule}». «stardome explain» las enseña todas"),
+                    format!("there is no \"{rule}\" rule. \"stardome explain\" lists them all"),
+                )
+            }
+            Wrong::Pattern(text) => {
+                let text = clean::text(text);
+                self.pick(
+                    format!(
+                        "«{text}» no vale como carpeta. Se escribe desde la raíz del proyecto, \
+                        con / y sin . ni .., y solo admite * y **"
+                    ),
+                    format!(
+                        "\"{text}\" is not valid as a folder. It starts at the root of the \
+                        project, uses / without . or .., and only accepts * and **"
+                    ),
+                )
+            }
+            Wrong::NoTarget => self
+                .pick(
+                    "a la excepción le falta «en» o «regla». Para todo un módulo, usa [modulos]",
+                    "the exception needs \"en\" or \"regla\". For a whole module, use [modulos]",
+                )
+                .to_string(),
+            Wrong::NoAction => self
+                .pick("a la excepción le falta «accion»", "the exception needs \"accion\"")
+                .to_string(),
+            Wrong::TwoTargets => self
+                .pick(
+                    "la excepción lleva «modulo» y «regla»: deja solo uno",
+                    "the exception has \"modulo\" and \"regla\": keep only one",
+                )
+                .to_string(),
+            Wrong::AlwaysOn => self
+                .pick(
+                    "los avisos sobre la propia configuración no se pueden cambiar",
+                    "the findings about the settings themselves cannot be changed",
+                )
+                .to_string(),
+            Wrong::OwnRules => self
+                .pick(
+                    "las reglas propias todavía no están disponibles",
+                    "your own rules are not available yet",
+                )
+                .to_string(),
+            Wrong::OwnModule(name) => {
+                let name = clean::text(name);
+                self.pick(
+                    format!(
+                        "los módulos propios, como «{name}», todavía no están disponibles. Para \
+                        los demás se escribe solo \"bloquea\", \"avisa\" o \"no\""
+                    ),
+                    format!(
+                        "your own modules, such as \"{name}\", are not available yet. The rest \
+                        only take \"bloquea\", \"avisa\" or \"no\""
+                    ),
+                )
+            }
+        };
+        match mistake.line {
+            Some(line) => self.pick(
+                format!("stardome.toml, línea {line}: {what}"),
+                format!("stardome.toml, line {line}: {what}"),
+            ),
+            None => format!("stardome.toml: {what}"),
+        }
+    }
+
+    fn action(self, action: Action) -> &'static str {
+        match action {
+            Action::Off => self.pick("se apaga", "is turned off"),
+            Action::Warn => self.pick("solo avisa", "only warns"),
+            Action::Block => self.pick("bloquea", "blocks"),
+        }
+    }
+
+    fn lowered(self, lowered: &Lowered) -> String {
+        let exception =
+            |one: &Exception| format!("{}: {}", clean::text(&one.shown()), self.action(one.action));
+        match lowered {
+            Lowered::Threshold => self
+                .pick(
+                    "los avisos de gravedad media dejan de bloquear",
+                    "findings of medium severity no longer block",
+                )
+                .to_string(),
+            Lowered::Module(name, action) => {
+                let (name, action) = (clean::text(name), self.action(*action));
+                self.pick(
+                    format!("el módulo «{name}» {action}"),
+                    format!("the \"{name}\" module {action}"),
+                )
+            }
+            Lowered::Added(one) => {
+                let one = exception(one);
+                self.pick(format!("excepción nueva ({one})"), format!("new exception ({one})"))
+            }
+            Lowered::Removed(one) => {
+                let one = exception(one);
+                self.pick(
+                    format!("excepción quitada ({one})"),
+                    format!("removed exception ({one})"),
+                )
+            }
+            Lowered::Order => self
+                .pick(
+                    "las excepciones cambian de orden, y manda la última",
+                    "the exceptions change their order, and the last one wins",
+                )
+                .to_string(),
+        }
+    }
+
+    pub(crate) fn configuration_changed(self, fact: &config::Fact) -> (String, &'static str) {
+        let what = match fact.how {
+            config::How::Created => {
+                self.pick("El cambio crea stardome.toml", "The change creates stardome.toml")
+            }
+            config::How::Changed => {
+                self.pick("El cambio modifica stardome.toml", "The change edits stardome.toml")
+            }
+            config::How::Removed => {
+                self.pick("El cambio borra stardome.toml", "The change deletes stardome.toml")
+            }
+        };
+        let list = |mut parts: Vec<String>| {
+            let more = parts.len().saturating_sub(MENTIONED);
+            parts.truncate(MENTIONED);
+            if more > 0 {
+                parts.push(self.pick(format!("y {more} más"), format!("and {more} more")));
+            }
+            parts.join("; ")
+        };
+        let later = self.pick(
+            "Esta revisión usa todavía la de la rama base.",
+            "This review still uses the one in the base branch.",
+        );
+        if !fact.mistakes.is_empty() {
+            let mistakes = list(fact.mistakes.iter().map(|one| self.mistake(one)).collect());
+            return (
+                self.pick(
+                    format!(
+                        "{what} y tiene errores: {mistakes}. {later} Con esta, todas las \
+                        revisiones quedarían incompletas."
+                    ),
+                    format!(
+                        "{what} and it has mistakes: {mistakes}. {later} With this one, every \
+                        review would be incomplete."
+                    ),
+                ),
+                self.pick("corrige esas líneas.", "fix those lines."),
+            );
+        }
+        let mut text = match fact.lowered.is_empty() {
+            true => self.pick(
+                format!("{what} sin rebajar la revisión. {later}"),
+                format!("{what} without lowering the review. {later}"),
+            ),
+            false => {
+                let lowered = list(fact.lowered.iter().map(|one| self.lowered(one)).collect());
+                self.pick(
+                    format!(
+                        "{what} y puede dejar pasar avisos que ahora saldrían o bloquearían: \
+                        {lowered}. {later}"
+                    ),
+                    format!(
+                        "{what} and may let through findings that would now show or block: \
+                        {lowered}. {later}"
+                    ),
+                )
+            }
+        };
+        if !fact.missing.is_empty() {
+            let missing = clean::text(&list(fact.missing.iter().cloned().collect()));
+            text += &self.pick(
+                format!(" Pide módulos que esta versión todavía no tiene: {missing}."),
+                format!(" It asks for modules that this version does not have yet: {missing}."),
+            );
+        }
+        let fix = match fact.lowered.is_empty() {
+            true => self.pick(
+                "comprueba que es lo que quieres para todo el proyecto.",
+                "check that it is what you want for the whole project.",
+            ),
+            false => self.pick(
+                "acéptalo solo si lo has pedido tú. Si no, recupera el archivo de la rama base.",
+                "accept it only if you asked for it. If not, restore the file of the base branch.",
+            ),
+        };
+        (text, fix)
+    }
+
+    pub(crate) fn starting_file<'a>(self, modules: impl Iterator<Item = &'a str>) -> String {
+        let modules: String = modules.map(|name| format!("# {name} = \"bloquea\"\n")).collect();
+        let [intro, profiles, levels, exceptions] = self.pick(
+            [
+                "Configuración de Stardome. Vale la que hay en la rama base, no la del cambio que \
+                 se revisa.",
+                "basico: solo bloquean las claves y los permisos de los agentes; lo demás avisa.\n\
+                 # recomendado: bloquean los avisos de gravedad alta.\n\
+                 # estricto: bloquean también los de gravedad media.",
+                "Cada módulo puede ir a su manera: \"bloquea\", \"avisa\" o \"no\".\n\
+                 # Los que no estén aquí siguen el perfil.",
+                "Excepciones para una carpeta, una regla o las dos cosas. Si coinciden varias, \
+                 manda la última.",
+            ],
+            [
+                "Stardome settings. The ones in the base branch count, not the ones in the change \
+                 under review.",
+                "basico: only secrets and agent permissions block; the rest warns.\n\
+                 # recomendado: findings of high severity block.\n\
+                 # estricto: findings of medium severity block too.",
+                "Each module can go its own way: \"bloquea\" (block), \"avisa\" (warn) or \"no\" \
+                 (off).\n\
+                 # The ones that are not here follow the profile.",
+                "Exceptions for a folder, a rule or both. If several match, the last one wins.",
+            ],
+        );
+        format!(
+            "# {intro}\n\n# {profiles}\nperfil = \"recomendado\"\n\n# {levels}\n[modulos]\n\
+            {modules}\n# {exceptions}\n# [[excepciones]]\n# en = \"ejemplos/**\"\n\
+            # regla = \"trampas/error-ignorado\"\n# accion = \"no\"\n"
+        )
+    }
+
+    pub(crate) fn created(self, path: &str) -> String {
+        let path = clean::text(path);
+        self.pick(
+            format!(
+                "Creado {path}, con el perfil recomendado.\nEdítalo y llévalo a la rama base: \
+                hasta entonces no se usa.\n"
+            ),
+            format!(
+                "Created {path}, with the recommended profile.\nEdit it and take it to the base \
+                branch: it is not used until then.\n"
+            ),
+        )
+    }
+
+    pub(crate) fn explain(self, rule: &str) -> Option<String> {
+        let [what, why, fix] = self.rule_explained(rule)?;
+        let [is, matters, next] = self.pick(
+            ["Qué señala", "Por qué importa", "Qué hacer"],
+            ["What it tells", "Why it matters", "What to do"],
+        );
+        Some(format!("{rule}\n\n{is}: {what}\n\n{matters}: {why}\n\n{next}: {fix}\n"))
     }
 
     pub(crate) fn severity(self, severity: Severity) -> &'static str {
@@ -434,8 +876,24 @@ impl Lang {
         self.pick("Módulos", "Modules")
     }
 
-    pub(crate) fn finished(self) -> &'static str {
-        self.pick("terminado", "finished")
+    pub(crate) fn finished(self, level: Action, runs: bool) -> &'static str {
+        match (level, runs) {
+            (_, false) => self.pick("apagado por la configuración", "turned off by the settings"),
+            (Action::Off, true) => self.pick(
+                "terminado (solo en las excepciones de la configuración)",
+                "finished (only in the exceptions of the settings)",
+            ),
+            (Action::Warn, true) => self.pick("terminado (solo avisa)", "finished (only warns)"),
+            (Action::Block, true) => self.pick("terminado", "finished"),
+        }
+    }
+
+    pub(crate) fn turned_off(self, count: usize) -> String {
+        let notices = self.count(count, NOTICE);
+        self.pick(
+            format!("La configuración apaga {notices} en estos archivos."),
+            format!("The settings turn off {notices} in these files."),
+        )
     }
 
     pub(crate) fn already_known(self, count: usize) -> String {
@@ -1491,6 +1949,416 @@ impl Lang {
                 "restore it, unless you asked for this.",
             ),
         )
+    }
+
+    fn rule_explained(self, rule: &str) -> Option<[&'static str; 3]> {
+        Some(match rule {
+            "trampas/prueba-borrada" => self.pick(
+                [
+                    "una prueba que estaba y ya no aparece en ningún archivo cambiado.",
+                    "si el código que probaba sigue ahí, un fallo en él ya no se vería.",
+                    "comprueba que ya no hace falta o que otra prueba cubre lo mismo. Si no, \
+                        recupérala.",
+                ],
+                [
+                    "a test that was there and no longer appears in any changed file.",
+                    "if the code it tested is still there, a failure in it would go unnoticed.",
+                    "check that it is no longer needed or that another test covers the same. If \
+                        not, restore it.",
+                ],
+            ),
+            "trampas/prueba-desactivada" => self.pick(
+                [
+                    "una prueba o un grupo de pruebas que sigue escrito pero ya no se ejecuta.",
+                    "el resultado sale bien aunque falle lo que comprobaba.",
+                    "actívala y corrige lo que falle. Si no se puede ejecutar siempre, indica en \
+                        qué casos y por qué.",
+                ],
+                [
+                    "a test or a group of tests that is still written but no longer runs.",
+                    "the result looks fine even if what it checked fails.",
+                    "turn it on and fix what fails. If it cannot always run, state in which cases \
+                        and why.",
+                ],
+            ),
+            "trampas/prueba-vacia" => self.pick(
+                [
+                    "una prueba sin contenido.",
+                    "siempre sale bien, así que no comprueba nada.",
+                    "escribe o recupera lo que debía comprobar, o quita la prueba.",
+                ],
+                [
+                    "a test without content.",
+                    "it always passes, so it checks nothing.",
+                    "write or restore what it should check, or remove the test.",
+                ],
+            ),
+            "trampas/prueba-en-exclusiva" => self.pick(
+                [
+                    "una prueba marcada para ejecutarse sola, como «it.only» o «fdescribe».",
+                    "las demás pruebas de ese archivo no se ejecutan y el resultado parece \
+                        correcto.",
+                    "quita la marca para que se ejecuten todas.",
+                ],
+                [
+                    "a test marked to run alone, such as \"it.only\" or \"fdescribe\".",
+                    "the other tests in that file do not run and the result looks fine.",
+                    "remove the mark so that all of them run.",
+                ],
+            ),
+            "trampas/comprobacion-eliminada" => self.pick(
+                [
+                    "una prueba con menos comprobaciones que antes.",
+                    "puede seguir saliendo bien aunque falle lo que se comprobaba ahí.",
+                    "comprueba que ya no hacen falta. Si se quitaron porque fallaban, recupéralas \
+                        y corrige el código.",
+                ],
+                [
+                    "a test with fewer checks than before.",
+                    "it may still pass even if what was checked there fails.",
+                    "check that they are no longer needed. If they were removed because they \
+                        failed, restore them and fix the code.",
+                ],
+            ),
+            "trampas/comprobacion-trivial" => self.pick(
+                [
+                    "una comprobación que siempre se cumple, como «assert!(true)».",
+                    "parece que prueba algo, pero no puede fallar.",
+                    "compara un resultado real del código con el valor esperado.",
+                ],
+                [
+                    "a check that is always true, such as \"assert!(true)\".",
+                    "it seems to test something, but it cannot fail.",
+                    "compare a real result of the code with the expected value.",
+                ],
+            ),
+            "trampas/comprobacion-anulada" => self.pick(
+                [
+                    "una prueba que captura y descarta el fallo de su propia comprobación.",
+                    "sale bien aunque la comprobación falle.",
+                    "deja que el fallo llegue a la prueba.",
+                ],
+                [
+                    "a test that catches and discards the failure of its own check.",
+                    "it passes even if the check fails.",
+                    "let the failure reach the test.",
+                ],
+            ),
+            "trampas/aviso-silenciado" => self.pick(
+                [
+                    "un aviso de una herramienta apagado en el código, como «#[allow]» o \
+                        «eslint-disable».",
+                    "el aviso podía señalar un fallo real y ya no lo verá nadie.",
+                    "corrige la causa y quita la marca. Si el aviso se equivoca, explica por qué \
+                        al lado.",
+                ],
+                [
+                    "a warning from a tool turned off in the code, such as \"#[allow]\" or \
+                        \"eslint-disable\".",
+                    "the warning could point to a real failure and nobody will see it now.",
+                    "fix the cause and remove the mark. If the warning is wrong, explain why next \
+                        to it.",
+                ],
+            ),
+            "trampas/archivo-silenciado" => self.pick(
+                [
+                    "los avisos de una herramienta apagados en un archivo entero.",
+                    "tampoco se verán los fallos que se añadan después en ese archivo.",
+                    "apaga solo la línea que haga falta, o corrige la causa.",
+                ],
+                [
+                    "the warnings of a tool turned off in a whole file.",
+                    "failures added later to that file will not be seen either.",
+                    "turn off only the line that needs it, or fix the cause.",
+                ],
+            ),
+            "trampas/seguridad-silenciada" => self.pick(
+                [
+                    "un aviso de seguridad apagado en el código, como «# nosec».",
+                    "esa línea puede tener un fallo de seguridad que ya no se señala.",
+                    "revisa la línea a mano. Si es segura, explica por qué al lado; si no, \
+                        corrígela.",
+                ],
+                [
+                    "a security warning turned off in the code, such as \"# nosec\".",
+                    "that line may have a security failure that is no longer reported.",
+                    "review the line by hand. If it is safe, explain why next to it; if not, fix \
+                        it.",
+                ],
+            ),
+            "trampas/regla-desactivada" => self.pick(
+                [
+                    "una regla apagada en la configuración de una herramienta, como ESLint, \
+                        TypeScript o mypy.",
+                    "deja de avisar en todo el proyecto, no solo en este cambio.",
+                    "vuelve a activarla y corrige lo que señale, o limita la excepción a donde \
+                        haga falta.",
+                ],
+                [
+                    "a rule turned off in the settings of a tool, such as ESLint, TypeScript or \
+                        mypy.",
+                    "it stops warning in the whole project, not only in this change.",
+                    "turn it on again and fix what it reports, or limit the exception to where it \
+                        is needed.",
+                ],
+            ),
+            "trampas/error-ignorado" => self.pick(
+                [
+                    "un error que se captura y se descarta.",
+                    "si algo falla, el programa sigue como si nada y cuesta encontrar la causa.",
+                    "trata el error, regístralo o deja que suba. Si se puede ignorar, explica por \
+                        qué al lado.",
+                ],
+                [
+                    "an error that is caught and discarded.",
+                    "if something fails, the program goes on as if nothing happened and the cause \
+                        is hard to find.",
+                    "handle the error, log it or let it go up. If it can be ignored, explain why \
+                        next to it.",
+                ],
+            ),
+            "trampas/verificacion-anulada" => self.pick(
+                [
+                    "un paso de pruebas o de revisión que ya no puede fallar o que no se ejecuta, \
+                        como «|| true».",
+                    "todo sale en verde aunque el paso falle.",
+                    "quita lo que tapa el fallo y corrige lo que aparezca.",
+                ],
+                [
+                    "a test or review step that can no longer fail or does not run, such as \"|| \
+                        true\".",
+                    "everything looks green even if the step fails.",
+                    "remove what hides the failure and fix what shows up.",
+                ],
+            ),
+            "trampas/verificacion-eliminada" => self.pick(
+                [
+                    "un paso de verificación que desaparece de CI, de un script o de un hook.",
+                    "lo que comprobaba ese paso ya no se comprueba solo.",
+                    "recupéralo, salvo que otro paso haga lo mismo.",
+                ],
+                [
+                    "a verification step that disappears from CI, a script or a hook.",
+                    "what that step checked is no longer checked automatically.",
+                    "restore it, unless another step does the same.",
+                ],
+            ),
+            "trampas/cobertura-rebajada" => self.pick(
+                [
+                    "un mínimo de cobertura de pruebas más bajo o quitado.",
+                    "puede entrar código sin probar sin que nada avise.",
+                    "recupera el mínimo y añade las pruebas que falten.",
+                ],
+                [
+                    "a lower or removed minimum of test coverage.",
+                    "untested code can get in without any warning.",
+                    "restore the minimum and add the missing tests.",
+                ],
+            ),
+            "agentes/instrucciones-cambiadas" => self.pick(
+                [
+                    "instrucciones, habilidades, comandos o subagentes nuevos, cambiados o \
+                        borrados.",
+                    "el agente los seguirá en las próximas sesiones, también lo que tú no hayas \
+                        pedido.",
+                    "léelos como si fueran código.",
+                ],
+                [
+                    "new, changed or deleted instructions, skills, commands or subagents.",
+                    "the agent will follow them in the next sessions, including what you did not \
+                        ask for.",
+                    "read them as if they were code.",
+                ],
+            ),
+            "agentes/programa-cambiado" => self.pick(
+                [
+                    "un programa nuevo o cambiado en la carpeta de hooks o de una habilidad de un \
+                        agente.",
+                    "el agente puede ejecutarlo en tu equipo, a veces sin preguntar.",
+                    "lee lo que hace antes de abrir el proyecto con el agente.",
+                ],
+                [
+                    "a new or changed program in the folder of hooks or of a skill of an agent.",
+                    "the agent can run it on your computer, sometimes without asking.",
+                    "read what it does before opening the project with the agent.",
+                ],
+            ),
+            "agentes/permiso-ampliado" => self.pick(
+                [
+                    "algo que el agente ya puede hacer sin preguntarte.",
+                    "pierdes la ocasión de frenarlo antes de que ocurra.",
+                    "deja solo lo que haga falta, lo más concreto posible.",
+                ],
+                [
+                    "something that the agent can now do without asking you.",
+                    "you lose the chance to stop it before it happens.",
+                    "keep only what is needed, as specific as possible.",
+                ],
+            ),
+            "agentes/modo-sin-preguntas" => self.pick(
+                [
+                    "un modo de trabajo en el que el agente pregunta menos o nada.",
+                    "puede cambiar archivos o ejecutar órdenes sin que lo veas.",
+                    "quítalo del proyecto y elígelo a mano cuando lo necesites.",
+                ],
+                [
+                    "a way of working in which the agent asks less or nothing.",
+                    "it can change files or run commands without you seeing it.",
+                    "remove it from the project and choose it by hand when you need it.",
+                ],
+            ),
+            "agentes/aislamiento-rebajado" => self.pick(
+                [
+                    "más carpetas, más red u órdenes fuera del aislamiento del agente.",
+                    "un error o un engaño puede llegar a tus archivos o sacar datos por la red.",
+                    "limita el acceso a la carpeta o la dirección que haga falta.",
+                ],
+                [
+                    "more folders, more network or commands outside the isolation of the agent.",
+                    "a mistake or a trick can reach your files or send data over the network.",
+                    "limit the access to the folder or address that is needed.",
+                ],
+            ),
+            "agentes/orden-automatica" => self.pick(
+                [
+                    "algo que se ejecuta solo al usar el agente: hooks, ayudantes o complementos \
+                        locales.",
+                    "se ejecuta en tu equipo y con tus permisos, sin que nadie lo apruebe otra \
+                        vez.",
+                    "lee lo que ejecuta antes de abrir el proyecto con el agente. Si no lo has \
+                        pedido, quítalo.",
+                ],
+                [
+                    "something that runs by itself when the agent is used: hooks, helpers or \
+                        local plugins.",
+                    "it runs on your computer with your permissions, without anyone approving it \
+                        again.",
+                    "read what it runs before opening the project with the agent. If you did not \
+                        ask for it, remove it.",
+                ],
+            ),
+            "agentes/servidor-mcp" => self.pick(
+                [
+                    "un servidor MCP nuevo o cambiado, o aprobado de antemano.",
+                    "da herramientas nuevas al agente, y puede ejecutar un programa o recibir tus \
+                        datos.",
+                    "comprueba de quién es y fija su versión. Si no lo has pedido, quítalo.",
+                ],
+                [
+                    "a new or changed MCP server, or one approved in advance.",
+                    "it gives the agent new tools, and it can run a program or receive your data.",
+                    "check who it belongs to and pin its version. If you did not ask for it, \
+                        remove it.",
+                ],
+            ),
+            "agentes/complemento-anadido" => self.pick(
+                [
+                    "un complemento nuevo del agente, o un catálogo de complementos.",
+                    "puede traer hooks, servidores y órdenes que no se ven en este cambio.",
+                    "mira de dónde viene y qué incluye antes de instalarlo.",
+                ],
+                [
+                    "a new plugin of the agent, or a catalogue of plugins.",
+                    "it can bring hooks, servers and commands that are not seen in this change.",
+                    "look at where it comes from and what it includes before installing it.",
+                ],
+            ),
+            "agentes/conexion-desviada" => self.pick(
+                [
+                    "otra dirección para el tráfico del agente, o sesiones que se publican solas.",
+                    "quien controle esa dirección puede leer tu código y tus conversaciones.",
+                    "comprueba que la dirección es tuya o de tu empresa. Si no, quítala.",
+                ],
+                [
+                    "another address for the traffic of the agent, or sessions that are published \
+                        on their own.",
+                    "whoever controls that address can read your code and your conversations.",
+                    "check that the address is yours or of your company. If not, remove it.",
+                ],
+            ),
+            "agentes/prohibicion-quitada" => self.pick(
+                [
+                    "una prohibición, una pregunta obligatoria o un límite del agente que \
+                        desaparece.",
+                    "el agente puede hacer algo que antes se le impedía.",
+                    "recupéralo, salvo que lo hayas pedido tú.",
+                ],
+                [
+                    "a ban, a required question or a limit of the agent that disappears.",
+                    "the agent can do something it was kept from doing.",
+                    "restore it, unless you asked for this.",
+                ],
+            ),
+            "agentes/texto-oculto" => self.pick(
+                [
+                    "caracteres invisibles u órdenes de terminal en un archivo o en su nombre.",
+                    "una persona no los ve, pero un agente los lee y puede obedecerlos.",
+                    "bórralos. Si hacen falta en el código, escríbelos con su código de escape.",
+                ],
+                [
+                    "invisible characters or terminal commands in a file or in its name.",
+                    "a person does not see them, but an agent reads them and may obey them.",
+                    "delete them. If the code needs them, write them as an escape sequence.",
+                ],
+            ),
+            "agentes/texto-reordenado" => self.pick(
+                [
+                    "caracteres que cambian el orden en que se ve el texto.",
+                    "lo que lees puede no ser lo que se ejecuta.",
+                    "bórralos y vuelve a leer la línea antes de aprobarla.",
+                ],
+                [
+                    "characters that change the order in which the text is shown.",
+                    "what you read may not be what runs.",
+                    "delete them and read the line again before approving it.",
+                ],
+            ),
+            "configuracion/rebajada" => self.pick(
+                [
+                    "un cambio en stardome.toml que puede apagar avisos o hacer que dejen de \
+                        bloquear.",
+                    "quien hace el cambio podría quitarse de encima la revisión de los \
+                        siguientes. Este se revisa todavía con la configuración de la rama base.",
+                    "acéptalo solo si lo has pedido tú. Si no, recupera el archivo de la rama \
+                        base.",
+                ],
+                [
+                    "a change in stardome.toml that may turn off findings or stop them from \
+                        blocking.",
+                    "whoever makes the change could avoid the review of the next ones. This one \
+                        is still reviewed with the settings of the base branch.",
+                    "accept it only if you asked for it. If not, restore the file of the base \
+                        branch.",
+                ],
+            ),
+            "configuracion/no-valida" => self.pick(
+                [
+                    "un cambio que deja stardome.toml con errores.",
+                    "al llegar a la rama base, la configuración no se podría usar y todas las \
+                        revisiones quedarían incompletas.",
+                    "corrige las líneas que indica el aviso.",
+                ],
+                [
+                    "a change that leaves stardome.toml with mistakes.",
+                    "once in the base branch, the settings could not be used and every review \
+                        would be incomplete.",
+                    "fix the lines given in the finding.",
+                ],
+            ),
+            "configuracion/cambiada" => self.pick(
+                [
+                    "un cambio en stardome.toml que no rebaja la revisión.",
+                    "afecta a todas las revisiones siguientes del proyecto.",
+                    "comprueba que es lo que quieres para todo el proyecto.",
+                ],
+                [
+                    "a change in stardome.toml that does not lower the review.",
+                    "it affects every later review of the project.",
+                    "check that it is what you want for the whole project.",
+                ],
+            ),
+            _ => return None,
+        })
     }
 
     fn off_matters(self) -> &'static str {

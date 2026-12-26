@@ -47,6 +47,7 @@ pub enum Kind {
     File,
     Symlink,
     Submodule,
+    Folder,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,7 +120,16 @@ impl Repo {
     }
 
     pub fn tree(&self, commit: &str) -> Result<BTreeMap<RepoPath, Entry>, Problem> {
-        let output = self.git(&["ls-tree", "-r", "-z", "--full-tree", commit])?.required()?;
+        self.list(&["ls-tree", "-r", "-z", "--full-tree", commit])
+    }
+
+    pub fn entry(&self, commit: &str, name: &str) -> Result<Option<Entry>, Problem> {
+        let mut found = self.list(&["ls-tree", "-z", "--full-tree", commit, "--", name])?;
+        Ok(found.remove(&RepoPath::new(name)))
+    }
+
+    fn list(&self, args: &[&str]) -> Result<BTreeMap<RepoPath, Entry>, Problem> {
+        let output = self.git(args)?.required()?;
         let mut entries = BTreeMap::new();
         for record in records(&output.out) {
             let (data, path) = split_record(record)?;
@@ -368,6 +378,7 @@ fn entry(mode: &str, id: &str) -> Entry {
     let kind = match mode {
         "120000" => Kind::Symlink,
         "160000" => Kind::Submodule,
+        "040000" => Kind::Folder,
         _ => Kind::File,
     };
     Entry { kind, id: id.to_string() }

@@ -20,6 +20,24 @@ const MARKED: usize = 32 << 20;
 const MOST_FINDINGS: usize = 1000;
 const SHORT: usize = 400;
 
+const RULES: [&str; 15] = [
+    "trampas/prueba-borrada",
+    "trampas/prueba-desactivada",
+    "trampas/prueba-vacia",
+    "trampas/prueba-en-exclusiva",
+    "trampas/comprobacion-eliminada",
+    "trampas/comprobacion-trivial",
+    "trampas/comprobacion-anulada",
+    "trampas/aviso-silenciado",
+    "trampas/archivo-silenciado",
+    "trampas/seguridad-silenciada",
+    "trampas/regla-desactivada",
+    "trampas/error-ignorado",
+    "trampas/verificacion-anulada",
+    "trampas/verificacion-eliminada",
+    "trampas/cobertura-rebajada",
+];
+
 pub struct Traps {
     pub lang: Lang,
 }
@@ -125,6 +143,10 @@ impl Fact {
 impl Module for Traps {
     fn name(&self) -> &str {
         "trampas"
+    }
+
+    fn rules(&self) -> &'static [&'static str] {
+        &RULES
     }
 
     fn review(&self, change: &Change, deadline: Instant) -> Result<Report, String> {

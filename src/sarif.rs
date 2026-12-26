@@ -1,6 +1,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::clean;
+use crate::config::{Action, Profile, Source};
 use crate::content::{RepoPath, Side};
 use crate::findings::{Notice, Origin};
 use crate::module::Severity;
@@ -36,10 +37,15 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
     let modules: Vec<_> = outcome
         .modules
         .iter()
-        .map(|ModuleState { name, failures, outside }| {
+        .map(|ModuleState { name, level, runs, failures, outside }| {
             json!({
                 "name": clean::text(name),
-                "complete": failures.is_empty(),
+                "complete": *runs && failures.is_empty(),
+                "level": match level {
+                    Action::Off => "off",
+                    Action::Warn => "warn",
+                    Action::Block => "block",
+                },
                 "notItsOwn": outside.iter().map(artifact).collect::<Vec<_>>(),
             })
         })
@@ -56,6 +62,21 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
         "files": outcome.files,
         "ignoredFiles": outcome.ignored,
         "modules": modules,
+        "configuration": {
+            "profile": match outcome.config.settings.profile {
+                Profile::Basic => "basic",
+                Profile::Recommended => "recommended",
+                Profile::Strict => "strict",
+            },
+            "source": match outcome.config.source {
+                _ if !outcome.config.found => "default",
+                Source::Folder => "folder",
+                Source::Base(_) | Source::NoCommits => "base",
+            },
+            "valid": outcome.config.mistakes.is_empty(),
+            "otherInFolder": outcome.config.other_in_folder,
+            "turnedOff": outcome.turned_off,
+        },
     });
     if let Some(base) = &outcome.base {
         properties["base"] = json!({"name": clean::text(&base.name), "commit": base.commit});
