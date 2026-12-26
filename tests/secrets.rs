@@ -132,6 +132,24 @@ fn a_key_is_found_and_never_repeated() {
 }
 
 #[test]
+fn the_tool_is_called_once_for_what_was_and_what_is() {
+    let (old, moved) = (fake(), fake());
+    let project = Project::with(&[("a.py", &format!("k = '{old}'\n")), ("b.py", "b\n")]);
+    let calls = project.home.path().join("calls");
+    let counted = format!("exit 9\necho call >> '{}'\n", calls.display());
+    let desk = Desk::new(project, &SIMULATED.replacen("exit 9\n", &counted, 1));
+    desk.project.write("a.py", format!("one\nk = '{old}'\n"));
+    desk.project.write("b.py", format!("{moved}\n"));
+    desk.project.git(&["add", "b.py"]);
+    desk.project.write("b.py", "b\nc\n");
+    let log = desk.sarif(&["--changes"]);
+    let states: Vec<_> = results(&log).into_iter().map(|(state, path, _)| (state, path)).collect();
+    let expected = [("unchanged", "a.py"), ("new", "b.py")];
+    assert_eq!(states, expected.map(|(state, path)| (state.to_string(), path.to_string())));
+    assert_eq!(fs::read_to_string(calls).unwrap(), "call\n");
+}
+
+#[test]
 fn a_dismissed_key_is_not_written_anywhere() {
     let (key, other) = (fake(), fake());
     let desk = Desk::new(Project::with(&[("b.py", "b\n")]), SIMULATED);

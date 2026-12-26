@@ -38,6 +38,7 @@ const OPTIONS: [&str; 12] = [
     "--no-color",
     "--max-decode-depth=5",
 ];
+const LIGHTER: [(&str, &str); 2] = [("GOMAXPROCS", "2"), ("GOGC", "400")];
 const KEPT_NAMES: [&str; 3] = [".coveralls.yml", "nuget.config", "nx.json"];
 const SKIPPED_KINDS: [&str; 13] = [
     "bmp", "gif", "jpg", "jpeg", "png", "svg", "tif", "tiff", "eot", "otf", "ttf", "woff", "woff2",
@@ -112,7 +113,7 @@ impl Secrets {
         deadline: Instant,
     ) -> Result<Vec<Vec<Hit>>, Problem> {
         let mut command = quiet(program);
-        command.args(OPTIONS);
+        command.args(OPTIONS).envs(LIGHTER);
         let sent = versions.to_vec();
         let feed = move |input: &mut io::BufWriter<_>| {
             sent.iter().enumerate().try_for_each(|(index, version)| send(input, index, version))
@@ -163,6 +164,10 @@ impl Module for Secrets {
         &RULES
     }
 
+    fn prefers_together(&self) -> bool {
+        true
+    }
+
     fn prepare(&self, folder: &Path, console: &mut dyn Write) {
         let toolbox = Toolbox::system(git::root(folder).unwrap_or(folder));
         let stdin = io::stdin();
@@ -173,27 +178,40 @@ impl Module for Secrets {
     }
 
     fn review(&self, change: &Change, deadline: Instant) -> Result<Report, String> {
+        let mut reports = self.review_together(&[change], deadline)?;
+        Ok(reports.pop().unwrap_or_default())
+    }
+
+    fn review_together(
+        &self,
+        changes: &[&Change],
+        deadline: Instant,
+    ) -> Result<Vec<Report>, String> {
         let program = match self.program.get() {
             Some(Ok(program)) => program,
             Some(Err(missing)) => return Err(self.lang.tool_missing(missing)),
             None => return Err(self.lang.tool_missing(&Missing::Absent)),
         };
-        let mut report = Report::default();
-        let mut versions = Vec::new();
-        for version in change.files.iter().filter_map(|file| file.after.as_ref()) {
-            let bytes = version.bytes();
-            if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
-                let reason = self.lang.secrets_problem(Problem::WideText).to_string();
-                report.unreviewed.push((version.path.clone(), reason));
-            } else if ARCHIVES.iter().any(|start| bytes.starts_with(start)) {
-                report.outside.push(version.path.clone());
-            }
-            if !bytes.is_empty() {
-                versions.push(version.clone());
+        let mut reports: Vec<_> = changes.iter().map(|_| Report::default()).collect();
+        let (mut versions, mut owners) = (Vec::new(), Vec::new());
+        for (owner, change) in changes.iter().enumerate() {
+            let report = &mut reports[owner];
+            for version in change.files.iter().filter_map(|file| file.after.as_ref()) {
+                let bytes = version.bytes();
+                if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
+                    let reason = self.lang.secrets_problem(Problem::WideText).to_string();
+                    report.unreviewed.push((version.path.clone(), reason));
+                } else if ARCHIVES.iter().any(|start| bytes.starts_with(start)) {
+                    report.outside.push(version.path.clone());
+                }
+                if !bytes.is_empty() {
+                    versions.push(version.clone());
+                    owners.push(owner);
+                }
             }
         }
         if versions.is_empty() {
-            return Ok(report);
+            return Ok(reports);
         }
         let mut places = Vec::new();
         for index in 0..versions.len() {
@@ -209,11 +227,10 @@ impl Module for Secrets {
         for ((index, lines), hits) in places.iter().zip(more) {
             add_fallbacks(&mut found[*index], lines, hits);
         }
-        for (hits, version) in found.iter_mut().zip(&versions) {
-            add_unseen(hits, shapes::find(version));
+        for ((owner, version), mut hits) in owners.into_iter().zip(&versions).zip(found) {
+            let report = &mut reports[owner];
+            add_unseen(&mut hits, shapes::find(version));
             hits.iter_mut().for_each(|hit| grade(hit, version));
-        }
-        for (version, mut hits) in versions.iter().zip(found) {
             hits.sort();
             if hits.len() > MOST_FINDINGS {
                 let reason = self.lang.secrets_problem(Problem::TooMany).to_string();
@@ -222,7 +239,7 @@ impl Module for Secrets {
             }
             report.findings.extend(hits.into_iter().map(|hit| self.finding(version, hit)));
         }
-        Ok(report)
+        Ok(reports)
     }
 }
 
