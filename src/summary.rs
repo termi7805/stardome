@@ -41,6 +41,7 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
         std::cmp::Reverse((first.blocks(), first.finding.severity))
     });
     let notes: Vec<_> = lang.missing(outcome).iter().map(|note| short(note)).collect();
+    let remarks = outcome.modules.iter().flat_map(|module| &module.remarks);
     let verdict = outcome.verdict();
     let summary = json!({
         "format": FORMAT,
@@ -52,6 +53,7 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
         "findings": groups.iter().take(MOST_FINDINGS).map(|group| finding(group, lang)).collect::<Vec<_>>(),
         "moreFindings": groups.len().saturating_sub(MOST_FINDINGS),
         "notes": notes.iter().take(MOST_NOTES).collect::<Vec<_>>(),
+        "remarks": remarks.map(|one| short(one)).collect::<Vec<_>>(),
         "moreNotes": notes.len().saturating_sub(MOST_NOTES),
     });
     format!("{summary}\n")

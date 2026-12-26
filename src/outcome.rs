@@ -34,6 +34,7 @@ pub struct ModuleState {
     pub runs: bool,
     pub failures: Vec<Failure>,
     pub outside: BTreeSet<RepoPath>,
+    pub remarks: BTreeSet<String>,
 }
 
 pub struct Outcome {
@@ -112,6 +113,7 @@ pub fn review(
             runs: settings.runs(module.name()),
             failures: Vec::new(),
             outside: BTreeSet::new(),
+            remarks: BTreeSet::new(),
         })
         .collect();
     let views = [
@@ -146,7 +148,7 @@ pub fn review(
     for (origin, change, before) in stages {
         let mut take = |view: &Change, is_before: bool| {
             let mut found = Vec::new();
-            for (ModuleState { name, failures, outside, .. }, module) in
+            for (ModuleState { name, failures, outside, remarks, .. }, module) in
                 states.iter_mut().zip(modules).filter(|_| !view.files.is_empty())
             {
                 if !takes(&**module, origin) {
@@ -154,10 +156,16 @@ pub fn review(
                 }
                 match results.next() {
                     Some(Ok(report)) => {
-                        let Report { findings, unreviewed: skipped, outside: not_its_own } = report;
+                        let Report {
+                            findings,
+                            unreviewed: skipped,
+                            outside: not_its_own,
+                            remarks: told,
+                        } = report;
                         found.extend(findings.into_iter().map(|finding| (name.clone(), finding)));
                         if !is_before {
                             outside.extend(not_its_own);
+                            remarks.extend(told);
                             let skipped = skipped
                                 .into_iter()
                                 .filter(|(path, _)| settings.reads(&**module, path));

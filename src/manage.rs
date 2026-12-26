@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -6,12 +7,14 @@ use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::config::{self, Action, Mistake, Profile, Settings, Source};
+use crate::dependencies::toolbox::{self, Toolbox};
+use crate::dependencies::{self, ECOSYSTEMS};
 use crate::dismissals::{self, Entry};
-use crate::git::Repo;
+use crate::git::{self, Repo};
 use crate::module::Module;
 use crate::scope::{self, Kept};
 use crate::texts::{Lang, Problem};
-use crate::{Limits, clean};
+use crate::{Console, Limits, clean, programs};
 
 const FORMAT: u32 = 1;
 const PROFILE: &str = "profile";
@@ -195,6 +198,74 @@ fn rewritten(text: &str, change: impl FnOnce(&mut DocumentMut)) -> Result<String
     change(&mut file);
     let plain = file.to_string().replace("\r\n", "\n");
     Ok(if text.contains("\r\n") { plain.replace('\n', "\r\n") } else { plain })
+}
+
+pub fn tools(lang: Lang) -> String {
+    let toolbox = Toolbox::system();
+    let missing = toolbox.scanner().err();
+    let data = ECOSYSTEMS.iter().filter_map(|name| {
+        let data = toolbox.record(name).ok()?;
+        Some(json!({
+            "ecosystem": name,
+            "size": data.size,
+            "date": dismissals::day(data.day()).to_string(),
+            "days": data.days(),
+            "old": data.days() > dependencies::OLD,
+        }))
+    });
+    let told = json!({
+        "format": FORMAT,
+        "folder": toolbox.folder.as_ref().map(|folder| folder.display().to_string()),
+        "scanner": {
+            "name": "OSV-Scanner",
+            "version": toolbox::VERSION,
+            "ready": missing.is_none(),
+            "detail": missing.map(|missing| lang.scanner_state(&missing)),
+            "download": toolbox.release.map(|release| release.size),
+        },
+        "data": data.collect::<Vec<_>>(),
+    });
+    format!("{told}\n")
+}
+
+pub fn download(
+    asked: &[String],
+    folder: &Path,
+    limits: &Limits,
+    console: &mut Console,
+) -> Result<String, Problem> {
+    let mut chosen = BTreeSet::new();
+    for name in asked {
+        let known = ECOSYSTEMS.iter().find(|known| known.eq_ignore_ascii_case(name));
+        chosen.insert(*known.ok_or_else(|| Problem::UnknownEcosystem(name.clone()))?);
+    }
+    if chosen.is_empty() {
+        let repo = Repo::find(folder, limits.git)?;
+        let paths = repo.index()?.entries.into_keys().chain(repo.untracked()?.files);
+        chosen.extend(paths.filter_map(|path| dependencies::ecosystem(&path)));
+    }
+    if chosen.is_empty() {
+        return Err(Problem::NoEcosystem);
+    }
+    let failed = Problem::Download;
+    let toolbox = Toolbox::system();
+    let release = toolbox.release.ok_or(toolbox::Trouble::Missing(toolbox::Missing::NoBuild));
+    let release = release.map_err(failed)?;
+    let root = git::root(folder).unwrap_or(folder);
+    let curl = programs::find("curl", root).ok_or(failed(toolbox::Trouble::NoCurl))?;
+    let offers = chosen.into_iter().map(|name| toolbox.offer(&curl, name));
+    let offers = offers.collect::<Result<Vec<_>, _>>().map_err(failed)?;
+    let lacks_scanner = toolbox.scanner().is_err();
+    let plan = console.lang.download_plan(lacks_scanner.then_some(release.size), &offers);
+    let _ = write!(console.err, "{plan}");
+    if lacks_scanner {
+        toolbox.take_scanner(&curl).map_err(failed)?;
+    }
+    for offer in &offers {
+        toolbox.take(&curl, offer).map_err(failed)?;
+    }
+    let place = toolbox.folder.unwrap_or_default();
+    Ok(console.lang.downloaded(&place.display().to_string()))
 }
 
 pub fn restore(

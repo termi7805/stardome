@@ -490,7 +490,7 @@ fn today() -> Date {
     elapsed.map_or(last, |elapsed| day(elapsed.as_secs() / 86400))
 }
 
-fn day(since_epoch: u64) -> Date {
+pub fn day(since_epoch: u64) -> Date {
     let days = since_epoch + 719_468;
     let (era, rest) = (days / 146_097, days % 146_097);
     let year = (rest - rest / 1460 + rest / 36_524 - rest / 146_096) / 365;

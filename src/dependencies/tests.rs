@@ -1,0 +1,374 @@
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::*;
+use crate::content::Content;
+use crate::programs;
+
+fn version(path: &str, text: &str) -> Option<Arc<Version>> {
+    let content = Arc::new(Content::new(text.as_bytes().to_vec()));
+    Some(Arc::new(Version { path: RepoPath::new(path), symlink: false, content }))
+}
+
+fn change(files: &[(&str, Option<&str>, Option<&str>)]) -> Change {
+    let side = |path: &str, text: &Option<&str>| text.and_then(|text| version(path, text));
+    let file = |(path, before, after): &(&str, Option<&str>, Option<&str>)| {
+        File::new(side(path, before), side(path, after))
+    };
+    Change::new(files.iter().map(file).collect())
+}
+
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(20)
+}
+
+fn cargo(packages: &[(&str, &str)]) -> String {
+    let package = |(name, version): &(&str, &str)| {
+        format!("[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n\n")
+    };
+    format!("version = 4\n\n{}", packages.iter().map(package).collect::<String>())
+}
+
+fn flawed(name: &str, version: &str, flaws: &[(&str, &str, Option<&str>)]) -> Value {
+    let record = |(id, _, fixed): &(&str, &str, Option<&str>)| {
+        let mut events = vec![json!({"introduced": "0"})];
+        events.extend(fixed.map(|fixed| json!({"fixed": fixed})));
+        json!({"id": id, "affected": [{
+            "package": {"ecosystem": "crates.io", "name": name},
+            "ranges": [{"type": "SEMVER", "events": events}],
+        }]})
+    };
+    json!({
+        "package": {"name": name, "version": version, "ecosystem": "crates.io"},
+        "vulnerabilities": flaws.iter().map(record).collect::<Vec<_>>(),
+        "groups": flaws.iter().map(|(id, score, _)| {
+            json!({"ids": [id], "aliases": [id], "max_severity": score})
+        }).collect::<Vec<_>>(),
+    })
+}
+
+fn answer(sources: &[(usize, Vec<Value>)]) -> Value {
+    let source = |(number, packages): &(usize, Vec<Value>)| {
+        let path = format!("HOME/{number}/Cargo.lock");
+        json!({"source": {"path": path, "type": "lockfile"}, "packages": packages})
+    };
+    json!({"results": sources.iter().map(source).collect::<Vec<_>>()})
+}
+
+#[cfg(unix)]
+fn with_script(home: &Path, script: &str) -> Dependencies {
+    use std::os::unix::fs::PermissionsExt;
+    let place = home.join(format!("osv-scanner-{}", toolbox::VERSION));
+    fs::write(&place, script).unwrap();
+    fs::set_permissions(&place, fs::Permissions::from_mode(0o700)).unwrap();
+    let sum = Box::leak(toolbox::sum(&place).unwrap().into_boxed_str());
+    let release = toolbox::Release { file: "", size: script.len() as u64, sum };
+    let toolbox = Toolbox { release: Some(release), folder: Some(home.to_path_buf()) };
+    Dependencies { lang: Lang::En, toolbox }
+}
+
+#[cfg(unix)]
+fn with_answer(home: &Path, answer: &Value, days: u64) -> Dependencies {
+    let place = home.join("osv/osv-scalibr/crates.io");
+    fs::create_dir_all(&place).unwrap();
+    fs::write(place.join("all.zip"), "data").unwrap();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let sum = toolbox::sum(&place.join("all.zip")).unwrap();
+    let record = json!({"size": 4, "sha256": sum, "tag": "", "checked": now - days * 86400});
+    fs::write(place.join("stardome.json"), record.to_string()).unwrap();
+    let script = format!(
+        "#!/bin/sh\nfor last; do :; done\nsed \"s|HOME|$last|g\" <<'END'\n{answer}\nEND\nexit 1\n"
+    );
+    with_script(home, &script)
+}
+
+#[cfg(unix)]
+fn told(module: &Dependencies, change: &Change) -> Report {
+    let mut reports = module.review_together(&[change, &change.starting_point()], deadline());
+    let reports = reports.as_mut().unwrap();
+    assert!(reports[1].findings.is_empty() && reports[1].unreviewed.is_empty());
+    std::mem::take(&mut reports[0])
+}
+
+#[cfg(unix)]
+fn compared(before: Value, after: Value) -> Report {
+    let home = TempDir::new().unwrap();
+    let module = with_answer(home.path(), &answer(&[(0, vec![after]), (1, vec![before])]), 0);
+    let (old, new) = (cargo(&[("a", "1.0.0")]), cargo(&[("a", "1.1.0")]));
+    told(&module, &change(&[("x/Cargo.lock", Some(&old), Some(&new))]))
+}
+
+#[cfg(unix)]
+#[test]
+fn only_what_gets_worse_is_told() {
+    let one = ("CVE-1", "9.0", Some("2.0.0"));
+    let two = ("CVE-2", "7.5", Some("1.2.0"));
+    let old = |flaws: &[_]| flawed("a", "1.0.0", flaws);
+    let new = |flaws: &[_]| flawed("a", "1.1.0", flaws);
+    for (before, after) in
+        [(&[one, two][..], &[one, two][..]), (&[one, two], &[two]), (&[one], &[])]
+    {
+        let report = compared(old(before), new(after));
+        assert!(report.findings.is_empty() && report.unreviewed.is_empty(), "{report:?}");
+        assert!(
+            report.remarks[0].contains("crates.io, from ") && report.remarks[0].contains("today")
+        );
+    }
+    let report = compared(old(&[one]), new(&[one, two]));
+    let [finding] = &report.findings[..] else { panic!("{report:?}") };
+    assert_eq!((finding.severity, &finding.detail[..]), (Severity::High, "CVE-2"));
+    assert!(finding.explanation.contains("a 1.1.0 brings 1 known vulnerability that was not"));
+    assert!(finding.fix.contains("1.2.0"), "{}", finding.fix);
+    let text = cargo(&[("a", "1.1.0")]);
+    let range = finding.location.range.clone().unwrap();
+    assert_eq!(&text[range], "a\"\nversion = \"1.1.0");
+    let report = compared(old(&[one]), new(&[two]));
+    assert_eq!(report.findings[0].severity, Severity::Medium, "it is better than before");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_package_with_flaws_is_told() {
+    let home = TempDir::new().unwrap();
+    let bad = flawed("bad", "1.0.0", &[("MAL-1", "", None), ("CVE-3", "9.9", None)]);
+    let flaws =
+        [("CVE-1", "", Some("1.5.0")), ("CVE-2", "3.0", Some("0.9.0")), ("CVE-3", "5.0", None)];
+    let module = with_answer(
+        home.path(),
+        &answer(&[(0, vec![flawed("a", "1.0.0", &flaws), bad, flawed("ok", "1.0.0", &[])])]),
+        0,
+    );
+    let text = cargo(&[("a", "1.0.0"), ("bad", "1.0.0"), ("ok", "1.0.0")]);
+    let report = told(&module, &change(&[("Cargo.lock", None, Some(&text))]));
+    let rules: Vec<_> = report.findings.iter().map(|one| (&one.rule[..], one.severity)).collect();
+    assert_eq!(rules, [(RULES[1], Severity::High), (RULES[0], Severity::Medium)]);
+    assert!(report.findings[0].explanation.contains("(MAL-1)"));
+    assert!(report.findings[1].fix.contains("1.5.0 or later: it fixes 1 of 3"));
+}
+
+#[cfg(unix)]
+#[test]
+fn moving_to_another_lockfile_is_not_new() {
+    let home = TempDir::new().unwrap();
+    let flaw = [("CVE-1", "9.0", None)];
+    let packages = || vec![flawed("a", "1.0.0", &flaw)];
+    let module = with_answer(home.path(), &answer(&[(0, packages()), (1, packages())]), 0);
+    let text = cargo(&[("a", "1.0.0")]);
+    let moved = change(&[("Cargo.lock", None, Some(&text)), ("x/Cargo.lock", Some(&text), None)]);
+    assert!(told(&module, &moved).findings.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn old_or_missing_data_is_told() {
+    let home = TempDir::new().unwrap();
+    let text = cargo(&[("a", "1.0.0")]);
+    let new = change(&[("Cargo.lock", None, Some(&text))]);
+    let packages = answer(&[(0, vec![flawed("a", "1.0.0", &[])])]);
+    let report = told(&with_answer(home.path(), &packages, OLD), &new);
+    assert!(report.unreviewed.is_empty() && report.remarks[0].contains("30 days old"));
+    let module = with_answer(home.path(), &packages, OLD + 1);
+    let report = told(&module, &new);
+    assert!(report.unreviewed[0].1.contains("31 days old"), "{report:?}");
+    fs::write(home.path().join("osv/osv-scalibr/crates.io/all.zip"), "else").unwrap();
+    let report = told(&module, &new);
+    assert!(report.unreviewed[0].1.contains("is damaged") && report.remarks.is_empty());
+    fs::remove_dir_all(home.path().join("osv")).unwrap();
+    let report = told(&module, &new);
+    assert!(report.unreviewed[0].1.contains("stardome download crates.io"), "{report:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_scanner_that_fails_is_never_a_clean_result() {
+    let text = cargo(&[("a", "1.0.0")]);
+    let new = change(&[("Cargo.lock", None, Some(&text)), ("deno.lock", None, Some("{}"))]);
+    let empty = "echo '{\"results\": []}'";
+    let scripts = [
+        ("exit 0", "is not understood"),
+        ("echo nonsense", "is not understood"),
+        ("echo '{}'", "is not understood"),
+        ("echo what >&2; echo '{\"results\": []}'", "is not understood"),
+        ("kill -9 $$", "is not understood"),
+        (&format!("{empty}; exit 127"), "is not understood"),
+        ("sleep 30", "did not finish in time"),
+        (
+            "for last; do :; done; echo \"Error running x: $last/0/Cargo.lock: bad\" >&2; exit 128",
+            "does not understand the file",
+        ),
+    ];
+    for (script, expected) in scripts {
+        let home = TempDir::new().unwrap();
+        let module = with_script(home.path(), &format!("#!/bin/sh\n{script}\n"));
+        let soon = Instant::now() + Duration::from_millis(700);
+        let report = module.review(&new, soon).unwrap();
+        assert!(report.findings.is_empty());
+        let notes: Vec<_> = report.unreviewed.iter().map(|(_, what)| &what[..]).collect();
+        assert_eq!(notes.len(), 2, "{script}: {notes:?}");
+        assert!(notes.iter().any(|note| note.contains(expected)), "{script}: {notes:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_scanner_that_is_not_the_right_one_does_not_run() {
+    let home = TempDir::new().unwrap();
+    let mark = home.path().join("ran");
+    let module = with_script(home.path(), &format!("#!/bin/sh\ntouch '{}'\n", mark.display()));
+    let text = cargo(&[("a", "1.0.0")]);
+    let new = change(&[("Cargo.lock", None, Some(&text))]);
+    module.review(&new, deadline()).unwrap();
+    assert!(mark.exists());
+    fs::remove_file(&mark).unwrap();
+    let nothing = change(&[("a.txt", None, Some("a")), ("Cargo.lock", Some(&text), None)]);
+    let report = module.review(&nothing, deadline()).unwrap();
+    assert!(report.unreviewed.is_empty() && !mark.exists(), "there was nothing to scan");
+    let place = home.path().join(format!("osv-scanner-{}", toolbox::VERSION));
+    let other = fs::read_to_string(&place).unwrap().replace("touch", "touch  ");
+    fs::write(&place, other).unwrap();
+    let report = module.review(&new, deadline()).unwrap();
+    assert!(report.unreviewed[0].1.contains("not the authentic one") && !mark.exists());
+}
+
+#[test]
+fn what_cannot_be_reviewed_is_told() {
+    let toolbox = Toolbox { release: None, folder: None };
+    let module = Dependencies { lang: Lang::En, toolbox };
+    let notes = |files: &[(&str, Option<&str>, Option<&str>)]| {
+        let report = module.review(&change(files), deadline()).unwrap();
+        assert!(report.findings.is_empty());
+        report.unreviewed.into_iter().map(|(_, what)| what).collect::<Vec<_>>()
+    };
+    let plain = r#"{"version": "1"}"#;
+    let more = r#"{"version": "1", "dependencies": {"a": "1"}}"#;
+    for (files, expected) in [
+        (("package.json", Some(plain), Some(more)), Some("no lockfile changes with them")),
+        (("package.json", None, Some(more)), Some("no lockfile changes with them")),
+        (("package.json", Some(more), Some(plain)), None),
+        (("package.json", Some(plain), Some(r#"{"version": "2"}"#)), None),
+        (("node_modules/a/package.json", None, Some(more)), None),
+        (("Podfile.lock", None, Some("x")), Some("this kind of project")),
+        (("build.gradle", Some("a\n"), Some("api 'a:b:1'\n")), Some("no lockfile")),
+        (("Cargo.lock", None, Some("x")), Some("there is none for this system")),
+        (("src/main.rs", None, Some("x")), None),
+    ] {
+        let notes = notes(&[files]);
+        match expected {
+            Some(expected) => {
+                assert!(notes.len() == 1 && notes[0].contains(expected), "{files:?}: {notes:?}");
+            }
+            None => assert!(notes.is_empty(), "{files:?}: {notes:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_manifest_is_covered_by_the_lockfile_above_it() {
+    let lock = |path: &str| Lock {
+        version: version(path, "").unwrap(),
+        kind: kinds::of(&RepoPath::new(path)).unwrap(),
+        after: 0,
+        before: None,
+    };
+    let told = |lockfile: &str, manifest: &str, listed: &str| {
+        let path = RepoPath::new(manifest);
+        let kind = kinds::of(&path).unwrap();
+        let mut added = Declared::default();
+        added.named.insert("a-b".to_string(), vec!["1".to_string()]);
+        let view = View {
+            locks: vec![lock(lockfile)],
+            gone: Vec::new(),
+            manifests: vec![Manifest { path, kind, added }],
+        };
+        let package = Package {
+            ecosystem: kind.ecosystem.to_string(),
+            name: listed.to_string(),
+            version: "1".to_string(),
+            only_development: false,
+            flaws: Vec::new(),
+        };
+        let answer = Answer { files: vec![Some(vec![package])], ..Answer::default() };
+        uncovered(&view, Some(&answer)).pop().map(|(_, what)| what)
+    };
+    assert_eq!(told("package-lock.json", "web/package.json", "a-b"), None);
+    assert_eq!(told("uv.lock", "pyproject.toml", "A_B"), None);
+    assert_eq!(told("requirements.txt", "requirements.in", "a-b"), None);
+    assert_eq!(told("requirements.txt", "pyproject.toml", "a-b"), Some(Unread::NoLock));
+    assert_eq!(told("api/package-lock.json", "web/package.json", "a-b"), Some(Unread::NoLock));
+    assert_eq!(told("Cargo.lock", "package.json", "a-b"), Some(Unread::NoLock));
+    let missing = Some(Unread::NotInLock(vec!["a-b".to_string()]));
+    assert_eq!(told("yarn.lock", "package.json", "other"), missing);
+}
+
+#[test]
+fn each_package_is_found_in_its_lockfile() {
+    let found = |path: &str, text: &str, name: &str, number: &str| {
+        let version = version(path, text).unwrap();
+        let ecosystem = kinds::of(&version.path).unwrap().ecosystem;
+        let package = Package {
+            ecosystem: ecosystem.to_string(),
+            name: name.to_string(),
+            version: number.to_string(),
+            only_development: false,
+            flaws: Vec::new(),
+        };
+        let finder = Finder::new(&version, ecosystem);
+        let place = finder.find(&package)?;
+        Some((text[place.clone()].to_string(), finder.is_local(&place)))
+    };
+    let npm = "\"dependencies\": {\"a\": \"1.0.0\"}\n\"node_modules/b/node_modules/a\": {\n\
+        \"version\": \"2.0.0\"\n\"node_modules/a\": {\n\"version\": \"1.0.0\"\n";
+    let place = found("package-lock.json", npm, "a", "2.0.0").unwrap().0;
+    assert_eq!(place, "a\": {\n\"version\": \"2.0.0");
+    let python = "[[package]]\nname = \"zope_x\"\nversion = \"1.0\"\nsource = { editable = \".\" }\n\
+        \n[[package]]\nname = \"b\"\nversion = \"1.0\"\nsource = { registry = \"u\" }\n";
+    assert!(found("uv.lock", python, "zope.x", "1.0").unwrap().1);
+    assert!(!found("uv.lock", python, "b", "1.0").unwrap().1);
+    let go = "require (\n\tx.org/a/b v1.0.0\n\tx.org/a v1.0.0\n)\n";
+    assert_eq!(found("go.mod", go, "x.org/a", "1.0.0").unwrap().0, "x.org/a v1.0.0");
+    let swift = "\"location\": \"https://x.org/a/b.git\",\n\"version\": \"1.0.0\"\n";
+    let place = found("Package.resolved", swift, "x.org/a/b", "1.0.0").unwrap().0;
+    assert!(place.starts_with("x.org/a/b.git") && place.ends_with("1.0.0"), "{place}");
+    let dart = "  http:\n    description:\n      name: http\n      url: \"https://pub.dev\"\n    \
+        version: \"0.13.0\"\n";
+    let place = found("pubspec.lock", dart, "http", "0.13.0").unwrap().0;
+    assert!(place.starts_with("http\n") && place.ends_with("0.13.0"), "{place}");
+    let gradle = "g:core:1.10=a\ng:core:1.1=a\n";
+    assert_eq!(found("gradle.lockfile", gradle, "g:core", "1.1").unwrap().0, "g:core:1.1");
+    assert_eq!(found("go.mod", go, "x.org/c", "1.0.0"), None);
+}
+
+#[test]
+fn the_right_fix_is_chosen() {
+    let of = |events: Value| {
+        let told = json!({
+            "package": {"name": "a", "version": "2.3.0", "ecosystem": "npm"},
+            "vulnerabilities": [{"id": "X", "affected": [
+                {"package": {"ecosystem": "npm", "name": "other"},
+                 "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "9"}]}]},
+                {"package": {"ecosystem": "npm", "name": "a"},
+                 "ranges": [{"type": "SEMVER", "events": events}]},
+            ]}],
+            "groups": [{"ids": ["X"], "aliases": ["X", "CVE-9"], "max_severity": "7.0"}],
+        });
+        let sources =
+            json!({"results": [{"source": {"path": "/h/files/0/a"}, "packages": [told]}]});
+        let answer = programs::Answer {
+            code: Some(1),
+            out: sources.to_string().into_bytes(),
+            err: Vec::new(),
+        };
+        let mut answer = scanner::read(answer, Path::new("/h"), 1).unwrap();
+        let mut packages = answer.files.remove(0).unwrap();
+        packages.remove(0).flaws.remove(0)
+    };
+    let ranges = json!([{"introduced": "1.0.0"}, {"fixed": "1.9.0"}, {"introduced": "2.0.0"}, {"fixed": "2.4.0"}]);
+    let flaw = of(ranges);
+    assert_eq!((flaw.fix.as_deref(), &flaw.shown[..]), (Some("2.4.0"), "CVE-9"));
+    assert_eq!(flaw.severity, Severity::High);
+    assert_eq!(of(json!([{"introduced": "0"}, {"last_affected": "3.0.0"}])).fix, None);
+}

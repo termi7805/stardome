@@ -202,6 +202,7 @@ fn compare(before: &Content, after: &Content) -> Vec<Hunk> {
 pub struct Change {
     pub files: Vec<File>,
     pub undated: bool,
+    pub starting: bool,
     places: BTreeMap<(Side, RepoPath), usize>,
 }
 
@@ -215,7 +216,7 @@ impl Change {
                 }
             }
         }
-        Self { files, undated: false, places }
+        Self { files, undated: false, starting: false, places }
     }
 
     pub fn file(&self, side: Side, path: &RepoPath) -> Option<&File> {
@@ -224,7 +225,8 @@ impl Change {
 
     pub(crate) fn starting_point(&self) -> Self {
         let before = self.files.iter().filter_map(|file| file.before.clone());
-        Self::new(before.map(|version| File::new(None, Some(version))).collect())
+        let files = before.map(|version| File::new(None, Some(version))).collect();
+        Self { starting: true, ..Self::new(files) }
     }
 }
 

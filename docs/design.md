@@ -45,7 +45,7 @@ stardome ignore <id>      dismisses a finding, with a reason
 | `stardome:patterns` | Injection, weak cryptography and similar | Opengrep |
 | `stardome:packages` | New dependencies that do not exist, are very recent or have a misleading name | Our own, with internet |
 
-The first version has `stardome:secrets`, `stardome:traps` and `stardome:agents`. All three already work: [`stardome:secrets`](../README.md#the-stardomesecrets-module), [`stardome:traps`](../README.md#the-stardometraps-module) and [`stardome:agents`](../README.md#the-stardomeagents-module). Their rules are in the README.
+The first version has `stardome:secrets`, `stardome:traps`, `stardome:agents` and `stardome:dependencies`. All four already work: [`stardome:secrets`](../README.md#the-stardomesecrets-module), [`stardome:traps`](../README.md#the-stardometraps-module), [`stardome:agents`](../README.md#the-stardomeagents-module) and [`stardome:dependencies`](../README.md#the-stardomedependencies-module). Their rules are in the README.
 
 **Names.** The `stardome:` prefix is reserved for the official modules: Stardome refuses to start with any other module that uses it. A rule is named after its module, as in `stardome:traps/empty-test`. The names of rules and settings are always in English; the messages, in the language of the person.
 
@@ -53,12 +53,14 @@ The first version has `stardome:secrets`, `stardome:traps` and `stardome:agents`
 It receives the changed files, each with its before, its after, and the added and removed lines. In the whole project, everything is new and there is no before. It returns findings with file, range, severity, rule, explanation and fix, the list of what it could not review and the list of what does not belong to it.
 
 - **It does not have to know what is new.** Stardome calls it again with the previous version of those files and discounts the findings that were already there.
+- **It can compare on its own.** In that second call, the change is marked as `starting`. A module that has already compared before and after, such as `stardome:dependencies`, returns nothing then.
 - **The range must include what makes the finding unique.** For a disabled test, that is the mark and also the function: if only the mark were reported, disabling another test would look like the same finding moved.
 - **It can say where a finding comes from.** If the line has changed but the finding is the same, the module gives the place where it was (`was`). Stardome only accepts it if the previous version had a finding of that rule at that point.
 - **What disappears is reported in the previous version.** A deleted test can only be seen by comparing. The second call has no before, so that finding is always new.
 - **What it could not review and what does not belong to it are different things.** The first makes the review incomplete. The second is counted in the result, so that a document neither makes it incomplete nor seems reviewed.
 - **It says what else matters** (`detail` and `context`), so that a [dismissal](#dismissals) stops counting if it changes.
 - **It declares its rules** (`rules`). They are used to check the settings, and a test fails if any of them lacks an explanation. Adding a module takes only one line in the registry, `modules()`, and the texts of its rules.
+- **It can add remarks** (`remarks`): what the person should know even if everything went well, such as how old the data is.
 - **It gets binary files too.** A null byte cannot be a way to hide something.
 - **It has a time limit.** If it starts another program, it must stop it when time runs out.
 - **It can get ready before starting** (`prepare`). That is the only moment when it can ask the person something, and it does not count towards the time limit.
@@ -140,6 +142,27 @@ STARDOME_BETTERLEAKS=<program> STARDOME_SAMPLES=<project>,<project> \
 
 Samples can be Git projects or `.jsonl` files with an `input` and a `path` in each line. Then change the version in the README.
 
+## How dependencies are reviewed
+1. **Files.** The name of each changed file says whether it is a lockfile, a file that asks for dependencies, or a kind that is not reviewed. Without lockfiles, nothing else is started.
+2. **Copies.** The lockfiles, before and after the change, are written to a private temporary folder, each in its own numbered folder and with a fixed name. Nothing else of the project is there.
+3. **OSV-Scanner** runs once for all of them, without internet, with an empty environment and with an empty settings file that replaces any other.
+4. **Comparison.** What it finds in each lockfile is compared with what the previous version had, by the identifiers of each vulnerability and their aliases. Only what was not there is reported.
+5. **Place.** OSV-Scanner does not give the line. Stardome looks for the name and version in the lockfile, and reports the whole file if it cannot find them.
+
+- **One finding per package and version,** and not one per vulnerability: the fix is the same for all of them. The vulnerabilities are its `detail`, so a [dismissal](#dismissals) stops counting if a new one appears.
+- **Nothing is taken for granted.** An error, an unknown message or an unexpected answer from OSV-Scanner makes the review incomplete.
+- **A lockfile is only believed about itself.** If a file that asks for dependencies changes, its new names must be in the lockfile that covers it, in its folder or in one above.
+- **`requirements.txt` is filtered first.** OSV-Scanner takes `a>=2.0` for version 2.0 and reports vulnerabilities that may not be there. Only exact versions are given to it, and the rest is listed under "Not reviewed".
+- **The data is checked.** Its size and sum are written down when it is downloaded and checked in every review. Its date is when it was last confirmed to be the latest.
+
+### Changing the version of OSV-Scanner
+In `src/dependencies/toolbox.rs`, change the version and the size and SHA-256 sum of each system, from the `SHA256SUMS` of its release. Then run the tests with the real program, after `stardome download` for npm, PyPI, crates.io and Go:
+
+```
+STARDOME_DATA=<folder that has stardome/ inside> \
+  cargo test --test dependencies the_real_scanner -- --ignored
+```
+
 ## Settings
 Profiles, modules and exceptions already work; they are in the [README](../README.md#settings). Your own rules and modules do not work yet: using them gives a clear error. The names in those two parts of the example are provisional.
 
@@ -180,7 +203,7 @@ There are two ways to extend Stardome:
 - It reviews code that may be hostile: it does not build it, does not run it and does not trust the settings that the change brings.
 - It reads the repository with basic `git` commands, which do not run filters or diff programs, and overrides whatever its configuration could launch. Stardome reads the files itself, without following links.
 - It cleans the text that comes from the repository so that it cannot alter the terminal or change the order of what is read.
-- External tools have pinned versions, and are checked to be the authentic ones.
+- OSV-Scanner, the only external tool, has a pinned version and is checked to be the authentic one every time. The internet is only used by `stardome download`.
 - Secrets that are found are always shown masked.
 - An incomplete review counts as incomplete, not as clean.
 
@@ -193,6 +216,7 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 - It is not good at finding logic failures or badly planned permissions.
 - It can give false findings and leave problems undetected.
 - Whoever can write in `.git` can move the base branch or hide new files with `.git/info/exclude`; if they are agent settings, they are shown but do not block. To avoid the first, give the commit with `--base`.
+- Whoever can write in the data folder of Stardome can change the vulnerability data together with its written sum and date. That sum tells damage, not deceit. OSV-Scanner itself cannot be changed that way: its sum is inside Stardome.
 - On Windows, the project configuration can make Git open a network path. This is unsolved.
 - A module of your own that you have approved is code that runs on your computer. The isolation depends on the system.
 
@@ -214,6 +238,10 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 | Lowering the settings gives a high finding, which blocks | It affects every later review: a person has to accept it |
 | In the exceptions, the last match wins | It is the easiest to explain and to read, as in `.gitignore` |
 | Our own engine with the rules of Betterleaks, instead of running its program | There is nothing to download, check or keep updated, and it is faster because no program has to start. In exchange, a new version of the rules has to be imported and compared |
+| OSV-Scanner is downloaded on request, and not included | It weighs several times more than Stardome, and whoever does not use the module does not need it |
+| Only our own copy of OSV-Scanner is used, and not the one of the system | Its options and messages change between versions, and an unexpected one could look like "no problems" |
+| `curl` for downloads, and not a library | Only one command needs the internet. Without network code in the program, a review cannot use it by mistake |
+| Data that is more than 30 days old makes the review incomplete | New vulnerabilities appear every day: with old data, "nothing found" says little |
 | `regex`, `aho-corasick` and `memchr` | They are the usual Rust libraries to search text, and their time grows with the size of the text whatever the pattern: a file cannot block the review |
 | `toml_datetime`, for the expiry date | It is the date library that `toml` already uses: it adds nothing new |
 | The expiry date uses the clock of the computer, in UTC | The same day counts the same on every computer. The date of a commit is chosen by whoever makes it |

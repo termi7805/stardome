@@ -2,6 +2,7 @@ mod agents;
 mod clean;
 mod config;
 mod content;
+mod dependencies;
 mod dismissals;
 mod findings;
 mod git;
@@ -14,6 +15,7 @@ mod sarif;
 mod scope;
 mod secrets;
 mod summary;
+mod temporary;
 mod terminal;
 pub mod texts;
 mod traps;
@@ -43,6 +45,7 @@ pub fn modules(lang: Lang) -> Vec<Arc<dyn Module>> {
         Arc::new(secrets::Secrets::new(lang)),
         Arc::new(traps::Traps { lang }),
         Arc::new(agents::Agents { lang }),
+        Arc::new(dependencies::Dependencies::new(lang)),
     ]
 }
 
@@ -84,6 +87,8 @@ enum Order {
     Init,
     Explain(String),
     Dismiss(Asked),
+    Tools,
+    Download(Vec<String>),
     Settings,
     Set { key: String, value: String },
     Restore { finding: String, file: Option<String> },
@@ -148,6 +153,8 @@ fn execute(
         }
         Order::Dismiss(asked) => (dismiss(&asked, folder, modules, limits, console)?, 0),
         Order::Init => (create(folder, modules, limits, console.lang)?, 0),
+        Order::Tools => (manage::tools(console.lang), 0),
+        Order::Download(asked) => (manage::download(&asked, folder, limits, console)?, 0),
         Order::Settings => (manage::settings(folder, modules, limits, console.lang)?, 0),
         Order::Set { key, value } => {
             (manage::set((&key, &value), folder, modules, limits, console.lang)?, 0)
@@ -290,6 +297,8 @@ enum Word {
     Settings,
     Set,
     Restore,
+    Tools,
+    Download,
 }
 
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
@@ -300,6 +309,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
     let (mut reason, mut until, mut file) = (None, None, None);
     let (mut changes, mut base) = (false, None);
     let mut format = Format::Text;
+    let mut ecosystems = Vec::new();
     let text = |parser: &mut lexopt::Parser| {
         let value = parser.value().map_err(usage)?;
         Ok::<_, Problem>(value.to_string_lossy().into_owned())
@@ -323,8 +333,13 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
                     Some("settings") => Word::Settings,
                     Some("set") => Word::Set,
                     Some("restore") => Word::Restore,
+                    Some("tools") => Word::Tools,
+                    Some("download") => Word::Download,
                     _ => return Err(usage(Value(value).unexpected())),
                 });
+            }
+            Value(value) if word == Some(Word::Download) => {
+                ecosystems.push(value.to_string_lossy().into_owned());
             }
             Value(value) if takes_one && rule.is_none() => {
                 rule = Some(value.to_string_lossy().into_owned());
@@ -354,6 +369,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
         (Some(Word::Init), ..) => Ok(Order::Init),
         (Some(Word::Info), ..) => Ok(Order::Info),
         (Some(Word::Licenses), ..) => Ok(Order::Licenses),
+        (Some(Word::Tools), ..) => Ok(Order::Tools),
+        (Some(Word::Download), ..) => Ok(Order::Download(ecosystems)),
         (Some(Word::Settings), ..) => Ok(Order::Settings),
         (Some(Word::Set), ..) => {
             Ok(Order::Set { key: rule.unwrap_or_default(), value: value.unwrap_or_default() })

@@ -7,6 +7,7 @@ use crate::config::{
     self, Action, Exception, Lowered, Mistake, PREFIX, Profile, Source, Wrong, renamed,
 };
 use crate::content::{RepoPath, Side};
+use crate::dependencies::{ECOSYSTEMS, toolbox};
 use crate::dismissals::{self, Dismissal, Entry, State};
 use crate::findings::{Notice, Origin};
 use crate::module::{Failure, Severity};
@@ -61,6 +62,9 @@ pub enum Problem {
     Settings(Vec<Mistake>),
     NotChanged(String),
     NoDismissal(String),
+    UnknownEcosystem(String),
+    NoEcosystem,
+    Download(toolbox::Trouble),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -96,6 +100,8 @@ Uso:
   stardome init                           crea la configuración, stardome.toml
   stardome explain <regla>                explica un aviso
   stardome info                           muestra la versión y los módulos, en JSON
+  stardome download [ecosistema…]         descarga lo necesario para revisar dependencias
+  stardome tools                          dice qué hay descargado y de cuándo es, en JSON
   stardome licenses                       muestra los avisos de lo que incluye de otros
   stardome ignore <id> --reason <texto>   descarta un aviso, con el motivo
   stardome restore <huella>               quita un descarte
@@ -126,6 +132,8 @@ Usage:
   stardome init                           creates the settings, stardome.toml
   stardome explain <rule>                 explains a finding
   stardome info                           shows the version and the modules, in JSON
+  stardome download [ecosystem…]          downloads what is needed to review dependencies
+  stardome tools                          tells what is downloaded and how old it is, in JSON
   stardome licenses                       shows the notices of what it includes from others
   stardome ignore <id> --reason <text>    dismisses a finding, with the reason
   stardome restore <fingerprint>          removes a dismissal
@@ -154,7 +162,7 @@ impl Lang {
         }
     }
 
-    fn pick<T>(self, es: T, en: T) -> T {
+    pub(crate) fn pick<T>(self, es: T, en: T) -> T {
         match self {
             Self::Es => es,
             Self::En => en,
@@ -486,6 +494,33 @@ impl Lang {
                 self.pick(
                     format!("no se ha podido cambiar {file}: {detail}"),
                     format!("{file} could not be changed: {detail}"),
+                )
+            }
+            Problem::UnknownEcosystem(asked) => {
+                let (asked, known) = (clean::text(asked), ECOSYSTEMS.join(", "));
+                self.pick(
+                    format!("no hay datos de «{asked}». Los que hay son: {known}."),
+                    format!("there is no data for \"{asked}\". There is for: {known}."),
+                )
+            }
+            Problem::NoEcosystem => {
+                let known = ECOSYSTEMS.join(", ");
+                self.pick(
+                    format!(
+                        "este proyecto no tiene archivos de dependencias que se puedan revisar. \
+                        Para descargar igualmente, di de qué: {known}."
+                    ),
+                    format!(
+                        "this project has no dependency files that can be reviewed. To download \
+                        anyway, say for what: {known}."
+                    ),
+                )
+            }
+            Problem::Download(trouble) => {
+                let trouble = self.download_trouble(trouble);
+                self.pick(
+                    format!("no se ha descargado todo: {trouble}."),
+                    format!("not everything was downloaded: {trouble}."),
                 )
             }
             Problem::NoDismissal(finding) => self.pick(
@@ -2616,6 +2651,10 @@ impl Lang {
                 ["Agentes", "Más permisos, órdenes automáticas y texto oculto"],
                 ["Agents", "More permissions, automatic commands and hidden text"],
             ),
+            "stardome:dependencies" => self.pick(
+                ["Dependencias", "Paquetes con vulnerabilidades conocidas o maliciosos"],
+                ["Dependencies", "Packages with known vulnerabilities or malicious ones"],
+            ),
             _ => return None,
         })
     }
@@ -2667,6 +2706,12 @@ impl Lang {
             "stardome:agents/removed-restriction" => self.pick("Límite quitado", "Removed limit"),
             "stardome:agents/hidden-text" => self.pick("Texto oculto", "Hidden text"),
             "stardome:agents/reordered-text" => self.pick("Texto reordenado", "Reordered text"),
+            "stardome:dependencies/vulnerable-version" => {
+                self.pick("Versión vulnerable", "Vulnerable version")
+            }
+            "stardome:dependencies/malicious-package" => {
+                self.pick("Paquete malicioso", "Malicious package")
+            }
             "configuration/lowered" => self.pick("Revisión rebajada", "Lowered review"),
             "configuration/invalid" => self.pick("Configuración con errores", "Invalid settings"),
             "configuration/changed" => self.pick("Configuración cambiada", "Changed settings"),
@@ -2706,6 +2751,38 @@ impl Lang {
                     "a text that by its name or shape looks like a password or a key.",
                     "it may be an example, but if it is real, whoever reads the code can use it.",
                     "check whether it is real. If it is, take it out of the code and replace it.",
+                ],
+            ),
+            "stardome:dependencies/vulnerable-version" => self.pick(
+                [
+                    "una dependencia nueva, o cambiada de versión, con vulnerabilidades conocidas \
+                        que el proyecto no tenía.",
+                    "quien conozca la vulnerabilidad puede aprovecharla en tu programa.",
+                    "usa la versión que la arregla. Si no la hay, mira si te afecta o busca otro \
+                        paquete.",
+                ],
+                [
+                    "a dependency that is new, or has another version, with known vulnerabilities \
+                        that the project did not have.",
+                    "whoever knows the vulnerability can use it against your program.",
+                    "use the version that fixes it. If there is none, check whether it affects \
+                        you or look for another package.",
+                ],
+            ),
+            "stardome:dependencies/malicious-package" => self.pick(
+                [
+                    "una dependencia que figura como maliciosa en la base de datos OSV.",
+                    "algunos paquetes ejecutan código al instalarse: pueden robar claves o abrir \
+                        el equipo a otros.",
+                    "quítala y no la instales. Si ya se ha instalado, cambia las claves que \
+                        hubiera en ese equipo.",
+                ],
+                [
+                    "a dependency that is listed as malicious in the OSV database.",
+                    "some packages run code when they are installed: they may steal keys or open \
+                        the computer to others.",
+                    "remove it and do not install it. If it is already installed, replace the \
+                        keys that computer had.",
                 ],
             ),
             "stardome:traps/removed-test" => self.pick(
@@ -3293,7 +3370,7 @@ const CHARACTER: [&str; 4] = ["carácter", "caracteres", "character", "character
 const DISMISSAL: [&str; 4] = ["descarte", "descartes", "dismissal", "dismissals"];
 const NOTICE: [&str; 4] = ["aviso", "avisos", "finding", "findings"];
 
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     match bytes {
         0..1024 => format!("{bytes} B"),
         1024..1_048_576 => format!("{} KiB", bytes >> 10),
