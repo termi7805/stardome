@@ -276,6 +276,7 @@ impl Traps {
             location: Location { path, side, range: Some(mark.range) },
             explanation,
             fix: fix.to_string(),
+            shown: Some(mark.at),
             was: mark.was,
             context: mark.fact.context(),
             detail: mark.fact.detail(),

@@ -49,6 +49,7 @@ pub struct Finding {
     pub location: Location,
     pub explanation: String,
     pub fix: String,
+    pub shown: Option<usize>,
     pub was: Option<usize>,
     pub context: Option<Range<usize>>,
     pub detail: String,
