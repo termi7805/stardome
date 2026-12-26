@@ -211,6 +211,14 @@ impl Settings {
         self.modules.get(module).copied().unwrap_or(usual)
     }
 
+    pub fn is_set(&self, module: &str) -> bool {
+        self.modules.contains_key(module)
+    }
+
+    pub fn exceptions(&self) -> impl Iterator<Item = &Exception> {
+        self.exceptions.iter()
+    }
+
     pub fn treatment(&self, module: &str, rule: &str, path: &RepoPath) -> Treatment {
         let last = self.exceptions.iter().rev().find(|exception| {
             let concerned = match &exception.target {

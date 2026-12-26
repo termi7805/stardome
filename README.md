@@ -28,6 +28,11 @@ stardome init                           creates the settings, stardome.toml
 stardome explain <rule>                 explains a finding
 stardome info                           shows the version and the modules, in JSON
 stardome ignore <id> --reason <text>    dismisses a finding, with the reason
+stardome restore <fingerprint>          removes a dismissal
+stardome settings                       shows the settings and dismissals, in JSON
+stardome set <setting> <value>          changes stardome.toml and leaves the rest
+stardome tools                          tells whether Betterleaks is ready, in JSON
+stardome download                       downloads Betterleaks, without asking
 ```
 
 The result goes to standard output; progress and errors go to standard error. Messages are in English or Spanish, depending on the system language. The names of modules, rules and settings are always in English.
@@ -113,6 +118,8 @@ To tell the two cases of 0 apart, SARIF has `clean`, `warnings`, `blocking` or `
 - **`notes`** says what could not be reviewed.
 - **Limits:** up to 100 findings, 20 places in each and 20 notes. `more…` counts the rest. Each text has up to 1000 characters.
 - **Compatibility:** `format` changes only if a field is removed or changes its meaning. New fields can appear at any time and must be ignored. `stardome info` gives the format in `summaryFormat` without reviewing anything.
+
+**To manage a project,** `stardome settings` gives the settings and dismissals of the folder in one line of JSON. `applied` says whether the base branch already has them, which is when they count. `stardome set` changes `profile`, `ignored_settings` or a module, and `default` leaves a module as the profile says. It refuses to touch a file with mistakes. `stardome restore` takes the `finding` of a dismissal, and `--file` if it is in several files. `stardome tools` says whether Betterleaks is ready and how many bytes it would download; `stardome download` downloads it without asking, so run it only when a person has asked for it.
 
 Exit codes are the same. With code 2 there is no result: the reason goes to standard error.
 

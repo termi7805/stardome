@@ -16,8 +16,9 @@ use crate::git;
 use crate::module::{Finding, Location, Module, Report, Severity};
 use crate::programs::{self, Fault};
 use crate::texts::Lang;
+pub use tool::Toolbox;
+use tool::quiet;
 pub use tool::{Missing, VERSION};
-use tool::{Toolbox, quiet};
 pub use worth::Worth;
 
 pub const NAME: &str = "stardome:secrets";

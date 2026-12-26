@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::{fs, io, path::Path, process};
+use std::{io, path::Path};
 
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
@@ -13,6 +13,7 @@ use crate::config::{self, Edited, How, Mistake, Source, Written, Wrong, renamed}
 use crate::content::{Change, Content, RepoPath, Side, Version};
 use crate::findings::{self, Notice, Origin};
 use crate::git::Repo;
+use crate::manage;
 use crate::module::{Finding, Location, Severity};
 use crate::secrets;
 use crate::texts::{Lang, Problem};
@@ -105,6 +106,14 @@ impl Entry {
 
     pub fn module(&self) -> &str {
         config::owner(&self.rule)
+    }
+
+    pub fn finding(&self) -> &str {
+        &self.finding
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.has_expired(today())
     }
 
     fn key(&self) -> (&str, &str, &str) {
@@ -307,7 +316,7 @@ pub fn review(change: &Change, dismissals: &Dismissals, lang: Lang) -> Option<Fi
     })
 }
 
-fn read(bytes: &[u8]) -> Result<Vec<Entry>, Vec<Mistake>> {
+pub fn read(bytes: &[u8]) -> Result<Vec<Entry>, Vec<Mistake>> {
     let text = config::text(bytes, LARGEST)?;
     let table = config::table(text)?;
     let mut reader = Reader { text, wrong: Vec::new() };
@@ -538,31 +547,47 @@ fn told_piece(version: &Version, notice: &Notice) -> Option<String> {
     pieces.rfind(|piece| piece.chars().count() >= 3).map(str::to_string)
 }
 
-pub fn add(
-    root: &Path,
-    current: Result<Option<Vec<u8>>, Wrong>,
-    entry: Entry,
-) -> Result<(), Problem> {
-    let unusable = Problem::Dismissals;
-    let text = current.map_err(|what| unusable(vec![Mistake { line: None, what }]))?;
-    let mut entries = text.map_or(Ok(Vec::new()), |text| read(&text)).map_err(unusable)?;
+pub fn current(text: Result<Option<Vec<u8>>, Wrong>) -> Result<Vec<Entry>, Vec<Mistake>> {
+    let text = text.map_err(|what| vec![Mistake { line: None, what }])?;
+    text.map_or(Ok(Vec::new()), |text| read(&text))
+}
+
+pub fn add(root: &Path, text: Result<Option<Vec<u8>>, Wrong>, entry: Entry) -> Result<(), Problem> {
+    let mut entries = current(text).map_err(Problem::Dismissals)?;
     entries.retain(|old| old.key() != entry.key());
     entries.push(entry);
+    save(root, entries)
+}
+
+pub fn remove(
+    root: &Path,
+    text: Result<Option<Vec<u8>>, Wrong>,
+    finding: &str,
+    file: Option<&str>,
+) -> Result<Entry, Problem> {
+    let mut entries = current(text).map_err(Problem::Dismissals)?;
+    let asked = |entry: &Entry| {
+        entry.finding.starts_with(finding) && file.is_none_or(|file| entry.path == file)
+    };
+    let mut found = entries.extract_if(.., |entry| asked(entry)).collect::<Vec<_>>();
+    if found.len() > 1 {
+        let shown = |entry: &Entry| {
+            format!("{}  {}  {}", entry.finding, clean::text(&entry.path), entry.rule)
+        };
+        return Err(Problem::SeveralFindings(found.iter().map(shown).collect()));
+    }
+    let removed = found.pop().ok_or_else(|| Problem::NoDismissal(finding.to_string()))?;
+    save(root, entries)?;
+    Ok(removed)
+}
+
+fn save(root: &Path, mut entries: Vec<Entry>) -> Result<(), Problem> {
     entries.sort_by(|one, other| one.key().cmp(&other.key()));
     let text = write(&entries);
     if text.len() as u64 > LARGEST {
         return Err(Problem::TooManyDismissals);
     }
-    let temporary = root.join(format!(".{FILE}.{}", process::id()));
-    let created = fs::File::options().write(true).create_new(true).open(&temporary);
-    let written = created.and_then(|mut file| io::Write::write_all(&mut file, text.as_bytes()));
-    let placed = written.and_then(|()| fs::rename(&temporary, root.join(FILE)));
-    placed.map_err(|error| {
-        if error.kind() != io::ErrorKind::AlreadyExists {
-            let _ = fs::remove_file(&temporary);
-        }
-        Problem::NotSaved(error.to_string())
-    })
+    manage::put(root, FILE, &text).map_err(|error| Problem::NotSaved(error.to_string()))
 }
 
 fn write(entries: &[Entry]) -> String {

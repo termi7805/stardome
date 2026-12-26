@@ -89,8 +89,28 @@ pub struct Collected {
     pub dismissals: Dismissals,
 }
 
-pub fn dismissals_in_folder(repo: &Repo, limits: &Limits) -> Result<Option<Vec<u8>>, Wrong> {
-    Collector::new(repo, limits).in_folder(dismissals::FILE, dismissals::LARGEST)
+pub struct Kept {
+    pub source: Source,
+    pub accepted: Result<Option<Vec<u8>>, Wrong>,
+    pub folder: Result<Option<Vec<u8>>, Wrong>,
+    pub same: bool,
+}
+
+pub fn in_folder(
+    repo: &Repo,
+    limits: &Limits,
+    file: &str,
+    largest: u64,
+) -> Result<Option<Vec<u8>>, Wrong> {
+    Collector::new(repo, limits).in_folder(file, largest)
+}
+
+pub fn kept(repo: &Repo, limits: &Limits, file: &str, largest: u64) -> Result<Kept, Problem> {
+    let collector = Collector::new(repo, limits);
+    let Written { source, text, other_in_folder } =
+        collector.written((file, largest), false, None)?;
+    let folder = collector.in_folder(file, largest);
+    Ok(Kept { source, accepted: text, folder, same: !other_in_folder })
 }
 
 pub fn collect(
