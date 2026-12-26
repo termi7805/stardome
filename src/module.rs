@@ -23,6 +23,16 @@ pub trait Module: Send + Sync {
     }
     fn prepare(&self, _folder: &Path, _console: &mut dyn Write) {}
     fn review(&self, change: &Change, deadline: Instant) -> Result<Report, String>;
+    fn prefers_together(&self) -> bool {
+        false
+    }
+    fn review_together(
+        &self,
+        changes: &[&Change],
+        deadline: Instant,
+    ) -> Result<Vec<Report>, String> {
+        changes.iter().map(|change| self.review(change, deadline)).collect()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -85,19 +95,42 @@ pub fn run_all(
     let deadline = Instant::now() + limit;
     let (sender, receiver) = mpsc::channel();
     let mut results: Vec<_> = jobs.iter().map(|_| Err(Failure::TooSlow(limit))).collect();
-    for (number, (module, change)) in jobs.iter().enumerate() {
-        let (module, change, done) = (module.clone(), change.clone(), sender.clone());
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (number, (module, _)) in jobs.iter().enumerate() {
+        let same = |group: &&mut Vec<usize>| Arc::ptr_eq(&jobs[group[0]].0, module);
+        match groups.iter_mut().find(same).filter(|_| module.prefers_together()) {
+            Some(group) => group.push(number),
+            None => groups.push(vec![number]),
+        }
+    }
+    for numbers in groups {
+        let (module, done, own) = (jobs[numbers[0]].0.clone(), sender.clone(), numbers.clone());
+        let changes: Vec<_> = numbers.iter().map(|number| jobs[*number].1.clone()).collect();
         let started = thread::Builder::new().stack_size(STACK).spawn(move || {
             IN_MODULE.set(true);
-            let review = AssertUnwindSafe(|| module.review(&change, deadline));
+            let views: Vec<_> = changes.iter().map(|change| &**change).collect();
+            let review = AssertUnwindSafe(|| module.review_together(&views, deadline));
             let result = match panic::catch_unwind(review) {
                 Ok(result) => result.map_err(Failure::Reported),
                 Err(_) => Err(Failure::Panicked),
             };
-            let _ = done.send((number, result));
+            match result {
+                Ok(reports) => {
+                    for (number, report) in own.into_iter().zip(reports) {
+                        let _ = done.send((number, Ok(report)));
+                    }
+                }
+                Err(failure) => {
+                    for number in own {
+                        let _ = done.send((number, Err(failure.clone())));
+                    }
+                }
+            }
         });
         if let Err(error) = started {
-            results[number] = Err(Failure::Reported(error.to_string()));
+            for number in numbers {
+                results[number] = Err(Failure::Reported(error.to_string()));
+            }
         }
     }
     drop(sender);
