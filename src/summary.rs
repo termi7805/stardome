@@ -49,7 +49,7 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
         "complete": outcome.is_complete(),
         "base": outcome.base.as_ref().map(|base| &base.commit),
         "title": lang.result(outcome),
-        "findings": groups.iter().take(MOST_FINDINGS).map(finding).collect::<Vec<_>>(),
+        "findings": groups.iter().take(MOST_FINDINGS).map(|group| finding(group, lang)).collect::<Vec<_>>(),
         "moreFindings": groups.len().saturating_sub(MOST_FINDINGS),
         "notes": notes.iter().take(MOST_NOTES).collect::<Vec<_>>(),
         "moreNotes": notes.len().saturating_sub(MOST_NOTES),
@@ -66,7 +66,7 @@ pub fn name(verdict: Verdict) -> &'static str {
     }
 }
 
-fn finding(Group { text, fix, notices }: &Group) -> Value {
+fn finding(Group { text, fix, notices }: &Group, lang: Lang) -> Value {
     let first = notices[0];
     let place = |notice: &&Notice| {
         let location = &notice.finding.location;
@@ -74,11 +74,15 @@ fn finding(Group { text, fix, notices }: &Group) -> Value {
             "id": &notice.fingerprint[..SHORT],
             "path": short(&location.path.shown()),
             "line": notice.place.map(|place| place.start.0),
+            "column": notice.place.map(|place| place.start.1),
+            "endLine": notice.place.map(|place| place.end.0),
+            "endColumn": notice.place.map(|place| place.end.1),
             "removed": location.side == Side::Before,
         })
     };
     json!({
         "rule": short(&first.finding.rule),
+        "name": lang.rule_name(&first.finding.rule),
         "severity": match first.finding.severity {
             Severity::High => "high",
             Severity::Medium => "medium",

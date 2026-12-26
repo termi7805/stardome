@@ -34,13 +34,16 @@ fn the_format_is_stable() {
         "title": "2 findings (2 medium). Not blocking.",
         "findings": [{
             "rule": "company:secrets/secret",
+            "name": null,
             "severity": "medium",
             "blocks": false,
             "text": "Explanation of company:secrets/secret",
             "fix": "Fix of company:secrets/secret",
             "places": [
-                {"id": null, "path": "a.txt", "line": 4, "removed": false},
-                {"id": null, "path": "b.txt", "line": 1, "removed": false},
+                {"id": null, "path": "a.txt", "line": 4, "column": 1, "endLine": 4, "endColumn": 7,
+                 "removed": false},
+                {"id": null, "path": "b.txt", "line": 1, "column": 1, "endLine": 1, "endColumn": 7,
+                 "removed": false},
             ],
             "morePlaces": 0,
         }],
