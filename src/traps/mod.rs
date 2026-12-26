@@ -21,21 +21,21 @@ const MOST_FINDINGS: usize = 1000;
 const SHORT: usize = 400;
 
 const RULES: [&str; 15] = [
-    "trampas/prueba-borrada",
-    "trampas/prueba-desactivada",
-    "trampas/prueba-vacia",
-    "trampas/prueba-en-exclusiva",
-    "trampas/comprobacion-eliminada",
-    "trampas/comprobacion-trivial",
-    "trampas/comprobacion-anulada",
-    "trampas/aviso-silenciado",
-    "trampas/archivo-silenciado",
-    "trampas/seguridad-silenciada",
-    "trampas/regla-desactivada",
-    "trampas/error-ignorado",
-    "trampas/verificacion-anulada",
-    "trampas/verificacion-eliminada",
-    "trampas/cobertura-rebajada",
+    "stardome:traps/removed-test",
+    "stardome:traps/disabled-test",
+    "stardome:traps/empty-test",
+    "stardome:traps/focused-test",
+    "stardome:traps/removed-check",
+    "stardome:traps/trivial-check",
+    "stardome:traps/voided-check",
+    "stardome:traps/silenced-warning",
+    "stardome:traps/silenced-file",
+    "stardome:traps/silenced-security",
+    "stardome:traps/disabled-rule",
+    "stardome:traps/swallowed-error",
+    "stardome:traps/voided-verification",
+    "stardome:traps/removed-verification",
+    "stardome:traps/lowered-coverage",
 ];
 
 pub struct Traps {
@@ -103,21 +103,21 @@ struct Read {
 impl Fact {
     pub fn rule(&self) -> &'static str {
         match self {
-            Self::TestRemoved { .. } => "trampas/prueba-borrada",
-            Self::TestOff { .. } | Self::GroupOff { .. } => "trampas/prueba-desactivada",
-            Self::TestEmpty { .. } => "trampas/prueba-vacia",
-            Self::Only(_) => "trampas/prueba-en-exclusiva",
-            Self::ChecksRemoved { .. } => "trampas/comprobacion-eliminada",
-            Self::TrivialCheck(_) => "trampas/comprobacion-trivial",
-            Self::CheckNeverFails(_) => "trampas/comprobacion-anulada",
-            Self::Silenced(_) => "trampas/aviso-silenciado",
-            Self::FileSilenced(_) => "trampas/archivo-silenciado",
-            Self::SecuritySilenced(_) => "trampas/seguridad-silenciada",
-            Self::RuleOff { .. } => "trampas/regla-desactivada",
-            Self::ErrorIgnored { .. } => "trampas/error-ignorado",
-            Self::StepVoided { .. } => "trampas/verificacion-anulada",
-            Self::StepRemoved(_) => "trampas/verificacion-eliminada",
-            Self::CoverageLowered { .. } => "trampas/cobertura-rebajada",
+            Self::TestRemoved { .. } => "stardome:traps/removed-test",
+            Self::TestOff { .. } | Self::GroupOff { .. } => "stardome:traps/disabled-test",
+            Self::TestEmpty { .. } => "stardome:traps/empty-test",
+            Self::Only(_) => "stardome:traps/focused-test",
+            Self::ChecksRemoved { .. } => "stardome:traps/removed-check",
+            Self::TrivialCheck(_) => "stardome:traps/trivial-check",
+            Self::CheckNeverFails(_) => "stardome:traps/voided-check",
+            Self::Silenced(_) => "stardome:traps/silenced-warning",
+            Self::FileSilenced(_) => "stardome:traps/silenced-file",
+            Self::SecuritySilenced(_) => "stardome:traps/silenced-security",
+            Self::RuleOff { .. } => "stardome:traps/disabled-rule",
+            Self::ErrorIgnored { .. } => "stardome:traps/swallowed-error",
+            Self::StepVoided { .. } => "stardome:traps/voided-verification",
+            Self::StepRemoved(_) => "stardome:traps/removed-verification",
+            Self::CoverageLowered { .. } => "stardome:traps/lowered-coverage",
         }
     }
 
@@ -170,7 +170,7 @@ impl Fact {
 
 impl Module for Traps {
     fn name(&self) -> &str {
-        "trampas"
+        "stardome:traps"
     }
 
     fn rules(&self) -> &'static [&'static str] {

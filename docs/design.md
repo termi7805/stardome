@@ -1,0 +1,208 @@
+# Stardome design
+
+## Purpose
+To make the code that agents write arrive with fewer security failures, and to let people see those failures before approving it.
+
+Existing tools already do a good job of finding secrets and vulnerable dependencies. Stardome uses them and adds what tends to go wrong when an agent writes code. Whether nobody else offers this is still to be checked, and will be before announcing it ([#8](https://github.com/termi7805/stardome/issues/8)).
+
+## Principles
+1. **No AI for detection.** The same change always gives the same findings.
+2. **Local.** The code never leaves the computer. Whatever needs the internet says so, and is off until it is turned on.
+3. **Only what is new.** Stardome reports what the change introduces. What was there before is reviewed on request.
+4. **The agent does not judge itself.** It cannot relax the rules or silence its own findings.
+5. **No false guarantees.** Stardome says what it has reviewed and what it has not. It never says that the code is safe.
+6. **Optional.** It works on its own, and nobody has to have it.
+
+## How it works
+```mermaid
+flowchart LR
+  G[Before and after<br>the change] --> M[Modules]
+  C[Settings of<br>the base branch] --> M
+  M --> U[Join and remove<br>duplicates]
+  U --> N[Separate<br>what is new]
+  N --> D[Apply<br>dismissals]
+  D --> T[Terminal]
+  D --> S[SARIF]
+```
+
+```
+stardome init             creates the settings
+stardome check            reviews the whole project
+stardome check --changes  reviews only what is new
+stardome explain <rule>   explains a finding
+stardome ignore <id>      dismisses a finding, with a reason
+```
+
+## Modules
+| Module | What it detects | With what |
+|---|---|---|
+| `stardome:secrets` | Passwords and keys | Betterleaks |
+| `stardome:traps` | Removed tests, silenced warnings, swallowed errors | Our own |
+| `stardome:agents` | Changes in instructions, hooks, permissions and MCP; hidden text | Our own |
+| `stardome:dependencies` | Versions with known vulnerabilities | OSV-Scanner |
+| `stardome:defenses` | Weakened protections | Our own |
+| `stardome:environment` | Risky changes in CI, Docker and install scripts | Our own |
+| `stardome:patterns` | Injection, weak cryptography and similar | Opengrep |
+| `stardome:packages` | New dependencies that do not exist, are very recent or have a misleading name | Our own, with internet |
+
+The first version has `stardome:secrets`, `stardome:traps` and `stardome:agents`. All three already work: [`stardome:secrets`](../README.md#the-stardomesecrets-module), [`stardome:traps`](../README.md#the-stardometraps-module) and [`stardome:agents`](../README.md#the-stardomeagents-module). Their rules are in the README.
+
+**Names.** The `stardome:` prefix is reserved for the official modules: Stardome refuses to start with any other module that uses it. A rule is named after its module, as in `stardome:traps/empty-test`. The names of rules and settings are always in English; the messages, in the language of the person.
+
+### What a module receives and returns
+It receives the changed files, each with its before, its after, and the added and removed lines. In the whole project, everything is new and there is no before. It returns findings with file, range, severity, rule, explanation and fix, the list of what it could not review and the list of what does not belong to it.
+
+- **It does not have to know what is new.** Stardome calls it again with the previous version of those files and discounts the findings that were already there.
+- **The range must include what makes the finding unique.** For a disabled test, that is the mark and also the function: if only the mark were reported, disabling another test would look like the same finding moved.
+- **It can say where a finding comes from.** If the line has changed but the finding is the same, the module gives the place where it was (`was`). Stardome only accepts it if the previous version had a finding of that rule at that point.
+- **What disappears is reported in the previous version.** A deleted test can only be seen by comparing. The second call has no before, so that finding is always new.
+- **What it could not review and what does not belong to it are different things.** The first makes the review incomplete. The second is counted in the result, so that a document neither makes it incomplete nor seems reviewed.
+- **It says what else matters** (`detail` and `context`), so that a [dismissal](#dismissals) stops counting if it changes.
+- **It declares its rules** (`rules`). They are used to check the settings, and a test fails if any of them lacks an explanation. Adding a module takes only one line in the registry, `modules()`, and the texts of its rules.
+- **It gets binary files too.** A null byte cannot be a way to hide something.
+- **It has a time limit.** If it starts another program, it must stop it when time runs out.
+- **It can get ready before starting** (`prepare`). That is the only moment when it can ask the person something, and it does not count towards the time limit.
+
+## Findings
+- **Fingerprint.** It comes from the rule and the text of the reported lines, leaving out indentation, line endings and empty lines. Two identical findings in a file are told apart by their order. It does not include the name of the file, so that it survives a new name: what identifies a finding is the file plus the fingerprint.
+- **New.** A finding is new if it has no match in the previous version. The match is looked for first in the same line, then in the same file and finally in the other changed files. Copying code that has a finding does count as new.
+- **Blocking.** With the `recommended` profile, new findings of high severity block. In the whole project, all those of high severity do. This can be changed in the [settings](#settings).
+
+## Files ignored by Git
+Only agent settings are reviewed, and only the module that asks for them receives them (`reads_ignored`).
+
+**What counts as new.** Git does not keep the previous version of an ignored file, so there is no way to know. Stardome says so: it always shows what is there, without marking it as new and without blocking. It is new, and blocks, if the file is ignored since this change: Git had it before, or would not ignore it with the `.gitignore` files of the base. Git itself is asked, with the `.gitignore` files of the base copied to a temporary folder that is deleted at the end.
+
+A `.gitignore` that is itself ignored has no date, and neither do `.git/info/exclude` or the global ignore file: they do not make a file new.
+
+| Discarded option | Reason |
+|---|---|
+| Keeping a fingerprint of what has already been seen outside the project | The agent works as the same user: it can write that file, or run `stardome check` and have its own work taken as seen. Besides, the same change would give different findings on each computer, and simultaneous runs and damaged files would have to be handled |
+| Always blocking what is serious | A permission granted months ago would block every run, and people would end up not using Stardome |
+| Using the date of the file | It changes with every new permission, does not say which one it is, and can be forged |
+| Blocking what the person has not accepted | [Each permission can already be accepted](#dismissals), and it stops showing up. Blocking the rest would affect the whole team, because each person has their own file. It will be an option, off by default ([#28](https://github.com/termi7805/stardome/issues/28)) |
+
+**Kept apart from the rest.** Ignored files are compared separately from the ones Git tracks. A ban removed from a tracked file is reported even if it is in an ignored one, because everyone else loses it.
+
+**What is looked for.** Git gives the ignored files and the folders that are ignored as a whole, without going into them. Stardome only goes into those of agents, without following links or entering other repositories or `node_modules`, shallowest first and with a limit of 100,000 files.
+
+## Dismissals
+They are explained in the [README](../README.md#dismissals). These are the reasons behind them.
+
+**Only the base branch counts.** An agent can run `stardome ignore` and write a convincing reason. What it cannot do is make it count in its own change: it is reported with a high finding, and whoever takes it to the base branch accepts it. Without a clear base branch none is applied, unlike the settings, because there is no way to know who wrote them.
+
+**They are compared with the latest commit of the base.** An entry that is already there is not reported even if the branch is old. An equal or stricter entry is fine; extending the date, raising the severity or changing the reason makes it new.
+
+**The fingerprint of a dismissal is not the `id`.** The `id` only looks at the rule and the reported lines, and that is not enough: the same permission can be in another agent, and the swallowed error can be a different one. The fingerprint adds what the module declares about each finding:
+- `detail`: what was judged and cannot be seen in the lines.
+- `context`: the surrounding range that matters. If it is over 16 KiB, the whole file counts.
+
+The order of the finding and how many identical ones there are count too. Otherwise, adding an identical one above would be enough for the dismissal to move to the new one. Findings without a line use the whole file.
+
+**The rule is not part of the fingerprint.** It is in plain sight in `rule`. Renaming a rule only means changing that field.
+
+**Findings about the settings or the dismissals are never dismissed.** They only show up while the change is not in the base branch, so dismissing them saves nothing, and it would open the door without anyone seeing it.
+
+| Discarded option | Reason |
+|---|---|
+| Adding a salt to the fingerprint, or making it slow to compute | The salt would be in the same file, and a short password can be tried just the same. It is simpler to save nothing that Git does not already have |
+| Following renames by the similarity between files | An agent could take a secret from the tests to the product with a similar file |
+| One file per dismissal | There would never be conflicts, but it is harder to review. Entries are sorted, and only clash if they fall in the same place |
+| Comments in the code | Whoever makes the change can write them |
+
+## How Betterleaks is used
+Stardome sends it the files through standard input, as if they were a Git change in which everything is new (`stdin --git-diff`), and reads the answer in JSON. That way no secret is written to disk.
+
+- **With a neutral name.** Each file goes as `7/file.js`: only the type is kept. An odd name cannot confuse it, and one like `jquery.js` cannot make it skip the file.
+- **Without its environment.** It receives no variables, and starts in the folder where it is installed, not in the project.
+- **Without network.** Version 2 only checks whether secrets work if it is asked to. Even so, it is told not to with `--validate=false` and `--analyze=false`.
+- **Stardome checks that it has read everything.** It must say that it has finished and give the same number of findings and bytes that were sent to it. If something does not add up, the module fails and the review is incomplete.
+- **Only the type and the position are used.** The rest of its answer, which includes the secret, is discarded in memory. Its `--redact` option is of no use: it leaves base64-encoded secrets in sight and can mask pieces of other fields.
+
+To move to another version, update the sums in `src/secrets/tool.rs` and pass the test with the real program in the `PATH`: `cargo test --test secrets -- --ignored`.
+
+## Settings
+Profiles, modules and exceptions already work; they are in the [README](../README.md#settings). Your own rules and modules do not work yet: using them gives a clear error. The names in those two parts of the example are provisional.
+
+```toml
+profile = "recommended"
+
+[modules]
+"stardome:secrets" = "block"
+"stardome:traps" = "warn"
+"stardome:patterns" = "off"
+
+[modules."company:review"]
+command = "python3 security/review.py"
+
+[[rules]]
+id = "no-http"
+find = 'http://'
+in = "src/**"
+severity = "medium"
+message = "Use https for connections"
+```
+
+**Where they come from.** From the latest commit of the base branch, and not from the point where the branch split: otherwise, starting from an old commit would be enough to get laxer settings back. The finding about `stardome.toml` itself does compare with that common point, to report only what the change does.
+
+**In the whole project.** The base branch rules there too. Using the settings in the folder would let an agent turn findings off just by writing the file. In exchange, trying out some settings means taking them to the base branch.
+
+**What is turned off is not forgotten.** A finding turned off in a folder counts as new if the code leaves it: nobody had seen it.
+
+**What is not available is not kept quiet.** Asking for a module that does not exist yet makes the review incomplete. Turning it off does not.
+
+**A name that is not known is a mistake.** It is reported with its line, and nothing in the file is used. If it is a former Spanish name, or an official module without its prefix or its quotes, the message gives the right one.
+
+There are two ways to extend Stardome:
+- **Your own rules:** a text to look for and a message. They do not run code.
+- **Your own modules:** any program that receives the changes and returns SARIF. They need approval and run isolated.
+
+## Security of the tool itself
+- It reviews code that may be hostile: it does not build it, does not run it and does not trust the settings that the change brings.
+- It reads the repository with basic `git` commands, which do not run filters or diff programs, and overrides whatever its configuration could launch. Stardome reads the files itself, without following links.
+- It cleans the text that comes from the repository so that it cannot alter the terminal or change the order of what is read.
+- External tools have pinned versions, and are checked to be the authentic ones.
+- Secrets that are found are always shown masked.
+- An incomplete review counts as incomplete, not as clean.
+
+## With Stardust
+Stardome detects. [Stardust](https://github.com/termi7805/project-stardust/issues/117) knows which agent made each change, shows the findings next to the line, asks for the fixes and repeats the review. With the history, it suggests guidelines so that the agent does not repeat the failure.
+
+Stardust does not depend on Stardome: it understands SARIF, wherever it comes from. Stardome does not depend on Stardust either.
+
+## Known limits
+- It is not good at finding logic failures or badly planned permissions.
+- It can give false findings and leave problems undetected.
+- Whoever can write in `.git` can move the base branch or hide new files with `.git/info/exclude`; if they are agent settings, they are shown but do not block. To avoid the first, give the commit with `--base`.
+- On Windows, the project configuration can make Git open a network path. This is unsolved.
+- A module of your own that you have approved is code that runs on your computer. The isolation depends on the system.
+
+## Decisions
+| Decision | Reason |
+|---|---|
+| Rust, a single executable | Easy to install on Linux, macOS and Windows |
+| SARIF as output | It is a standard that other tools already read and write |
+| Using the installed `git`, hardened, and not a library | It understands every type of repository with far fewer dependencies. The attack tests check that it runs nothing from the project |
+| Findings that do not block end with code 0 | Another code would stop the hooks and scripts that use Stardome |
+| Our own reader for `stardome:traps`, and not tree-sitter | The rules need to tell code, comments and strings apart, and to know where each block starts and ends, not the full tree. Our own reader adds no dependencies or C code reading hostile text, and needs no C compiler on each system. In exchange, it does not understand the whole grammar: if something does not add up, it says so |
+| `stardome:traps` and `stardome:agents` give at most 1000 findings per file, the serious ones first | A hostile 3 MB file produced hundreds of thousands and used up the memory. If the limit is reached, the review is incomplete |
+| In `stardome:agents`, high severity is for what runs or is allowed without another approval, or looks like something else | Agents change their instructions often. If every change blocked, people would stop reading the finding that matters |
+| `stardome:agents` does not decode hidden text | The report may end up in another agent: decoding it would hand over the message |
+| `toml`, only with its reader, for the Codex settings | TOML has too many cases for a reader of our own. It is the usual library in Rust, uses no C, gives the position of each value and limits the depth. It reads the Stardome settings too |
+| Our own reader for JSON and for the header of skills | We need the position of each value, to accept comments and to see repeated keys, which other readers keep quiet about. From YAML only what those headers use is read; the rest is listed under "Not reviewed" |
+| Agent settings that Git ignores are always shown and do not block | There is no way to know how long they have been there, and keeping what was already seen would let an agent mark it as seen. [More](#files-ignored-by-git) |
+| A mistake in the settings does not stop the review: the `recommended` profile is used and the review is incomplete | If it stopped, the change that fixes it could not be reviewed |
+| Lowering the settings gives a high finding, which blocks | It affects every later review: a person has to accept it |
+| In the exceptions, the last match wins | It is the easiest to explain and to read, as in `.gitignore` |
+| The `curl` and `tar` of the system to download Betterleaks | An HTTPS library and another one to unpack would add dozens of dependencies to be used once. There is no need to trust them: what counts is the SHA-256 sum |
+| Without a terminal nothing is downloaded | An agent or a script should not install programs without the person seeing it |
+| `toml_datetime`, for the expiry date | It is the date library that `toml` already uses: it adds nothing new |
+| The expiry date uses the clock of the computer, in UTC | The same day counts the same on every computer. The date of a commit is chosen by whoever makes it |
+| English for the names, English and Spanish for the messages | A single name for each thing works in any project, and each person reads the explanations in their language |
+| Its own repository | Nobody has to have it, and it publishes at its own pace |
+| Using existing tools for secrets, dependencies and patterns | They already do it well |
+
+## To be decided
+- The license, and when the repository becomes public.
+- How versions are published.
+- Whether to go on, depending on the [measurements in real projects](https://github.com/termi7805/stardome/issues/8).

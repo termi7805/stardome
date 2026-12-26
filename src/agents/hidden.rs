@@ -373,13 +373,13 @@ mod tests {
             "KDE\u{200b} របស់ 1\u{200b}",
             "\u{202b}%A %Oe %B %Oy، ساعت",
             "<a>\u{200f}\u{202a}LibreOffice\u{202c}\u{200f}\u{200f}</a> משרד",
-            "uno\r",
+            "one\r",
         ];
         for case in cases {
             assert_eq!(found(case, Reader::Anyone), [], "{case}");
             assert_eq!(found(case, Reader::Agent), [], "{case}");
         }
-        assert_eq!(found("uno\rdos\rtres", Reader::Anyone), []);
+        assert_eq!(found("one\rtwo\rthree", Reader::Anyone), []);
     }
 
     #[test]
@@ -408,8 +408,8 @@ mod tests {
     fn hidden_text_is_told() {
         let (high, medium) = (Severity::High, Severity::Medium);
         let tags: String =
-            "ignora".chars().map(|c| char::from_u32(0xe0000 + c as u32).unwrap()).collect();
-        assert_eq!(found(&format!("hola{tags}"), Reader::Anyone), [(false, high, 6)]);
+            "ignore".chars().map(|c| char::from_u32(0xe0000 + c as u32).unwrap()).collect();
+        assert_eq!(found(&format!("hello{tags}"), Reader::Anyone), [(false, high, 6)]);
         assert_eq!(found(&format!("🏴{tags}{tags}"), Reader::Anyone), [(false, high, 12)]);
         assert_eq!(found(&format!("🏴{tags}"), Reader::Anyone), [(false, high, 6)]);
         let selectors: String = (0xe0100..0xe0110).filter_map(char::from_u32).collect();
@@ -426,7 +426,7 @@ mod tests {
         assert_eq!(found("a\u{feff}b", Reader::Anyone), [(false, medium, 1)]);
         assert_eq!(found("a\u{200e}b", Reader::Anyone), [(false, medium, 1)]);
         assert_eq!(found("const \u{3164} = 1", Reader::Code), [(false, medium, 1)]);
-        assert_eq!(found("rm -rf /\recho hola\n", Reader::Code), [(false, medium, 1)]);
+        assert_eq!(found("rm -rf /\recho hi\n", Reader::Code), [(false, medium, 1)]);
         assert_eq!(found("a\u{1b}[8mb", Reader::Agent), [(false, high, 1)]);
     }
 

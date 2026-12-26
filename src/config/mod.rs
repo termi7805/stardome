@@ -1,4 +1,5 @@
 mod pattern;
+pub mod renamed;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -15,12 +16,21 @@ use pattern::Pattern;
 
 pub const FILE: &str = "stardome.toml";
 pub const LARGEST: u64 = 64 << 10;
-pub const NAME: &str = "configuracion";
+pub const NAME: &str = "configuration";
+pub const PREFIX: &str = "stardome:";
 pub const RULES: [&str; 3] =
-    ["configuracion/rebajada", "configuracion/no-valida", "configuracion/cambiada"];
+    ["configuration/lowered", "configuration/invalid", "configuration/changed"];
 
-const MODULES: [&str; 8] =
-    ["claves", "trampas", "agentes", "dependencias", "defensas", "entorno", "patrones", "paquetes"];
+const MODULES: [&str; 8] = [
+    "stardome:secrets",
+    "stardome:traps",
+    "stardome:agents",
+    "stardome:dependencies",
+    "stardome:defenses",
+    "stardome:environment",
+    "stardome:patterns",
+    "stardome:packages",
+];
 
 type Modules<'a> = &'a [Arc<dyn Module>];
 
@@ -92,6 +102,8 @@ pub enum Wrong {
     AlwaysOn,
     OwnRules,
     OwnModule(String),
+    Official(String),
+    Unquoted(String),
     Missing(&'static str),
     Version(String),
     Date(String),
@@ -189,7 +201,7 @@ impl Settings {
 
     pub fn level(&self, module: &str) -> Action {
         let usual = match (self.profile, module) {
-            (Profile::Basic, "claves" | "agentes") => Action::Block,
+            (Profile::Basic, "stardome:secrets" | "stardome:agents") => Action::Block,
             (Profile::Basic, _) => Action::Warn,
             _ => Action::Block,
         };
@@ -272,6 +284,14 @@ impl Settings {
     }
 }
 
+pub fn is_impostor(module: &str) -> bool {
+    module.to_lowercase().starts_with(PREFIX) && !MODULES.contains(&module)
+}
+
+pub fn is_own(name: &str) -> bool {
+    [NAME, dismissals::NAME].contains(&owner(renamed::name(name).unwrap_or(name)))
+}
+
 pub fn owner(rule: &str) -> &str {
     rule.split_once('/').map_or(rule, |(module, _)| module)
 }
@@ -299,10 +319,26 @@ pub fn table(text: &str) -> Result<Spanned<DeTable<'_>>, Vec<Mistake>> {
         let conflict = ["<<<<<<<", "=======", ">>>>>>>", "|||||||"];
         let what = match conflict.iter().any(|mark| written.starts_with(mark)) {
             true => Wrong::Conflict,
-            false => Wrong::Syntax(error.message().to_string()),
+            false => match without_quotes(written) {
+                Some(name) => Wrong::Unquoted(name.to_string()),
+                None => Wrong::Syntax(error.message().to_string()),
+            },
         };
         vec![Mistake { line, what }]
     })
+}
+
+fn without_quotes(line: &str) -> Option<&str> {
+    let is_outside = |at: usize| {
+        ['"', '\'', '#'].iter().all(|mark| match mark {
+            '#' => !line[..at].contains('#'),
+            quote => line[..at].matches(*quote).count() % 2 == 0,
+        })
+    };
+    let (at, _) = line.match_indices(PREFIX).find(|(at, _)| is_outside(*at))?;
+    let is_part = |c: char| c.is_ascii_alphanumeric() || "-_:/".contains(c);
+    let name = &line[at..];
+    Some(&name[..name.find(|c| !is_part(c)).unwrap_or(name.len())])
 }
 
 pub fn line_at(bytes: &[u8], at: usize) -> usize {
@@ -338,18 +374,18 @@ impl Reader<'_> {
         for (key, value) in table {
             let at = key.span().start;
             match (&key.get_ref()[..], value.get_ref()) {
-                ("perfil", _) => {
+                ("profile", _) => {
                     settings.profile = self.profile(value).unwrap_or_default();
                 }
-                ("modulos", DeValue::Table(table)) => settings.modules = self.levels(table),
-                ("excepciones", DeValue::Array(items)) => {
+                ("modules", DeValue::Table(table)) => settings.modules = self.levels(table),
+                ("exceptions", DeValue::Array(items)) => {
                     settings.exceptions =
                         items.iter().filter_map(|item| self.exception(item)).collect();
                 }
-                (key @ ("modulos" | "excepciones"), _) => {
+                (key @ ("modules" | "exceptions"), _) => {
                     self.wrong.push((at, Wrong::Kind(key.to_string())));
                 }
-                ("reglas", _) => self.wrong.push((at, Wrong::OwnRules)),
+                ("rules", _) => self.wrong.push((at, Wrong::OwnRules)),
                 (key, _) => self.wrong.push((at, Wrong::Key(key.to_string()))),
             }
         }
@@ -363,9 +399,9 @@ impl Reader<'_> {
 
     fn profile(&mut self, value: &Value) -> Option<Profile> {
         let profile = match value.get_ref().as_str() {
-            Some("basico" | "básico") => Some(Profile::Basic),
-            Some("recomendado") => Some(Profile::Recommended),
-            Some("estricto") => Some(Profile::Strict),
+            Some("basic") => Some(Profile::Basic),
+            Some("recommended") => Some(Profile::Recommended),
+            Some("strict") => Some(Profile::Strict),
             _ => None,
         };
         if profile.is_none() {
@@ -376,9 +412,9 @@ impl Reader<'_> {
 
     fn action(&mut self, value: &Value) -> Option<Action> {
         let action = match value.get_ref().as_str() {
-            Some("bloquea") => Some(Action::Block),
-            Some("avisa") => Some(Action::Warn),
-            Some("no") => Some(Action::Off),
+            Some("block") => Some(Action::Block),
+            Some("warn") => Some(Action::Warn),
+            Some("off") => Some(Action::Off),
             _ => None,
         };
         if action.is_none() {
@@ -392,7 +428,12 @@ impl Reader<'_> {
         for (key, value) in table {
             let (name, at) = (key.get_ref().to_string(), key.span().start);
             if value.get_ref().is_table() {
-                self.wrong.push((at, Wrong::OwnModule(name)));
+                let is_official = format!("{name}:").starts_with(PREFIX);
+                self.wrong.push(match (is_official, renamed::name(&name)) {
+                    (true, _) => (at, Wrong::Official(name)),
+                    (false, Some(_)) => (at, Wrong::Module(name)),
+                    (false, None) => (at, Wrong::OwnModule(name)),
+                });
             } else if self.is_module(&name, at)
                 && let Some(action) = self.action(value)
             {
@@ -404,17 +445,16 @@ impl Reader<'_> {
 
     fn is_module(&mut self, name: &str, at: usize) -> bool {
         let known = MODULES.contains(&name) || is_available(self.modules, name);
-        match (known, name) {
-            (true, _) => {}
-            (false, NAME | dismissals::NAME) => self.wrong.push((at, Wrong::AlwaysOn)),
-            (false, _) => self.wrong.push((at, Wrong::Module(name.to_string()))),
+        if !known {
+            let unknown = || Wrong::Module(name.to_string());
+            self.wrong.push((at, if is_own(name) { Wrong::AlwaysOn } else { unknown() }));
         }
         known
     }
 
     fn is_rule(&mut self, rule: &str, at: usize) -> bool {
         let name = owner(rule);
-        if [NAME, dismissals::NAME].contains(&name) {
+        if is_own(rule) {
             self.wrong.push((at, Wrong::AlwaysOn));
             return false;
         }
@@ -431,7 +471,7 @@ impl Reader<'_> {
 
     fn exception(&mut self, value: &Value) -> Option<Exception> {
         let DeValue::Table(table) = value.get_ref() else {
-            self.wrong.push((value.span().start, Wrong::Kind("excepciones".to_string())));
+            self.wrong.push((value.span().start, Wrong::Kind("exceptions".to_string())));
             return None;
         };
         let known = self.wrong.len();
@@ -440,11 +480,11 @@ impl Reader<'_> {
         let (mut target, mut inside, mut action) = (None, None, None);
         for (key, value) in table {
             let (key, at) = (&key.get_ref()[..], key.span().start);
-            if key == "accion" {
+            if key == "action" {
                 action = self.action(value);
                 continue;
             }
-            if !matches!(key, "en" | "modulo" | "regla") {
+            if !matches!(key, "in" | "module" | "rule") {
                 self.wrong.push((at, Wrong::Key(key.to_string())));
                 continue;
             }
@@ -452,7 +492,7 @@ impl Reader<'_> {
                 self.wrong.push((at, Wrong::Kind(key.to_string())));
                 continue;
             };
-            if key == "en" {
+            if key == "in" {
                 match Pattern::new(text) {
                     Some(pattern) => inside = Some((text.to_string(), pattern)),
                     None => self.wrong.push((at, Wrong::Pattern(text.to_string()))),
@@ -460,8 +500,8 @@ impl Reader<'_> {
                 continue;
             }
             let new = match key {
-                "modulo" if self.is_module(text, at) => Target::Module(text.to_string()),
-                "regla" if self.is_rule(text, at) => Target::Rule(text.to_string()),
+                "module" if self.is_module(text, at) => Target::Module(text.to_string()),
+                "rule" if self.is_rule(text, at) => Target::Rule(text.to_string()),
                 _ => continue,
             };
             if target.replace(new).is_some() {
@@ -562,24 +602,31 @@ mod tests {
     #[test]
     fn every_mistake_has_its_line() {
         let cases = [
-            ("perfil = \"duro\"", 1, Wrong::Profile("duro".into())),
-            ("\nperfil = 3", 2, Wrong::Profile("3".into())),
-            ("\n\nmodulo = 1", 3, Wrong::Key("modulo".into())),
-            ("modulos = 1", 1, Wrong::Kind("modulos".into())),
-            ("[modulos]\ntrampas = false", 2, Wrong::Action("false".into())),
-            ("[modulos]\ntrampa = \"no\"", 2, Wrong::Module("trampa".into())),
-            ("[modulos]\nconfiguracion = \"no\"", 2, Wrong::AlwaysOn),
-            ("[modulos.empresa]\norden = \"x\"", 1, Wrong::OwnModule("empresa".into())),
-            ("\n[[reglas]]\nid = \"a\"", 2, Wrong::OwnRules),
-            ("[excepciones]\nen = \"a\"", 1, Wrong::Kind("excepciones".into())),
-            ("[[excepciones]]\nen = \"a\"", 2, Wrong::NoAction),
-            ("[[excepciones]]\naccion = \"no\"", 2, Wrong::NoTarget),
-            ("[[excepciones]]\nen = \"../a\"\naccion = \"no\"", 2, Wrong::Pattern("../a".into())),
-            ("[[excepciones]]\nregla = \"trampas/x\"", 2, Wrong::Rule("trampas/x".into())),
-            ("[[excepciones]]\nregla = \"trampas\"", 2, Wrong::Rule("trampas".into())),
-            ("[[excepciones]]\nregla = \"configuracion/rebajada\"", 2, Wrong::AlwaysOn),
+            ("profile = \"hard\"", 1, Wrong::Profile("hard".into())),
+            ("\nprofile = 3", 2, Wrong::Profile("3".into())),
+            ("\n\nmodule = 1", 3, Wrong::Key("module".into())),
+            ("modules = 1", 1, Wrong::Kind("modules".into())),
+            ("[modules]\n\"stardome:traps\" = false", 2, Wrong::Action("false".into())),
+            ("[modules]\ntrap = \"off\"", 2, Wrong::Module("trap".into())),
+            ("[modules]\nconfiguration = \"off\"", 2, Wrong::AlwaysOn),
+            ("[modules.company]\ncommand = \"x\"", 1, Wrong::OwnModule("company".into())),
+            ("[modules.\"stardome:x\"]\na = 1", 1, Wrong::Official("stardome:x".into())),
+            ("[modules]\nstardome.traps = \"off\"", 2, Wrong::Official("stardome".into())),
+            ("[modules]\n\"stardome:x\" = \"off\"", 2, Wrong::Module("stardome:x".into())),
+            ("\n[[rules]]\nid = \"a\"", 2, Wrong::OwnRules),
+            ("[exceptions]\nin = \"a\"", 1, Wrong::Kind("exceptions".into())),
+            ("[[exceptions]]\nin = \"a\"", 2, Wrong::NoAction),
+            ("[[exceptions]]\naction = \"off\"", 2, Wrong::NoTarget),
+            ("[[exceptions]]\nin = \"../a\"\naction = \"off\"", 2, Wrong::Pattern("../a".into())),
             (
-                "[[excepciones]]\nmodulo = \"trampas\"\nregla = \"trampas/prueba-vacia\"",
+                "[[exceptions]]\nrule = \"stardome:traps/x\"",
+                2,
+                Wrong::Rule("stardome:traps/x".into()),
+            ),
+            ("[[exceptions]]\nrule = \"stardome:traps\"", 2, Wrong::Rule("stardome:traps".into())),
+            ("[[exceptions]]\nrule = \"configuration/lowered\"", 2, Wrong::AlwaysOn),
+            (
+                "[[exceptions]]\nmodule = \"stardome:traps\"\nrule = \"stardome:traps/empty-test\"",
                 3,
                 Wrong::TwoTargets,
             ),
@@ -587,29 +634,102 @@ mod tests {
         for (text, line, what) in cases {
             assert_eq!(read(text), Err(vec![Mistake { line: Some(line), what }]), "{text}");
         }
-        let broken = read("perfil = \"estricto\"\n[modulos\n").unwrap_err();
+        let broken = read("profile = \"strict\"\n[modules\n").unwrap_err();
         assert!(matches!(broken[0], Mistake { line: Some(2), what: Wrong::Syntax(_) }));
-        let twice = read("[modulos]\ntrampas = \"no\"\ntrampas = \"no\"\n").unwrap_err();
+        let twice = read("[modules]\n\"stardome:traps\" = \"off\"\n\"stardome:traps\" = \"off\"\n")
+            .unwrap_err();
         assert_eq!(twice[0].line, Some(3));
         let lines: Vec<_> = read("b = 1\na = 1\n").unwrap_err().iter().map(|m| m.line).collect();
         assert_eq!(lines, [Some(1), Some(2)]);
-        let text = parse(b"perfil = 1\n# \xff\n", &[]).unwrap_err();
+        let text = parse(b"profile = 1\n# \xff\n", &[]).unwrap_err();
         assert_eq!(text, [Mistake { line: Some(2), what: Wrong::NotText }]);
     }
 
     #[test]
-    fn only_a_change_that_asks_for_less_lowers_the_review() {
-        let block = "[[excepciones]]\nen = \"src\"\naccion = \"bloquea\"\n";
-        let off = "[[excepciones]]\nen = \"a\"\naccion = \"no\"\n";
-        let exact = "[[excepciones]]\nregla = \"trampas/error-ignorado\"\naccion = \"bloquea\"\n";
+    fn an_old_name_is_refused_in_its_line_with_the_new_one() {
+        let traps = "stardome:traps";
         let cases = [
-            ("", "perfil = \"estricto\"", false),
-            ("perfil = \"estricto\"", "", true),
-            ("", "perfil = \"basico\"", true),
-            ("", "[modulos]\ntrampas = \"bloquea\"", false),
-            ("", "[modulos]\ntrampas = \"avisa\"", true),
-            ("[modulos]\ntrampas = \"no\"", "[modulos]\ntrampas = \"avisa\"", false),
-            ("", "[modulos]\nclaves = \"no\"", true),
+            ("\nperfil = \"estricto\"", 2, "\"profile\""),
+            ("\nprofile = \"estricto\"", 2, "\"strict\""),
+            ("profile = \"básico\"", 1, "\"basic\""),
+            ("[modulos]\nclaves = \"no\"", 1, "\"modules\""),
+            ("[modules]\nclaves = \"off\"", 2, "\"stardome:secrets\""),
+            ("[modules]\ntraps = \"off\"", 2, "\"stardome:traps\""),
+            ("[modules]\npaquetes = \"off\"", 2, "\"stardome:packages\""),
+            ("[modules.trampas]\na = 1", 1, "\"stardome:traps\""),
+            ("[modules]\nconfiguracion = \"off\"", 2, "cannot be changed"),
+            ("[modules]\n\"stardome:traps\" = \"no\"", 2, "\"off\""),
+            ("[modules]\nstardome:traps = \"off\"", 2, "\"stardome:traps\""),
+            ("[modules.stardome:traps]\na = 1", 1, "\"stardome:traps\""),
+            ("[[excepciones]]\nen = \"a\"", 1, "\"exceptions\""),
+            ("[[exceptions]]\nen = \"a\"\naction = \"off\"", 2, "\"in\""),
+            ("[[exceptions]]\nin = \"a\"\naccion = \"off\"", 3, "\"action\""),
+            ("[[exceptions]]\nregla = \"a\"\naction = \"off\"", 2, "\"rule\""),
+            (
+                "[[exceptions]]\naction = \"off\"\nrule = \"trampas/prueba-vacia\"",
+                3,
+                "\"stardome:traps/empty-test\"",
+            ),
+            (
+                "[[exceptions]]\naction = \"off\"\nrule = \"traps/empty-test\"",
+                3,
+                "\"stardome:traps/empty-test\"",
+            ),
+            (
+                "[[exceptions]]\naction = \"off\"\nrule = stardome:traps/empty-test",
+                3,
+                "\"stardome:traps/empty-test\"",
+            ),
+            (
+                "[[exceptions]]\naction = \"off\"\nrule = \"configuracion/rebajada\"",
+                3,
+                "cannot be changed",
+            ),
+        ];
+        for (text, line, expected) in cases {
+            let mistakes = read(text).unwrap_err();
+            let shown = Lang::En.reason(&Reason::Configuration(mistakes[0].clone()));
+            assert!(shown.starts_with(&format!("{FILE}, line {line}: ")), "{text}\n{shown}");
+            assert!(shown.contains(expected), "{text}\n{shown}");
+        }
+        for text in ["a = \"stardome:traps", "a = 'see stardome:traps", "a = # stardome:traps"] {
+            assert!(matches!(read(text).unwrap_err()[0].what, Wrong::Syntax(_)), "{text}");
+        }
+        assert!(is_impostor("stardome:mine") && is_impostor("Stardome:traps"));
+        assert!(!is_impostor(traps) && !is_impostor("company:traps"));
+    }
+
+    #[test]
+    fn every_new_name_exists() {
+        let modules = crate::modules(Lang::Es);
+        let rules = modules.iter().flat_map(|module| module.rules()).chain(&RULES);
+        for (old, new) in renamed::NAMES {
+            let is_rule = rules.clone().any(|rule| *rule == new);
+            assert!(is_rule || new == NAME || MODULES.contains(&new), "{old} -> {new}");
+        }
+        assert!(MODULES.iter().all(|name| renamed::name(name).is_none()));
+        assert!(rules.clone().all(|rule| renamed::name(rule).is_none()));
+        assert!(rules.clone().all(|rule| renamed::NAMES.iter().any(|(_, new)| new == rule)));
+    }
+
+    #[test]
+    fn only_a_change_that_asks_for_less_lowers_the_review() {
+        let block = "[[exceptions]]\nin = \"src\"\naction = \"block\"\n";
+        let off = "[[exceptions]]\nin = \"a\"\naction = \"off\"\n";
+        let exact =
+            "[[exceptions]]\nrule = \"stardome:traps/swallowed-error\"\naction = \"block\"\n";
+        let cases = [
+            ("", "profile = \"strict\"", false),
+            ("profile = \"strict\"", "", true),
+            ("", "profile = \"basic\"", true),
+            ("", "[modules]\n\"stardome:traps\" = \"block\"", false),
+            ("", "[modules]\n\"stardome:traps\" = \"warn\"", true),
+            (
+                "[modules]\n\"stardome:traps\" = \"off\"",
+                "[modules]\n\"stardome:traps\" = \"warn\"",
+                false,
+            ),
+            ("", "[modules]\n\"stardome:secrets\" = \"off\"", true),
             ("", block, false),
             (block, "", true),
             ("", off, true),

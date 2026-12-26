@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn positions_count_characters() {
-        let version = version("uno\nñandú x\n").unwrap();
+        let version = version("one\nñandú x\n").unwrap();
         assert_eq!(version.position(12), (2, 7));
         assert_eq!(version.line_range(2), Some(4..13));
         assert_eq!(version.line_range(3), None);

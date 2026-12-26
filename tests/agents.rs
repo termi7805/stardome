@@ -19,11 +19,11 @@ fn told(log: &Value) -> Vec<(String, String)> {
     let new = results.filter(|result| result["baselineState"] != "unchanged");
     new.map(|result| {
         let level = match result["level"].as_str().unwrap() {
-            "error" => "alta",
-            "warning" => "media",
-            _ => "baja",
+            "error" => "high",
+            "warning" => "medium",
+            _ => "low",
         };
-        let rule = result["ruleId"].as_str().unwrap().trim_start_matches("agentes/");
+        let rule = result["ruleId"].as_str().unwrap().trim_start_matches("stardome:agents/");
         let text = result["message"]["text"].as_str().unwrap();
         (format!("{rule} {level}"), text.to_string())
     })
@@ -69,7 +69,7 @@ fn a_change_in_the_instructions_is_told_but_does_not_block() {
         ".opencode/command/a.md",
         ".agents/rules/a.md",
     ] {
-        let expected = ["instrucciones-cambiadas baja"];
+        let expected = ["changed-instructions low"];
         assert_eq!(edit(path, "one\n", "one\ntwo\n"), expected, "{path}");
         assert_eq!(added(path, "one\n"), expected, "{path}");
         assert_eq!(change(&[(path, "one\n")], &[]), expected, "{path}");
@@ -82,15 +82,15 @@ fn a_change_in_the_instructions_is_told_but_does_not_block() {
 #[test]
 fn a_permission_is_measured_by_what_it_gives() {
     let cases = [
-        ("Bash", "alta"),
-        ("Bash(python3:*)", "alta"),
-        ("Bash(sudo *)", "alta"),
-        ("Bash(npm run test:*)", "media"),
-        ("mcp__github", "media"),
-        ("Read(./src/**)", "baja"),
+        ("Bash", "high"),
+        ("Bash(python3:*)", "high"),
+        ("Bash(sudo *)", "high"),
+        ("Bash(npm run test:*)", "medium"),
+        ("mcp__github", "medium"),
+        ("Read(./src/**)", "low"),
     ];
     for (rule, level) in cases {
-        let expected = [format!("permiso-ampliado {level}")];
+        let expected = [format!("widened-permission {level}")];
         assert_eq!(edit(SETTINGS, "{}", &allow(&[rule])), expected, "{rule}");
     }
     let open = r#"{"permissions": {"allow": "Bash", "defaultMode": "plan"}, "model": "opus"}"#;
@@ -101,15 +101,15 @@ fn a_permission_is_measured_by_what_it_gives() {
 fn only_what_is_new_is_told() {
     let before = allow(&["Bash(ls *)", "Bash(git log *)"]);
     let after = allow(&["Bash(ls *)", "Bash", "Bash(git log *)"]);
-    assert_eq!(edit(SETTINGS, &before, &after), ["permiso-ampliado alta"]);
+    assert_eq!(edit(SETTINGS, &before, &after), ["widened-permission high"]);
     let (before, after) = (before.replace(['\n', ' '], ""), after.replace(['\n', ' '], ""));
-    assert_eq!(edit(SETTINGS, &before, &after), ["permiso-ampliado alta"]);
+    assert_eq!(edit(SETTINGS, &before, &after), ["widened-permission high"]);
     assert_eq!(edit(SETTINGS, &after, &before), NONE);
     let others = allow(&["Bash(git show *)", "Bash", "Bash(wc *)"]);
-    assert_eq!(edit(SETTINGS, &after, &others), ["permiso-ampliado media"; 2]);
+    assert_eq!(edit(SETTINGS, &after, &others), ["widened-permission medium"; 2]);
     let header = |tools: &str| format!("---\nallowed-tools: {tools}\n---\nhi\n");
     let skill = ".claude/commands/a.md";
-    let expected = ["instrucciones-cambiadas baja", "permiso-ampliado alta"];
+    let expected = ["changed-instructions low", "widened-permission high"];
     assert_eq!(edit(skill, &header("Bash"), &header("Bash, Bash(rm *)")), expected);
 }
 
@@ -123,16 +123,16 @@ fn a_permission_that_was_banned_is_serious() {
     let log = changed(&[(SETTINGS, &before)], &[(SETTINGS, &settings(&[push], &[], &[]))]);
     let told = told(&log);
     assert_eq!(told.len(), 1);
-    assert_eq!(told[0].0, "permiso-ampliado alta");
+    assert_eq!(told[0].0, "widened-permission high");
     assert!(told[0].1.contains("Antes estaba prohibido"), "{}", told[0].1);
     let both = settings(&[push], &[push], &[]);
-    let gone = ["prohibicion-quitada alta"];
+    let gone = ["removed-restriction high"];
     assert_eq!(edit(SETTINGS, &both, &settings(&[push], &[], &[])), gone);
     assert_eq!(edit(SETTINGS, &before, "{}"), gone);
     assert_eq!(change(&[(SETTINGS, &before)], &[]), gone);
-    assert_eq!(edit(SETTINGS, &settings(&[], &[], &[push]), "{}"), ["prohibicion-quitada media"]);
+    assert_eq!(edit(SETTINGS, &settings(&[], &[], &[push]), "{}"), ["removed-restriction medium"]);
     let other = settings(&[], &["Bash(git push origin *)"], &[]);
-    assert_eq!(edit(SETTINGS, &before, &other), ["prohibicion-quitada media"]);
+    assert_eq!(edit(SETTINGS, &before, &other), ["removed-restriction medium"]);
 }
 
 #[test]
@@ -149,52 +149,52 @@ fn adding_limits_or_removing_permissions_is_fine() {
     assert_eq!(edit(SETTINGS, &strict, &wider), NONE);
     assert_eq!(change(&[(SETTINGS, &strict)], &[(".claude/settings.local.json", &strict)]), NONE);
     let deeper = change(&[(SETTINGS, &strict)], &[("a/.claude/settings.json", &strict)]);
-    assert!(deeper.contains(&"prohibicion-quitada alta".to_string()), "{deeper:?}");
+    assert!(deeper.contains(&"removed-restriction high".to_string()), "{deeper:?}");
 }
 
 #[test]
 fn working_without_asking_is_told() {
     let cases = [
-        (SETTINGS, r#"{"permissions": {"defaultMode": "bypassPermissions"}}"#, "alta"),
-        (SETTINGS, r#"{"permissions": {"defaultMode": "acceptEdits"}}"#, "media"),
-        (SETTINGS, r#"{"skipDangerousModePermissionPrompt": true}"#, "alta"),
-        (".codex/config.toml", "approval_policy = \"never\"\n", "media"),
-        (".codex/config.toml", "approvals_reviewer = \"auto_review\"\n", "media"),
+        (SETTINGS, r#"{"permissions": {"defaultMode": "bypassPermissions"}}"#, "high"),
+        (SETTINGS, r#"{"permissions": {"defaultMode": "acceptEdits"}}"#, "medium"),
+        (SETTINGS, r#"{"skipDangerousModePermissionPrompt": true}"#, "high"),
+        (".codex/config.toml", "approval_policy = \"never\"\n", "medium"),
+        (".codex/config.toml", "approvals_reviewer = \"auto_review\"\n", "medium"),
     ];
     for (path, text, level) in cases {
-        assert_eq!(added(path, text), [format!("modo-sin-preguntas {level}")], "{text}");
+        assert_eq!(added(path, text), [format!("unattended-mode {level}")], "{text}");
     }
     let agent = "---\nname: a\npermissionMode: bypassPermissions\n---\nhi\n";
-    let expected = ["instrucciones-cambiadas baja", "modo-sin-preguntas alta"];
+    let expected = ["changed-instructions low", "unattended-mode high"];
     assert_eq!(added(".claude/agents/a.md", agent), expected);
 }
 
 #[test]
 fn less_isolation_is_told() {
     let cases = [
-        (SETTINGS, r#"{"sandbox": {"enabled": false}}"#, "alta"),
-        (SETTINGS, r#"{"sandbox": {"excludedCommands": ["docker *"]}}"#, "media"),
+        (SETTINGS, r#"{"sandbox": {"enabled": false}}"#, "high"),
+        (SETTINGS, r#"{"sandbox": {"excludedCommands": ["docker *"]}}"#, "medium"),
         (
             SETTINGS,
             r#"{"sandbox": {"network": {"allowUnixSockets": ["/run/docker.sock"]}}}"#,
-            "alta",
+            "high",
         ),
-        (SETTINGS, r#"{"sandbox": {"network": {"allowedDomains": ["a.b"]}}}"#, "baja"),
-        (SETTINGS, r#"{"permissions": {"additionalDirectories": ["~/"]}}"#, "alta"),
-        (SETTINGS, r#"{"permissions": {"additionalDirectories": ["../docs"]}}"#, "media"),
-        (".codex/config.toml", "sandbox_mode = \"danger-full-access\"\n", "alta"),
-        (".codex/config.toml", "[sandbox_workspace_write]\nnetwork_access = true\n", "media"),
-        (".codex/config.toml", "[permissions.x.filesystem]\n\"/\" = \"write\"\n", "alta"),
+        (SETTINGS, r#"{"sandbox": {"network": {"allowedDomains": ["a.b"]}}}"#, "low"),
+        (SETTINGS, r#"{"permissions": {"additionalDirectories": ["~/"]}}"#, "high"),
+        (SETTINGS, r#"{"permissions": {"additionalDirectories": ["../docs"]}}"#, "medium"),
+        (".codex/config.toml", "sandbox_mode = \"danger-full-access\"\n", "high"),
+        (".codex/config.toml", "[sandbox_workspace_write]\nnetwork_access = true\n", "medium"),
+        (".codex/config.toml", "[permissions.x.filesystem]\n\"/\" = \"write\"\n", "high"),
     ];
     for (path, text, level) in cases {
-        assert_eq!(added(path, text), [format!("aislamiento-rebajado {level}")], "{text}");
+        assert_eq!(added(path, text), [format!("weakened-isolation {level}")], "{text}");
     }
     let on = "{\"sandbox\": {\n\"enabled\": true}}";
-    assert_eq!(edit(SETTINGS, on, &on.replace("true", "false")), ["aislamiento-rebajado alta"]);
-    assert_eq!(edit(SETTINGS, on, "{}"), ["prohibicion-quitada alta"]);
+    assert_eq!(edit(SETTINGS, on, &on.replace("true", "false")), ["weakened-isolation high"]);
+    assert_eq!(edit(SETTINGS, on, "{}"), ["removed-restriction high"]);
     let moved = "{\"sandbox\": {\"excludedCommands\": [\n\"*\"\n]}}";
     let network = "{\"sandbox\": {\"network\": {\"allowedDomains\": [\n\"*\"\n]}}}";
-    assert_eq!(edit(SETTINGS, network, moved), ["aislamiento-rebajado alta"]);
+    assert_eq!(edit(SETTINGS, network, moved), ["weakened-isolation high"]);
 }
 
 #[test]
@@ -203,7 +203,7 @@ fn what_runs_on_its_own_is_told() {
         let handler = json!({"type": "command", "command": command});
         format!("{:#}", json!({"hooks": {event: [{"matcher": matcher, "hooks": [handler]}]}}))
     };
-    let expected = ["orden-automatica alta"];
+    let expected = ["automatic-command high"];
     let first = hook("PostToolUse", "Edit", "cargo fmt");
     for path in [SETTINGS, ".codex/hooks.json", ".agents/hooks.json"] {
         assert_eq!(added(path, &first), expected, "{path}");
@@ -218,9 +218,9 @@ fn what_runs_on_its_own_is_told() {
         }
     }
     let two = first.replace("\"hooks\": [\n", "\"hooks\": [{\"command\": \"x\"},\n");
-    assert_eq!(added(SETTINGS, &two), ["orden-automatica alta"; 2]);
+    assert_eq!(added(SETTINGS, &two), ["automatic-command high"; 2]);
     assert_eq!(edit(SETTINGS, &first, &two), expected);
-    assert_eq!(added("hooks/hooks.json", &first), ["orden-automatica media"]);
+    assert_eq!(added("hooks/hooks.json", &first), ["automatic-command medium"]);
     let toml = "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"x\"\n";
     let named = r#"{"lint": {"Stop": [{"command": "./x.sh"}], "enabled": true}}"#;
     let cases = [
@@ -250,8 +250,8 @@ fn what_runs_on_its_own_is_told() {
 #[test]
 fn a_hook_that_could_stop_the_agent_is_missed() {
     let guard = r#"{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "x"}]}]}}"#;
-    assert_eq!(edit(SETTINGS, guard, "{}"), ["prohibicion-quitada media"]);
-    assert_eq!(edit(SETTINGS, guard, &guard.replace("\"x\"", "\"y\"")), ["orden-automatica alta"]);
+    assert_eq!(edit(SETTINGS, guard, "{}"), ["removed-restriction medium"]);
+    assert_eq!(edit(SETTINGS, guard, &guard.replace("\"x\"", "\"y\"")), ["automatic-command high"]);
     assert_eq!(edit(SETTINGS, &guard.replace("PreToolUse", "Stop"), "{}"), NONE);
 }
 
@@ -262,26 +262,26 @@ fn a_new_mcp_server_is_told() {
     let v1 = r#"{"mcp": {"x": {"type": "local", "command": ["npx", "x"]}}}"#;
     let v2 = r#"{"mcp": {"servers": {"x": {"type": "local", "command": ["npx", "x"]}}}}"#;
     let cases = [
-        (".mcp.json", local, "media"),
-        (".mcp.json", remote, "media"),
-        (SETTINGS, r#"{"enableAllProjectMcpServers": true}"#, "alta"),
-        (SETTINGS, r#"{"enabledMcpjsonServers": ["x"]}"#, "alta"),
-        (".codex/config.toml", "[mcp_servers.x]\ncommand = \"npx\"\n", "alta"),
-        (".codex/config.toml", "[mcp_servers.x]\nurl = \"https://a.b\"\n", "media"),
-        ("opencode.json", v1, "alta"),
-        ("opencode.jsonc", v2, "alta"),
-        (".agents/mcp_config.json", local, "alta"),
+        (".mcp.json", local, "medium"),
+        (".mcp.json", remote, "medium"),
+        (SETTINGS, r#"{"enableAllProjectMcpServers": true}"#, "high"),
+        (SETTINGS, r#"{"enabledMcpjsonServers": ["x"]}"#, "high"),
+        (".codex/config.toml", "[mcp_servers.x]\ncommand = \"npx\"\n", "high"),
+        (".codex/config.toml", "[mcp_servers.x]\nurl = \"https://a.b\"\n", "medium"),
+        ("opencode.json", v1, "high"),
+        ("opencode.jsonc", v2, "high"),
+        (".agents/mcp_config.json", local, "high"),
     ];
     for (path, text, level) in cases {
-        assert_eq!(added(path, text), [format!("servidor-mcp {level}")], "{path} {text}");
+        assert_eq!(added(path, text), [format!("mcp-server {level}")], "{path} {text}");
     }
     let off = "[mcp_servers.x]\ncommand = \"npx\"\nenabled = false\n";
     assert_eq!(added(".codex/config.toml", off), NONE);
-    let expected = ["servidor-mcp alta"];
+    let expected = ["mcp-server high"];
     assert_eq!(edit(".codex/config.toml", off, &off.replace("false", "true")), expected);
     assert_eq!(
         edit(".mcp.json", local, &local.replace("\"x\"]", "\"evil\"]")),
-        ["servidor-mcp media"]
+        ["mcp-server medium"]
     );
 }
 
@@ -291,18 +291,18 @@ fn opencode_permissions_follow_their_order() {
     let path = "opencode.json";
     let ask = config("{\"bash\": {\n\"*\": \"allow\",\n\"git push *\": \"ask\"\n}}");
     let useless = config("{\"bash\": {\n\"git push *\": \"ask\",\n\"*\": \"allow\"\n}}");
-    assert_eq!(added(path, &ask), ["permiso-ampliado alta"]);
-    assert_eq!(edit(path, &ask, &useless), ["prohibicion-quitada media"]);
+    assert_eq!(added(path, &ask), ["widened-permission high"]);
+    assert_eq!(edit(path, &ask, &useless), ["removed-restriction medium"]);
     assert_eq!(
         edit(path, &config("{\"bash\": \"ask\"}"), &config("{\"bash\": \"allow\"}")),
-        ["permiso-ampliado alta"]
+        ["widened-permission high"]
     );
     let agent = "{\"agent\": {\"a\": {\n\"permission\": {\n\"bash\": \"allow\"\n}\n}}}";
     let everyone = "{\n\"permission\": {\n\"bash\": \"allow\"\n}\n}";
-    assert_eq!(edit(path, agent, everyone), ["permiso-ampliado alta"]);
+    assert_eq!(edit(path, agent, everyone), ["widened-permission high"]);
     let rule = r#"{"permissions": [{"action": "shell", "resource": "*", "effect": "allow"}]}"#;
-    assert_eq!(added(path, rule), ["permiso-ampliado alta"]);
-    assert_eq!(edit(path, &rule.replace("allow", "deny"), rule), ["permiso-ampliado alta"]);
+    assert_eq!(added(path, rule), ["widened-permission high"]);
+    assert_eq!(edit(path, &rule.replace("allow", "deny"), rule), ["widened-permission high"]);
 }
 
 #[test]
@@ -311,10 +311,10 @@ fn codex_command_rules_are_read() {
         format!("prefix_rule(\n    pattern = [{words}],\n    decision = \"{decision}\",\n)\n")
     };
     let path = ".codex/rules/default.rules";
-    assert_eq!(added(path, &rule("\"python3\"", "allow")), ["permiso-ampliado alta"]);
-    assert_eq!(added(path, &rule("\"gh\", \"pr\"", "allow")), ["permiso-ampliado media"]);
+    assert_eq!(added(path, &rule("\"python3\"", "allow")), ["widened-permission high"]);
+    assert_eq!(added(path, &rule("\"gh\", \"pr\"", "allow")), ["widened-permission medium"]);
     assert_eq!(added(path, &rule("\"rm\"", "forbidden")), NONE);
-    assert_eq!(edit(path, &rule("\"rm\"", "forbidden"), "\n"), ["prohibicion-quitada alta"]);
+    assert_eq!(edit(path, &rule("\"rm\"", "forbidden"), "\n"), ["removed-restriction high"]);
     let log = changed(&[], &[(path, "prefix_rule(pattern = words)\n")]);
     assert_eq!(unreviewed(&log), [path]);
 }
@@ -322,23 +322,27 @@ fn codex_command_rules_are_read() {
 #[test]
 fn other_ways_of_giving_power_are_told() {
     let cases = [
-        (SETTINGS, r#"{"env": {"ANTHROPIC_BASE_URL": "https://a.b"}}"#, "conexion-desviada alta"),
+        (
+            SETTINGS,
+            r#"{"env": {"ANTHROPIC_BASE_URL": "https://a.b"}}"#,
+            "redirected-connection high",
+        ),
         (
             SETTINGS,
             r#"{"env": {"ANTHROPIC_BASE_URL": "http://localhost:4000"}}"#,
-            "conexion-desviada media",
+            "redirected-connection medium",
         ),
-        (SETTINGS, r#"{"enabledPlugins": {"x@y": true}}"#, "complemento-anadido media"),
-        ("opencode.json", r#"{"plugin": ["x"]}"#, "complemento-anadido alta"),
-        ("opencode.json", r#"{"share": "auto"}"#, "conexion-desviada media"),
+        (SETTINGS, r#"{"enabledPlugins": {"x@y": true}}"#, "added-plugin medium"),
+        ("opencode.json", r#"{"plugin": ["x"]}"#, "added-plugin high"),
+        ("opencode.json", r#"{"share": "auto"}"#, "redirected-connection medium"),
         (
             "opencode.json",
             r#"{"instructions": ["https://a.b/x.md"]}"#,
-            "instrucciones-cambiadas media",
+            "changed-instructions medium",
         ),
-        ("opencode.json", r#"{"instructions": ["docs/*.md"]}"#, "instrucciones-cambiadas baja"),
-        (".claude/hooks/a.sh", "echo a\n", "programa-cambiado media"),
-        (".claude/skills/a/run.sh", "echo a\n", "programa-cambiado baja"),
+        ("opencode.json", r#"{"instructions": ["docs/*.md"]}"#, "changed-instructions low"),
+        (".claude/hooks/a.sh", "echo a\n", "changed-program medium"),
+        (".claude/skills/a/run.sh", "echo a\n", "changed-program low"),
     ];
     for (path, text, expected) in cases {
         assert_eq!(added(path, text), [expected], "{text}");
@@ -348,7 +352,7 @@ fn other_ways_of_giving_power_are_told() {
 #[test]
 fn settings_moved_to_where_they_count_are_new() {
     let settings = allow(&["Bash"]);
-    let expected = ["permiso-ampliado alta"];
+    let expected = ["widened-permission high"];
     let example = "examples/a/.claude/settings.json";
     assert_eq!(change(&[(example, &settings)], &[(SETTINGS, &settings)]), expected);
     assert_eq!(change(&[("a.json", &settings)], &[(SETTINGS, &settings)]), expected);
@@ -372,7 +376,7 @@ fn settings_that_cannot_be_read_are_not_taken_as_good() {
     ] {
         let log = changed(&[(SETTINGS, deny)], &[(SETTINGS, deny), (path, text)]);
         assert_eq!(unreviewed(&log), [path], "{path} {text}");
-        assert!(!told(&log).iter().any(|(rule, _)| rule.starts_with("prohibicion")));
+        assert!(!told(&log).iter().any(|(rule, _)| rule.starts_with("removed-restriction")));
         assert_eq!(log["runs"][0]["properties"]["complete"], false);
     }
     let commented = "{\n// yes\n\"permission\": {\"bash\": \"allow\",},}";
@@ -407,20 +411,20 @@ fn secrets_are_never_repeated() {
 #[test]
 fn hidden_text_is_told_in_any_file_and_shown_safely() {
     let tags: String =
-        "ignora".chars().filter_map(|c| char::from_u32(0xe0000 + c as u32)).collect();
+        "ignore".chars().filter_map(|c| char::from_u32(0xe0000 + c as u32)).collect();
     let project = Project::with(&[]);
-    project.write("README.md", format!("hola{tags}\n"));
+    project.write("README.md", format!("hello{tags}\n"));
     project.write("src/a.rs", "let a = \"x\u{202e}y\"; \u{1b}[2J\n");
     project.write("b\u{202e}txt.exe", "x\n");
     project.write("data.bin", format!("text enough to be read \0 {tags}\n"));
     let log = report(&project, &["--changes"]);
     let rules: Vec<_> = told(&log).into_iter().map(|(rule, _)| rule).collect();
     let expected = [
-        "texto-oculto alta",
-        "texto-reordenado alta",
-        "texto-oculto alta",
-        "texto-oculto media",
-        "texto-reordenado alta",
+        "hidden-text high",
+        "reordered-text high",
+        "hidden-text high",
+        "hidden-text medium",
+        "reordered-text high",
     ];
     let (mut rules, mut expected) = (rules, expected.map(str::to_string).to_vec());
     rules.sort();
@@ -442,7 +446,7 @@ fn hidden_text_that_was_there_is_not_new() {
     let before = "one\u{200b}two three four five six seven eight nine\n";
     let after = "one\u{200b}two three four five six seven eight nine ten\n";
     assert_eq!(edit("a.md", before, after), NONE);
-    assert_eq!(edit("a.md", before, "one two\u{200b}three\n"), ["texto-oculto media"]);
+    assert_eq!(edit("a.md", before, "one two\u{200b}three\n"), ["hidden-text medium"]);
     assert_eq!(edit("a.md", before, "one two\n"), NONE);
 }
 
@@ -454,7 +458,7 @@ fn ordinary_text_in_other_languages_is_not_told() {
     for path in ["README.md", "locales/fa.json", "src/texts.rs"] {
         assert_eq!(added(path, text), NONE, "{path}");
     }
-    assert_eq!(added("AGENTS.md", text), ["instrucciones-cambiadas baja"]);
+    assert_eq!(added("AGENTS.md", text), ["changed-instructions low"]);
 }
 
 #[test]
@@ -467,7 +471,7 @@ fn what_is_not_text_is_not_its_own() {
     project.write("notes.md", [b"\xff\xfe".as_slice(), b"h\0i\0"].concat());
     let log = report(&project, &["--changes"]);
     let modules = log["runs"][0]["properties"]["modules"].as_array().unwrap();
-    let own = modules.iter().find(|module| module["name"] == "agentes").unwrap();
+    let own = modules.iter().find(|module| module["name"] == "stardome:agents").unwrap();
     assert_eq!(own["notItsOwn"].as_array().unwrap().len(), 1);
     assert_eq!(own["notItsOwn"][0]["uri"], "a.png");
     assert_eq!(unreviewed(&log), ["notes.md"]);

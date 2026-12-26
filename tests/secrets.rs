@@ -19,10 +19,10 @@ exec awk '
 left == 0 && /^@@/ { split($3, range, ","); left = range[2]; line = 0; next }
 left > 0 {
     left--; line++; text = substr($0, 2); bytes += length(text) + 1
-    at = index(text, "FALSA")
+    at = index(text, "FAKED")
     if (at) {
         count++; print text > "/dev/stderr"
-        printf "{\"finding\":{\"rule_id\":\"simulada.1\",\"confidence\":\"high\",\"match\":{\"value\":\"%s\"},", substr(text, at, 25)
+        printf "{\"finding\":{\"rule_id\":\"simulated.1\",\"confidence\":\"high\",\"match\":{\"value\":\"%s\"},", substr(text, at, 25)
         printf "\"location\":{\"path\":\"%s\",\"start_line\":%d,\"end_line\":%d,", path, line, line
         printf "\"start_column\":%d,\"end_column\":%d}}}\n", at, at + 24
     }
@@ -67,7 +67,7 @@ impl Desk {
             .env("XDG_DATA_HOME", home.join("data"))
             .env("TMPDIR", home.join("tmp"))
             .env("LC_ALL", "es_ES.UTF-8")
-            .env("BETTERLEAKS_CONFIG", "otra.toml")
+            .env("BETTERLEAKS_CONFIG", "other.toml")
             .env("BETTERLEAKS_VALIDATE", "true")
             .stdin(std::process::Stdio::null())
             .output()
@@ -104,24 +104,24 @@ fn random(length: usize) -> String {
 }
 
 fn fake() -> String {
-    format!("FALSA{}", random(20))
+    format!("FAKED{}", random(20))
 }
 
 #[test]
 fn a_key_is_found_and_never_repeated() {
     let (old, new) = (fake(), fake());
-    let project = Project::with(&[("a.py", &format!("uno\nk = '{old}'\n"))]);
+    let project = Project::with(&[("a.py", &format!("one\nk = '{old}'\n"))]);
     let desk = Desk::new(project, SIMULATED);
-    desk.project.write("a.py", format!("cero\nuno\nk = '{old}'\nñ = '{new}'"));
-    desk.project.write("raro \"\n+++ b.py", format!("{new}\r\n"));
+    desk.project.write("a.py", format!("zero\none\nk = '{old}'\nñ = '{new}'"));
+    desk.project.write("odd \"\n+++ b.py", format!("{new}\r\n"));
     let answer = desk.check(&["--changes"]);
     assert_eq!(answer.code, 1, "{}{}", answer.out, answer.err);
-    assert!(answer.out.contains("a.py:4:6  claves/clave-en-codigo"), "{}", answer.out);
-    assert!(answer.out.contains("(tipo: simulada)"), "{}", answer.out);
+    assert!(answer.out.contains("a.py:4:6  stardome:secrets/hardcoded-secret"), "{}", answer.out);
+    assert!(answer.out.contains("(tipo: simulated)"), "{}", answer.out);
     let log = desk.sarif(&["--changes"]);
     let known = ("unchanged".to_string(), "a.py".to_string(), 3);
     let added = ("new".to_string(), "a.py".to_string(), 4);
-    let odd = ("new".to_string(), "raro%20%22%0A%2B%2B%2B%20b.py".to_string(), 1);
+    let odd = ("new".to_string(), "odd%20%22%0A%2B%2B%2B%20b.py".to_string(), 1);
     assert_eq!(results(&log), [known, added, odd]);
     for text in [answer.out, answer.err, log.to_string()] {
         for key in [&old, &new] {
@@ -142,13 +142,13 @@ fn a_dismissed_key_is_not_written_anywhere() {
         print.as_str().unwrap().to_string()
     };
     let id = id(&desk.sarif(&["--changes"]));
-    let early = desk.run(&["ignore", &id, "--reason", "Es de ejemplo"]);
+    let early = desk.run(&["ignore", &id, "--reason", "It is an example"]);
     assert!(early.code == 2 && early.err.contains("Haz antes el commit"), "{}", early.err);
     desk.project.commit("key");
-    let told = desk.run(&["ignore", &id, "--reason", &format!("{key} es de ejemplo")]);
+    let told = desk.run(&["ignore", &id, "--reason", &format!("{key} is an example")]);
     assert!(told.code == 2 && told.err.contains("repite la clave"), "{}", told.err);
     assert!(!desk.project.root.join(file).exists());
-    let answer = desk.run(&["ignore", &id, "--reason", "Es de ejemplo"]);
+    let answer = desk.run(&["ignore", &id, "--reason", "It is an example"]);
     assert_eq!(answer.code, 0, "{}", answer.err);
     let text = fs::read_to_string(desk.project.root.join(file)).unwrap();
     for text in [&text, &answer.out, &answer.err, &told.out, &told.err] {
@@ -198,11 +198,11 @@ fn a_tool_that_fails_does_not_tell_the_key() {
 #[test]
 fn what_is_not_read_is_said() {
     let desk = Desk::new(Project::with(&[("a.py", "a\n")]), SIMULATED);
-    desk.project.write("ancho.txt", b"\xff\xfeA\n");
+    desk.project.write("wide.txt", b"\xff\xfeA\n");
     desk.project.write("a.zip", b"PK\x03\x04\n");
     let log = desk.sarif(&["--changes"]);
-    assert!(unreviewed(&log).contains(&"ancho.txt".to_string()));
-    assert!(log.to_string().contains("claves: es texto UTF-16"), "{log:#}");
+    assert!(unreviewed(&log).contains(&"wide.txt".to_string()));
+    assert!(log.to_string().contains("stardome:secrets: es texto UTF-16"), "{log:#}");
     let outside = &log["runs"][0]["properties"]["modules"][0]["notItsOwn"];
     assert_eq!(outside[0]["uri"], "a.zip");
 }
@@ -230,7 +230,7 @@ fn the_real_tool_finds_what_the_project_tries_to_hide() {
         "go.sum",
         "logo.svg",
         "@octokit/auth-token/README.md",
-        "raro \"\n+++ b/x.py",
+        "odd \"\n+++ b/x.py",
     ];
     for name in hidden {
         project.write(name, &line);
@@ -242,7 +242,7 @@ fn the_real_tool_finds_what_the_project_tries_to_hide() {
     assert!(desk.path.ends_with(&path));
     let answer = desk.check(&["--changes"]);
     assert_eq!(answer.code, 1, "{}{}", answer.out, answer.err);
-    assert!(answer.out.contains("a.js:1:21  claves/clave-en-codigo"), "{}", answer.out);
+    assert!(answer.out.contains("a.js:1:21  stardome:secrets/hardcoded-secret"), "{}", answer.out);
     let log = desk.sarif(&["--changes"]);
     let found = results(&log);
     assert_eq!(found.len(), hidden.len() + 1, "{found:?}");

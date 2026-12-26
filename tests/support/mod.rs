@@ -168,8 +168,8 @@ pub fn finding(rule: &str, severity: Severity, side: Side, version: &Version) ->
         rule: rule.to_string(),
         severity,
         location: Location { path: version.path.clone(), side, range: None },
-        explanation: format!("Explicación de {rule}"),
-        fix: format!("Arreglo de {rule}"),
+        explanation: format!("Explanation of {rule}"),
+        fix: format!("Fix of {rule}"),
         was: None,
         context: None,
         detail: String::new(),
@@ -180,7 +180,7 @@ pub struct Secrets(pub Severity);
 
 impl Module for Secrets {
     fn name(&self) -> &str {
-        "secretos"
+        "company:secrets"
     }
 
     fn review(&self, change: &Change, _: Instant) -> Result<Report, String> {
@@ -190,7 +190,8 @@ impl Module for Secrets {
                 let hits = line.windows(6).enumerate().filter(|(_, word)| *word == b"SECRET");
                 for (at, _) in hits {
                     let start = version.line_range(number).unwrap().start + at;
-                    let mut finding = finding("prueba/secreto", self.0, Side::After, version);
+                    let mut finding =
+                        finding("company:secrets/secret", self.0, Side::After, version);
                     finding.location.range = Some(start..start + 6);
                     report.findings.push(finding);
                 }
@@ -204,7 +205,7 @@ pub struct Ignored;
 
 impl Module for Ignored {
     fn name(&self) -> &str {
-        "desactivadas"
+        "company:disabled"
     }
 
     fn review(&self, change: &Change, _: Instant) -> Result<Report, String> {
@@ -213,7 +214,7 @@ impl Module for Ignored {
             for (number, _) in version.lines().filter(|(_, line)| line.trim_ascii() == b"#[ignore]")
             {
                 let mut finding =
-                    finding("prueba/desactivada", Severity::Medium, Side::After, version);
+                    finding("company:disabled/test", Severity::Medium, Side::After, version);
                 let start = version.line_range(number).unwrap().start;
                 let end = version.line_range(number + 1).unwrap().end;
                 finding.location.range = Some(start..end);
@@ -228,7 +229,7 @@ pub struct RemovedTests;
 
 impl Module for RemovedTests {
     fn name(&self) -> &str {
-        "borradas"
+        "company:removed"
     }
 
     fn review(&self, change: &Change, _: Instant) -> Result<Report, String> {
@@ -242,7 +243,7 @@ impl Module for RemovedTests {
                 let elsewhere = after.iter().any(|v| v.lines().any(|(_, other)| other == line));
                 if removed && !elsewhere {
                     let mut finding =
-                        finding("prueba/borrada", Severity::Medium, Side::Before, before);
+                        finding("company:removed/test", Severity::Medium, Side::Before, before);
                     finding.location.range = before.line_range(number);
                     report.findings.push(finding);
                 }
@@ -256,7 +257,7 @@ pub struct Broken(pub fn() -> Result<Report, String>);
 
 impl Module for Broken {
     fn name(&self) -> &str {
-        "roto"
+        "company:broken"
     }
 
     fn review(&self, _: &Change, _: Instant) -> Result<Report, String> {
@@ -270,7 +271,7 @@ pub fn secrets() -> Vec<Arc<dyn Module>> {
 
 pub fn own(lang: Lang) -> Vec<Arc<dyn Module>> {
     let mut modules = stardome::modules(lang);
-    modules.retain(|module| module.name() != "claves");
+    modules.retain(|module| module.name() != "stardome:secrets");
     modules
 }
 
