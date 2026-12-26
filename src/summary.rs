@@ -86,10 +86,15 @@ fn finding(Group { text, fix, notices }: &Group) -> Value {
         },
         "blocks": first.blocks(),
         "text": text,
-        "fix": fix,
+        "fix": sentence(fix),
         "places": notices.iter().take(MOST_PLACES).map(place).collect::<Vec<_>>(),
         "morePlaces": notices.len().saturating_sub(MOST_PLACES),
     })
+}
+
+fn sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
 fn short(text: &str) -> String {
