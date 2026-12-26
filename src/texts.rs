@@ -57,6 +57,12 @@ pub enum Problem {
     Dismissals(Vec<Mistake>),
     TooManyDismissals,
     NotSaved(String),
+    UnknownSetting { asked: String, known: Vec<String> },
+    UnknownValue { asked: String, options: Vec<&'static str> },
+    Settings(Vec<Mistake>),
+    NotChanged(String),
+    NoDismissal(String),
+    Tool(Missing),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,6 +99,11 @@ Uso:
   stardome explain <regla>                explica un aviso
   stardome info                           muestra la versión y los módulos, en JSON
   stardome ignore <id> --reason <texto>   descarta un aviso, con el motivo
+  stardome restore <huella>               quita un descarte
+  stardome settings                       muestra la configuración y los descartes, en JSON
+  stardome set <ajuste> <valor>           cambia stardome.toml, sin tocar lo demás
+  stardome tools                          dice si Betterleaks está listo, en JSON
+  stardome download                       descarga Betterleaks, sin preguntar
 
 Opciones:
   --format <formato>      text (si no se indica), sarif o summary (JSON breve)
@@ -119,6 +130,11 @@ Usage:
   stardome explain <rule>                 explains a finding
   stardome info                           shows the version and the modules, in JSON
   stardome ignore <id> --reason <text>    dismisses a finding, with the reason
+  stardome restore <fingerprint>          removes a dismissal
+  stardome settings                       shows the settings and dismissals, in JSON
+  stardome set <setting> <value>          changes stardome.toml and leaves the rest
+  stardome tools                          tells whether Betterleaks is ready, in JSON
+  stardome download                       downloads Betterleaks, without asking
 
 Options:
   --format <format>       text (by default), sarif or summary (short JSON)
@@ -444,6 +460,47 @@ impl Lang {
                 self.pick(
                     format!("no se ha podido guardar {file}: {detail}"),
                     format!("{file} could not be saved: {detail}"),
+                )
+            }
+            Problem::UnknownSetting { asked, known } => {
+                let (asked, known) = (clean::text(asked), known.join("\n  "));
+                self.pick(
+                    format!("no existe el ajuste «{asked}». Los que hay son:\n  {known}"),
+                    format!(
+                        "there is no \"{asked}\" setting. These are the ones there are:\n  {known}"
+                    ),
+                )
+            }
+            Problem::UnknownValue { asked, options } => {
+                let (asked, options) = (clean::text(asked), options.join(", "));
+                self.pick(
+                    format!("«{asked}» no vale aquí. Usa uno de estos: {options}."),
+                    format!("\"{asked}\" is not valid here. Use one of these: {options}."),
+                )
+            }
+            Problem::Settings(mistakes) => {
+                let list = self.mistakes(config::FILE, mistakes).join("\n  ");
+                self.pick(
+                    format!("no se ha cambiado: hay que corregir antes el archivo.\n  {list}"),
+                    format!("it was not changed: the file has to be fixed first.\n  {list}"),
+                )
+            }
+            Problem::NotChanged(detail) => {
+                let (detail, file) = (clean::text(detail), config::FILE);
+                self.pick(
+                    format!("no se ha podido cambiar {file}: {detail}"),
+                    format!("{file} could not be changed: {detail}"),
+                )
+            }
+            Problem::NoDismissal(finding) => self.pick(
+                format!("no hay ningún descarte «{finding}» en {}.", dismissals::FILE),
+                format!("there is no \"{finding}\" dismissal in {}.", dismissals::FILE),
+            ),
+            Problem::Tool(missing) => {
+                let state = self.tool_state(missing);
+                self.pick(
+                    format!("Betterleaks no está listo: {state}."),
+                    format!("Betterleaks is not ready: {state}."),
                 )
             }
         }
@@ -2530,6 +2587,57 @@ impl Lang {
         )
     }
 
+    pub(crate) fn mistakes(self, file: &str, mistakes: &[Mistake]) -> Vec<String> {
+        mistakes.iter().take(MENTIONED).map(|one| self.mistake(file, one)).collect()
+    }
+
+    pub(crate) fn changed(self, key: &str, value: &str) -> String {
+        let file = config::FILE;
+        self.pick(
+            format!(
+                "Cambiado en {file}: {key} = {value}\nLlévalo a la rama base: hasta entonces no \
+                se usa.\n"
+            ),
+            format!(
+                "Changed in {file}: {key} = {value}\nTake it to the base branch: it is not used \
+                until then.\n"
+            ),
+        )
+    }
+
+    pub(crate) fn restored(self, entry: &Entry) -> String {
+        let (path, rule) = (clean::text(&entry.path), clean::text(&entry.rule));
+        self.pick(
+            format!("Descarte quitado: {path}  {rule}\nEl aviso volverá a salir.\n"),
+            format!("Dismissal removed: {path}  {rule}\nThe finding will show up again.\n"),
+        )
+    }
+
+    pub(crate) fn tool_ready(self) -> String {
+        self.pick(
+            format!("Betterleaks {VERSION} está listo.\n"),
+            format!("Betterleaks {VERSION} is ready.\n"),
+        )
+    }
+
+    pub(crate) fn module_told(self, module: &str) -> Option<[&'static str; 2]> {
+        Some(match module {
+            "stardome:secrets" => self.pick(
+                ["Claves", "Claves, contraseñas y datos de acceso escritos en el código"],
+                ["Secrets", "Keys, passwords and access data written in the code"],
+            ),
+            "stardome:traps" => self.pick(
+                ["Trampas", "Pruebas quitadas, avisos silenciados y errores ignorados"],
+                ["Traps", "Removed tests, silenced warnings and ignored errors"],
+            ),
+            "stardome:agents" => self.pick(
+                ["Agentes", "Más permisos, órdenes automáticas y texto oculto"],
+                ["Agents", "More permissions, automatic commands and hidden text"],
+            ),
+            _ => return None,
+        })
+    }
+
     pub(crate) fn rule_name(self, rule: &str) -> Option<&'static str> {
         Some(match rule {
             "stardome:secrets/hardcoded-secret" => {
@@ -3165,7 +3273,7 @@ impl Lang {
         )
     }
 
-    fn tool_state(self, missing: &Missing) -> String {
+    pub(crate) fn tool_state(self, missing: &Missing) -> String {
         let text = match missing {
             Missing::Absent => self.pick("no está instalado", "it is not installed"),
             Missing::Altered => self.pick(

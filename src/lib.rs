@@ -6,6 +6,7 @@ mod dismissals;
 mod findings;
 mod git;
 mod ignored;
+mod manage;
 mod module;
 mod outcome;
 mod programs;
@@ -82,6 +83,11 @@ enum Order {
     Init,
     Explain(String),
     Dismiss(Asked),
+    Settings,
+    Set { key: String, value: String },
+    Restore { finding: String, file: Option<String> },
+    Tools,
+    Download,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -142,6 +148,15 @@ fn execute(
         }
         Order::Dismiss(asked) => (dismiss(&asked, folder, modules, limits, console)?, 0),
         Order::Init => (create(folder, modules, limits, console.lang)?, 0),
+        Order::Settings => (manage::settings(folder, modules, limits, console.lang)?, 0),
+        Order::Set { key, value } => {
+            (manage::set((&key, &value), folder, modules, limits, console.lang)?, 0)
+        }
+        Order::Restore { finding, file } => {
+            (manage::restore((&finding, file.as_deref()), folder, limits, console.lang)?, 0)
+        }
+        Order::Tools => (manage::tools(folder, console.lang), 0),
+        Order::Download => (manage::download(folder, console.lang)?, 0),
         Order::Explain(rule) => (explain(&rule, modules, console.lang)?, 0),
     };
     console
@@ -213,7 +228,11 @@ fn dismiss(
     };
     let entry = Entry::new(&notice, &asked.reason, asked.until)?;
     dismissals::check_secrecy(&repo, &notice, &entry.reason, limits.file)?;
-    dismissals::add(&repo.root, scope::dismissals_in_folder(&repo, limits), entry)?;
+    dismissals::add(
+        &repo.root,
+        scope::in_folder(&repo, limits, dismissals::FILE, dismissals::LARGEST),
+        entry,
+    )?;
     Ok(console.lang.dismissed(&notice, &asked.reason, asked.until))
 }
 
@@ -261,13 +280,18 @@ enum Word {
     Info,
     Explain,
     Ignore,
+    Settings,
+    Set,
+    Restore,
+    Tools,
+    Download,
 }
 
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
     use lexopt::Arg::{Long, Short, Value};
     let usage = |error: lexopt::Error| Problem::Usage(error.to_string());
     let mut parser = lexopt::Parser::from_args(args);
-    let (mut word, mut rule) = (None, None);
+    let (mut word, mut rule, mut value) = (None, None, None);
     let (mut reason, mut until, mut file) = (None, None, None);
     let (mut changes, mut base) = (false, None);
     let mut format = Format::Text;
@@ -278,6 +302,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
     while let Some(arg) = parser.next().map_err(usage)? {
         let check = word == Some(Word::Check);
         let ignore = word == Some(Word::Ignore);
+        let restore = word == Some(Word::Restore);
+        let takes_one = ignore || restore || matches!(word, Some(Word::Explain | Word::Set));
         match arg {
             Short('h') | Long("help") => return Ok(Order::Help),
             Short('V') | Long("version") => return Ok(Order::Version),
@@ -288,16 +314,24 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
                     Some("info") => Word::Info,
                     Some("explain") => Word::Explain,
                     Some("ignore") => Word::Ignore,
+                    Some("settings") => Word::Settings,
+                    Some("set") => Word::Set,
+                    Some("restore") => Word::Restore,
+                    Some("tools") => Word::Tools,
+                    Some("download") => Word::Download,
                     _ => return Err(usage(Value(value).unexpected())),
                 });
             }
-            Value(value) if (word == Some(Word::Explain) || ignore) && rule.is_none() => {
+            Value(value) if takes_one && rule.is_none() => {
                 rule = Some(value.to_string_lossy().into_owned());
+            }
+            Value(new) if word == Some(Word::Set) && value.is_none() => {
+                value = Some(new.to_string_lossy().into_owned());
             }
             Long("changes") if check => changes = true,
             Long("reason") if ignore => reason = Some(text(&mut parser)?),
             Long("until") if ignore => until = Some(dismissals::date(&text(&mut parser)?)?),
-            Long("file") if ignore => file = Some(text(&mut parser)?),
+            Long("file") if ignore || restore => file = Some(text(&mut parser)?),
             Long("base") if check || ignore => base = Some(parser.value().map_err(usage)?),
             Long("format") if check => {
                 let value = parser.value().map_err(usage)?;
@@ -315,6 +349,15 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
         (None, ..) => Ok(Order::Help),
         (Some(Word::Init), ..) => Ok(Order::Init),
         (Some(Word::Info), ..) => Ok(Order::Info),
+        (Some(Word::Settings), ..) => Ok(Order::Settings),
+        (Some(Word::Tools), ..) => Ok(Order::Tools),
+        (Some(Word::Download), ..) => Ok(Order::Download),
+        (Some(Word::Set), ..) => {
+            Ok(Order::Set { key: rule.unwrap_or_default(), value: value.unwrap_or_default() })
+        }
+        (Some(Word::Restore), ..) => {
+            Ok(Order::Restore { finding: dismissals::id(&rule.unwrap_or_default())?, file })
+        }
         (Some(Word::Explain), ..) => Ok(Order::Explain(rule.unwrap_or_default())),
         (Some(Word::Ignore), _, base) => {
             let id = dismissals::id(&rule.unwrap_or_default())?;
