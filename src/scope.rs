@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::Limits;
 use crate::content::{Change, Content, File, RepoPath, Version};
 use crate::git::{Entry, Kind, Repo};
+use crate::ignored::{self, Rules};
 use crate::texts::{Problem, Reason};
 
 const COMPARISONS: usize = 100_000_000;
@@ -40,7 +41,15 @@ pub struct Scope {
     pub base: Option<Base>,
     pub worktree: Change,
     pub index: Option<Change>,
+    pub now_ignored: Change,
+    pub ignored: Change,
     pub unreviewed: BTreeSet<Unreviewed>,
+}
+
+impl Scope {
+    pub fn files(&self) -> usize {
+        self.worktree.files.len() + self.now_ignored.files.len() + self.ignored.files.len()
+    }
 }
 
 enum Disk {
@@ -80,7 +89,13 @@ pub fn collect(folder: &Path, request: &Request, limits: &Limits) -> Result<Scop
         Some(base) => repo.tree(&base.commit)?,
         None => Tree::new(),
     };
-    let mut scope = compare(&repo, &tree, limits)?;
+    let mut collector = Collector::new(&repo, limits);
+    let mut scope = compare(&mut collector, &tree)?;
+    let [now_ignored, ignored] = collector.ignored(only_changes.then_some(&tree))?;
+    scope.now_ignored = now_ignored;
+    scope.ignored = ignored;
+    scope.ignored.undated = true;
+    scope.unreviewed.append(&mut collector.unreviewed);
     scope.only_changes = only_changes;
     scope.base = base;
     Ok(scope)
@@ -133,20 +148,11 @@ fn guess_base(repo: &Repo) -> Result<(String, String), Problem> {
     Err(Problem::NoBase)
 }
 
-fn compare(repo: &Repo, base: &Tree, limits: &Limits) -> Result<Scope, Problem> {
+fn compare(collector: &mut Collector, base: &Tree) -> Result<Scope, Problem> {
+    let (repo, limits) = (collector.repo, collector.limits);
     let index = repo.index()?;
     let untracked = repo.untracked()?;
-    let mut collector = Collector { repo, limits, used: 0, unreviewed: BTreeSet::new() };
-    if !untracked.repositories.is_empty() {
-        let worktrees = repo.worktrees()?;
-        let is_worktree = |path: &RepoPath| {
-            let folder = path.inside().and_then(|path| repo.root.join(path).canonicalize().ok());
-            folder.is_some_and(|folder| worktrees.contains(&folder))
-        };
-        for path in untracked.repositories.into_iter().filter(|path| !is_worktree(path)) {
-            collector.skip(path, Reason::OtherRepository);
-        }
-    }
+    collector.skip_repositories(untracked.repositories)?;
     for warning in untracked.warnings {
         collector.unreviewed.insert(Unreviewed { path: None, reason: Reason::Git(warning) });
     }
@@ -169,7 +175,9 @@ fn compare(repo: &Repo, base: &Tree, limits: &Limits) -> Result<Scope, Problem> 
         let before = before.filter(|entry| entry.kind != Kind::Submodule);
         let tracked = indexed.is_some() || index.conflicts.contains(path);
         let disk = match submodule(&indexed) {
-            false if tracked || untracked.files.contains(path) => collector.read(path),
+            false if tracked || untracked.files.contains(path) => {
+                collector.read(path, before.or(indexed).is_some())
+            }
             _ => Disk::Missing,
         };
         let indexed = indexed.filter(|entry| entry.kind != Kind::Submodule);
@@ -220,7 +228,9 @@ fn compare(repo: &Repo, base: &Tree, limits: &Limits) -> Result<Scope, Problem> 
         base: None,
         worktree,
         index: (!index.files.is_empty()).then_some(index),
-        unreviewed: collector.unreviewed,
+        now_ignored: Change::default(),
+        ignored: Change::default(),
+        unreviewed: std::mem::take(&mut collector.unreviewed),
     })
 }
 
@@ -237,7 +247,90 @@ impl Disk {
     }
 }
 
-impl Collector<'_> {
+impl<'a> Collector<'a> {
+    fn new(repo: &'a Repo, limits: &'a Limits) -> Self {
+        Self { repo, limits, used: 0, unreviewed: BTreeSet::new() }
+    }
+
+    fn skip_repositories(&mut self, repositories: Vec<RepoPath>) -> Result<(), Problem> {
+        if repositories.is_empty() {
+            return Ok(());
+        }
+        let worktrees = self.repo.worktrees()?;
+        for path in repositories {
+            let folder = path.inside().map(|path| self.repo.root.join(path).canonicalize());
+            if !folder.is_some_and(|folder| folder.is_ok_and(|f| worktrees.contains(&f))) {
+                self.skip(path, Reason::OtherRepository);
+            }
+        }
+        Ok(())
+    }
+
+    fn ignored(&mut self, base: Option<&Tree>) -> Result<[Change; 2], Problem> {
+        let found = ignored::find(self.repo, self.limits.ignored)?;
+        self.skip_repositories(found.repositories)?;
+        for (path, reason) in found.unread {
+            self.skip(path, reason);
+        }
+        let hidden = match base {
+            Some(base) => self.hidden_by_the_change(base, &found.files)?,
+            None => BTreeSet::new(),
+        };
+        let (mut now_ignored, mut ignored) = (Vec::new(), Vec::new());
+        for path in found.files {
+            let before = base.and_then(|base| base.get(&path));
+            let before = before.filter(|entry| entry.kind != Kind::Submodule).cloned();
+            match self.read(&path, false) {
+                Disk::Held { content, .. } if !self.reserve(content.weight()) => {
+                    self.skip(path, Reason::TotalLimit(self.limits.total));
+                }
+                Disk::Held { symlink, content } => {
+                    let is_new = before.is_some() || hidden.contains(&path);
+                    let group = if is_new { &mut now_ignored } else { &mut ignored };
+                    group.push(Pair { path, before, now: Now::Read { symlink, content } });
+                }
+                Disk::Unread(reason) => self.skip(path, reason),
+                Disk::Missing | Disk::Large { .. } => {}
+            }
+        }
+        let blobs = self.load(now_ignored.iter())?;
+        Ok([self.change(now_ignored, &blobs), self.change(ignored, &blobs)])
+    }
+
+    fn hidden_by_the_change(
+        &self,
+        base: &Tree,
+        paths: &BTreeSet<RepoPath>,
+    ) -> Result<BTreeSet<RepoPath>, Problem> {
+        let guides = ignored::guides(paths);
+        let (kept, others): (BTreeSet<_>, BTreeSet<_>) =
+            guides.into_iter().partition(|path| base.contains_key(path));
+        let undated = self.repo.ignores(&others)?;
+        let is_same = |path: &RepoPath| match (base.get(path), self.read(path, false)) {
+            (None, disk) => matches!(disk, Disk::Missing) || undated.contains(path),
+            (Some(entry), disk) => disk.is(entry),
+        };
+        if kept.iter().chain(&others).all(is_same) {
+            return Ok(BTreeSet::new());
+        }
+        let ids: BTreeMap<_, _> =
+            kept.iter().filter_map(|path| Some((path, &base.get(path)?.id))).collect();
+        let mut sizes = self.repo.sizes(&ids.values().map(|id| id.to_string()).collect())?;
+        sizes.retain(|_, size| *size <= self.limits.file);
+        let texts = self.repo.blobs(&sizes.into_keys().collect::<Vec<_>>())?;
+        let mut files: Vec<_> =
+            ids.into_iter().filter_map(|(path, id)| Some((path, &texts.get(id)?[..]))).collect();
+        let current: Vec<_> = undated.iter().map(|path| (path, self.read(path, false))).collect();
+        for (path, disk) in &current {
+            if let Disk::Held { symlink: false, content } = disk {
+                files.push((path, &content.bytes));
+            }
+        }
+        let rules = Rules::write(&files).map_err(|error| Problem::Temporary(error.to_string()))?;
+        let before = self.repo.ignores_with_rules_in(rules.folder(), paths)?;
+        Ok(paths.difference(&before).cloned().collect())
+    }
+
     fn skip(&mut self, path: RepoPath, reason: Reason) {
         self.unreviewed.insert(Unreviewed { path: Some(path), reason });
     }
@@ -250,7 +343,7 @@ impl Collector<'_> {
         fits
     }
 
-    fn read(&self, path: &RepoPath) -> Disk {
+    fn read(&self, path: &RepoPath, has_versions: bool) -> Disk {
         let Some(relative) = path.inside() else { return Disk::Unread(Reason::UnsafeName) };
         let mut folder = self.repo.root.clone();
         for part in relative.parent().into_iter().flat_map(Path::components) {
@@ -275,6 +368,8 @@ impl Collector<'_> {
                 symlink: true,
                 content: Arc::new(Content::new(link_bytes(&target))),
             })
+        } else if data.is_file() && data.len() > self.limits.file && !has_versions {
+            return Disk::Unread(Reason::TooLarge(self.limits.file));
         } else if data.is_file() {
             self.read_file(&full, data.len())
         } else {
@@ -315,16 +410,16 @@ impl Collector<'_> {
             if head.as_ref() != Some(&entry.id) {
                 return Ok(false);
             }
-            let scope = compare(&inner, &inner.tree(&entry.id)?, self.limits)?;
+            let scope = compare(&mut Collector::new(&inner, self.limits), &inner.tree(&entry.id)?)?;
             let same = scope.worktree.files.is_empty() && scope.index.is_none();
             Ok::<bool, Problem>(same && scope.unreviewed.is_empty())
         };
         !clean().unwrap_or(false)
     }
 
-    fn load<'a>(
+    fn load<'b>(
         &mut self,
-        pairs: impl Iterator<Item = &'a Pair>,
+        pairs: impl Iterator<Item = &'b Pair>,
     ) -> Result<HashMap<String, Result<Arc<Content>, Reason>>, Problem> {
         let mut wanted = BTreeSet::new();
         for pair in pairs {
@@ -547,7 +642,7 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn link_bytes(target: &Path) -> Vec<u8> {
+pub fn link_bytes(target: &Path) -> Vec<u8> {
     #[cfg(unix)]
     return std::os::unix::ffi::OsStrExt::as_bytes(target.as_os_str()).to_vec();
     #[cfg(not(unix))]

@@ -69,6 +69,12 @@ pub struct Untracked {
     pub warnings: Vec<String>,
 }
 
+#[derive(Default)]
+pub struct Ignored {
+    pub files: Vec<RepoPath>,
+    pub folders: Vec<RepoPath>,
+}
+
 struct Output {
     success: bool,
     out: Vec<u8>,
@@ -154,6 +160,55 @@ impl Repo {
             }
         }
         Ok(untracked)
+    }
+
+    pub fn ignored(&self) -> Result<Ignored, Problem> {
+        let flags =
+            ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"];
+        let output = self.git(&flags)?.required()?;
+        let mut ignored = Ignored::default();
+        for record in records(&output.out) {
+            match record.strip_suffix(b"/") {
+                Some(folder) => ignored.folders.push(RepoPath::new(folder)),
+                None => ignored.files.push(RepoPath::new(record)),
+            }
+        }
+        Ok(ignored)
+    }
+
+    pub fn ignores(&self, paths: &BTreeSet<RepoPath>) -> Result<BTreeSet<RepoPath>, Problem> {
+        self.check_ignore(&[], paths)
+    }
+
+    pub fn ignores_with_rules_in(
+        &self,
+        folder: &Path,
+        paths: &BTreeSet<RepoPath>,
+    ) -> Result<BTreeSet<RepoPath>, Problem> {
+        let mut place = OsString::from("--work-tree=");
+        place.push(folder);
+        self.check_ignore(&[&place], paths)
+    }
+
+    fn check_ignore(
+        &self,
+        place: &[&OsStr],
+        paths: &BTreeSet<RepoPath>,
+    ) -> Result<BTreeSet<RepoPath>, Problem> {
+        if paths.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let mut flags = vec!["check-ignore", "-z", "--stdin"];
+        if !place.is_empty() {
+            flags.push("--no-index");
+        }
+        let input = paths.iter().flat_map(|path| [path.as_bytes(), b"\0"]).flatten().copied();
+        let args = place.iter().copied().chain(flags.into_iter().map(OsStr::new));
+        let output = self.run(args, input.collect())?;
+        if !output.success && !output.err.trim().is_empty() {
+            return Err(Problem::Git(output.err));
+        }
+        Ok(records(&output.out).map(RepoPath::new).collect())
     }
 
     pub fn worktrees(&self) -> Result<Vec<PathBuf>, Problem> {

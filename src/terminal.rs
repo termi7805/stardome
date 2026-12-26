@@ -1,9 +1,10 @@
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::clean;
 use crate::content::Side;
-use crate::findings::Notice;
+use crate::findings::{Notice, Origin};
 use crate::module::Severity;
 use crate::outcome::{ModuleState, Outcome, Verdict};
 use crate::texts::Lang;
@@ -17,14 +18,19 @@ pub fn render(outcome: &Outcome, lang: Lang, color: bool) -> String {
         true => format!("\u{1b}[{code}m{piece}\u{1b}[0m"),
         false => piece.to_string(),
     };
-    for notice in outcome.relevant() {
-        let finding = &notice.finding;
-        let code = match finding.severity {
+    let severity = |severity: Severity| {
+        let code = match severity {
             Severity::High => "1;31",
             Severity::Medium => "1;33",
             Severity::Low => "1;36",
         };
-        let severity = paint(code, lang.severity(finding.severity));
+        paint(code, lang.severity(severity))
+    };
+    let (mut ignored, dated): (Vec<_>, Vec<_>) =
+        outcome.relevant().partition(|notice| notice.origin == Origin::Ignored);
+    for notice in dated {
+        let finding = &notice.finding;
+        let severity = severity(finding.severity);
         let _ = writeln!(text, "{severity}  {}  {}", place(notice), clean::text(&finding.rule));
         for detail in lang.origin(notice) {
             let _ = writeln!(text, "  {detail}");
@@ -32,6 +38,22 @@ pub fn render(outcome: &Outcome, lang: Lang, color: bool) -> String {
         let _ = writeln!(text, "  {}", clean::text(&finding.explanation));
         let _ = writeln!(text, "  {}: {}", lang.fix(), clean::text(&finding.fix));
         let _ = writeln!(text, "  id: {}\n", &notice.fingerprint[..SHORT]);
+    }
+    if !ignored.is_empty() {
+        ignored.sort_by_key(|notice| Reverse(notice.finding.severity));
+        let _ = writeln!(text, "{}", lang.ignored_title(ignored.len()));
+        let serious = ignored.partition_point(|notice| notice.finding.severity == Severity::High);
+        let listed = ignored.len().min(serious.max(LISTED));
+        for notice in &ignored[..listed] {
+            let (finding, place) = (&notice.finding, place(notice));
+            let severity = severity(finding.severity);
+            let _ = writeln!(text, "  {severity}  {place}  {}", clean::text(&finding.rule));
+            let _ = writeln!(text, "    {}", clean::text(&finding.explanation));
+        }
+        if ignored.len() > listed {
+            let _ = writeln!(text, "  {}", lang.and_more(ignored.len() - listed));
+        }
+        text.push('\n');
     }
     if !outcome.unreviewed.is_empty() {
         let _ = writeln!(text, "{}", lang.unreviewed_title(outcome.unreviewed.len()));

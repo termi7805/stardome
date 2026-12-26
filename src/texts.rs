@@ -4,7 +4,7 @@ use std::time::Duration;
 use crate::agents::{self, How, Kind, Mode, Opening, Reach, Rule, Wall, Who};
 use crate::clean;
 use crate::content::{RepoPath, Side};
-use crate::findings::Notice;
+use crate::findings::{Notice, Origin};
 use crate::module::{Failure, Severity};
 use crate::outcome::{Outcome, Verdict};
 use crate::traps::{self, Fact, Off};
@@ -25,6 +25,7 @@ pub enum Problem {
     Git(String),
     GitTooSlow(Duration),
     BrokenHead,
+    Temporary(String),
     NoBase,
     SeveralBases(Vec<String>),
     UnknownBase(String),
@@ -36,6 +37,7 @@ pub enum Problem {
 pub enum Reason {
     TooLarge(u64),
     TotalLimit(u64),
+    TooManyIgnored(usize),
     Unreadable(String),
     NotAFile,
     UnsafeName,
@@ -160,6 +162,13 @@ impl Lang {
                     "the current commit (HEAD) was not found. The repository may be damaged.",
                 )
                 .to_string(),
+            Problem::Temporary(detail) => {
+                let detail = clean::text(detail);
+                self.pick(
+                    format!("no se ha podido usar la carpeta temporal del sistema: {detail}"),
+                    format!("the temporary folder of the system could not be used: {detail}"),
+                )
+            }
             Problem::NoBase => self
                 .pick(
                     "no se sabe con qué rama comparar: no hay origin/HEAD, main ni master. \
@@ -228,6 +237,16 @@ impl Lang {
                     format!("the limit of {limit} per review was reached"),
                 )
             }
+            Reason::TooManyIgnored(limit) => self.pick(
+                format!(
+                    "Git la ignora y tiene demasiados archivos: solo se ha buscado \
+                    configuración de agentes en los primeros {limit}"
+                ),
+                format!(
+                    "Git ignores it and it has too many files: agent settings were only \
+                    looked for in the first {limit}"
+                ),
+            ),
             Reason::Unreadable(detail) => {
                 let detail = clean::text(detail);
                 self.pick(
@@ -306,7 +325,7 @@ impl Lang {
             let binaries = self.count(outcome.binaries, BINARY);
             files += &format!(" ({binaries})");
         }
-        match &outcome.base {
+        let scope = match &outcome.base {
             Some(base) => {
                 let (name, commit) = (clean::text(&base.name), &base.commit[..10]);
                 self.pick(
@@ -321,7 +340,15 @@ impl Lang {
             None => {
                 self.pick(format!("Proyecto entero: {files}."), format!("Whole project: {files}."))
             }
+        };
+        if outcome.ignored == 0 {
+            return scope;
         }
+        let ignored = self.files(outcome.ignored);
+        self.pick(
+            format!("{scope}\nAdemás, {ignored} de agentes que Git ignora."),
+            format!("{scope}\nAlso, {ignored} of agents that Git ignores."),
+        )
     }
 
     pub(crate) fn severity(self, severity: Severity) -> &'static str {
@@ -340,13 +367,45 @@ impl Lang {
                 "(in the previous version: the change removes it)",
             ));
         }
-        if notice.staged {
+        if notice.origin == Origin::Staged {
             details.push(self.pick(
                 "(en lo preparado para el commit, no en el archivo actual)",
                 "(in what is staged for the commit, not in the current file)",
             ));
         }
+        if notice.origin == Origin::NowIgnored {
+            details.push(self.pick(
+                "(en un archivo que Git ignora desde este cambio: cuenta como nuevo)",
+                "(in a file that Git ignores since this change: it counts as new)",
+            ));
+        }
         details
+    }
+
+    pub(crate) fn ignored(self, now: bool) -> &'static str {
+        match now {
+            true => self.pick(
+                "Está en un archivo que Git ignora desde este cambio: cuenta como nuevo.",
+                "It is in a file that Git ignores since this change: it counts as new.",
+            ),
+            false => self.pick(
+                "Está en un archivo que Git ignora: no se sabe si es nuevo, así que no bloquea.",
+                "It is in a file that Git ignores: there is no way to know if it is new, so it \
+                does not block.",
+            ),
+        }
+    }
+
+    pub(crate) fn ignored_title(self, count: usize) -> String {
+        self.pick(
+            format!(
+                "En archivos que Git ignora ({count}). No se sabe si es nuevo, así que no bloquea:"
+            ),
+            format!(
+                "In files that Git ignores ({count}). There is no way to know if it is new, so it \
+                does not block:"
+            ),
+        )
     }
 
     pub(crate) fn fix(self) -> &'static str {

@@ -1,4 +1,4 @@
-mod files;
+pub(crate) mod files;
 mod hidden;
 mod permits;
 mod settings;
@@ -124,6 +124,10 @@ impl Fact {
         }
     }
 
+    fn is_lasting(&self) -> bool {
+        matches!(self, Self::File { kind, how, .. } if *kind == Kind::Plugin || *how == How::Linked)
+    }
+
     fn severity(&self) -> Severity {
         match self {
             Self::Hidden { severity, .. } | Self::Moved { severity, .. } => *severity,
@@ -186,6 +190,10 @@ impl Module for Agents {
         "agentes"
     }
 
+    fn reads_ignored(&self) -> bool {
+        true
+    }
+
     fn review(&self, change: &Change, deadline: Instant) -> Result<Report, String> {
         let mut report = Report::default();
         let mut marks: Vec<(usize, Side, Mark)> = Vec::new();
@@ -206,7 +214,8 @@ impl Module for Agents {
                 self.report_reading(version, &after, &mut report);
             }
             let mut new = std::mem::take(&mut after.settings.marks);
-            if let Some(mark) = file_mark(file, &before.place, &after.place) {
+            let mark = file_mark(file, &before.place, &after.place);
+            if let Some(mark) = mark.filter(|mark| !change.undated || mark.fact.is_lasting()) {
                 match file.after {
                     Some(_) => new.push(mark),
                     None => marks.push((index, Side::Before, mark)),

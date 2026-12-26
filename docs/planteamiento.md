@@ -63,6 +63,24 @@ Recibe los archivos cambiados, cada uno con su antes, su después y las líneas 
 - **Nuevo.** Un aviso es nuevo si no tiene pareja en la versión anterior. Se busca primero en la misma línea, después en el mismo archivo y al final en los demás archivos cambiados. Copiar código con un aviso sí cuenta como nuevo.
 - **Bloqueo.** Hasta que exista la configuración, bloquean los avisos nuevos de gravedad alta. En el proyecto entero, todos los de gravedad alta.
 
+## Archivos ignorados por Git
+Solo se revisa la configuración de agentes, y solo la recibe el módulo que la pide (`reads_ignored`).
+
+**Qué cuenta como nuevo.** Git no guarda la versión anterior de un archivo ignorado, así que no se puede saber. Stardome lo dice: enseña siempre lo que hay, sin marcarlo como nuevo y sin bloquear. Es nuevo, y bloquea, si el archivo se ignora desde este cambio: Git lo tenía antes, o con los `.gitignore` de la base no lo ignoraría. Eso se pregunta a Git, con los `.gitignore` de la base copiados en una carpeta temporal que se borra al terminar.
+
+Un `.gitignore` que a su vez está ignorado no tiene fecha, igual que `.git/info/exclude` o el ignore global: no hace nuevo a un archivo.
+
+| Opción descartada | Motivo |
+|---|---|
+| Guardar fuera del proyecto una huella de lo ya visto | El agente trabaja con el mismo usuario: puede escribir ese archivo o ejecutar `stardome check` y dar por visto lo suyo. Además, el mismo cambio daría avisos distintos en cada equipo, y habría que resolver dos ejecuciones a la vez y archivos dañados |
+| Bloquear siempre lo grave | Un permiso concedido hace meses bloquearía cada ejecución, y se acabaría por no usar Stardome |
+| Usar la fecha del archivo | Cambia con cada permiso nuevo, no dice cuál es, y se puede falsear |
+| Pedir a la persona que acepte cada permiso | Es un descarte, y eso se decide en [#7](https://github.com/termi7805/stardome/issues/7) |
+
+**Aparte de lo demás.** Los archivos ignorados se comparan por separado de los que sigue Git. Una prohibición quitada de un archivo versionado se señala aunque esté en uno ignorado, porque los demás la pierden.
+
+**Qué se busca.** Git da los archivos ignorados y las carpetas ignoradas enteras, sin entrar en ellas. Stardome solo entra en las de agentes, sin seguir enlaces ni pasar a otros repositorios ni a `node_modules`, primero lo menos profundo y con un límite de 100 000 archivos.
+
 ## Configuración
 ```toml
 perfil = "recomendado"
@@ -103,7 +121,7 @@ Stardust no depende de Stardome: entiende SARIF, venga de donde venga. Stardome 
 ## Límites conocidos
 - No encuentra bien fallos de lógica ni permisos mal pensados.
 - Puede dar avisos falsos y dejar problemas sin detectar.
-- Quien puede escribir en `.git` puede mover la rama base o esconder archivos nuevos con `.git/info/exclude`. Para evitar lo primero, se indica el commit con `--base`.
+- Quien puede escribir en `.git` puede mover la rama base o esconder archivos nuevos con `.git/info/exclude`; si son configuración de agentes, se ven pero no bloquean. Para evitar lo primero, se indica el commit con `--base`.
 - En Windows, la configuración del proyecto puede hacer que Git abra una ruta de red. Está sin resolver.
 - Un módulo propio aprobado por la persona es código que se ejecuta en su equipo. El aislamiento cambia según el sistema.
 
@@ -120,6 +138,7 @@ Stardust no depende de Stardome: entiende SARIF, venga de donde venga. Stardome 
 | `agentes` no descifra el texto oculto | El informe puede acabar en otro agente: descifrarlo le entregaría el mensaje |
 | `toml`, solo con su lector, para la configuración de Codex | TOML tiene demasiados casos para un lector propio. Es la biblioteca habitual en Rust, no usa C, da la posición de cada valor y limita la profundidad. Servirá también para la configuración de Stardome |
 | Lector propio para JSON y para la cabecera de las habilidades | Hace falta la posición de cada valor, admitir comentarios y ver las claves repetidas, que otros lectores callan. De YAML solo se lee lo que usan esas cabeceras; lo demás sale en «Sin revisar» |
+| La configuración de agentes que Git ignora se enseña siempre y no bloquea | No se sabe desde cuándo está, y guardar lo ya visto permitiría a un agente darlo por visto. [Más](#archivos-ignorados-por-git) |
 | Repositorio propio | Nadie está obligado a tenerlo, y publica a su ritmo |
 | Usar herramientas existentes para claves, dependencias y patrones | Ya lo hacen bien |
 

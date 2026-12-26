@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::content::{Change, RepoPath, Side};
-use crate::findings::{self, Notice};
-use crate::module::{self, Failure, Module, Report, Severity};
+use crate::findings::{self, Notice, Origin};
+use crate::module::{self, Failure, Module, Report};
 use crate::scope::{Base, Scope, Unreviewed};
 use crate::texts::Reason;
 
@@ -36,6 +36,7 @@ pub struct Outcome {
     pub only_changes: bool,
     pub base: Option<Base>,
     pub files: usize,
+    pub ignored: usize,
     pub binaries: usize,
     pub modules: Vec<ModuleState>,
     pub notices: Vec<Notice>,
@@ -53,7 +54,7 @@ impl Outcome {
     }
 
     pub fn verdict(&self) -> Verdict {
-        if self.relevant().any(|notice| blocks(notice.finding.severity)) {
+        if self.relevant().any(Notice::blocks) {
             Verdict::Blocking
         } else if !self.is_complete() {
             Verdict::Incomplete
@@ -65,12 +66,10 @@ impl Outcome {
     }
 }
 
-pub fn blocks(severity: Severity) -> bool {
-    severity == Severity::High
-}
-
 pub fn review(scope: Scope, modules: &[Arc<dyn Module>], limit: Duration) -> Outcome {
-    let Scope { only_changes, base, worktree, index, mut unreviewed } = scope;
+    let ignored = scope.ignored.files.len() + scope.now_ignored.files.len();
+    let Scope { only_changes, base, worktree, index, now_ignored, ignored: undated, .. } = scope;
+    let mut unreviewed = scope.unreviewed;
     let binaries = worktree
         .files
         .iter()
@@ -87,28 +86,39 @@ pub fn review(scope: Scope, modules: &[Arc<dyn Module>], limit: Duration) -> Out
             outside: BTreeSet::new(),
         })
         .collect();
-    let mut views = vec![(false, worktree)];
-    views.extend(index.map(|index| (true, index)));
+    let views = [
+        (Origin::Current, worktree),
+        (Origin::Staged, index.unwrap_or_default()),
+        (Origin::NowIgnored, now_ignored),
+        (Origin::Ignored, undated),
+    ];
+    let takes = |module: &dyn Module, origin| {
+        matches!(origin, Origin::Current | Origin::Staged) || module.reads_ignored()
+    };
     let mut stages = Vec::new();
     let mut jobs = Vec::new();
-    for (staged, change) in views {
+    for (origin, change) in views {
         let before = Arc::new(change.starting_point());
         let change = Arc::new(change);
         for view in [&change, &before] {
             if !view.files.is_empty() {
-                jobs.extend(modules.iter().map(|module| (module.clone(), view.clone())));
+                let takers = modules.iter().filter(|module| takes(&***module, origin));
+                jobs.extend(takers.map(|module| (module.clone(), view.clone())));
             }
         }
-        stages.push((staged, change, before));
+        stages.push((origin, change, before));
     }
     let mut results = module::run_all(&jobs, limit).into_iter();
     let mut notices = Vec::new();
-    for (staged, change, before) in stages {
+    for (origin, change, before) in stages {
         let mut take = |view: &Change, is_before: bool| {
             let mut found = Vec::new();
-            for ModuleState { name, failures, outside } in
-                states.iter_mut().filter(|_| !view.files.is_empty())
+            for (ModuleState { name, failures, outside }, module) in
+                states.iter_mut().zip(modules).filter(|_| !view.files.is_empty())
             {
+                if !takes(&**module, origin) {
+                    continue;
+                }
                 match results.next() {
                     Some(Ok(report)) => {
                         let Report { findings, unreviewed: skipped, outside: not_its_own } = report;
@@ -129,14 +139,10 @@ pub fn review(scope: Scope, modules: &[Arc<dyn Module>], limit: Duration) -> Out
         };
         let mut current = take(&change, false);
         let known = take(&before, true);
-        if only_changes {
+        if only_changes && origin != Origin::Ignored {
             findings::mark_new(&mut current, &known, &change);
         }
-        if staged {
-            findings::add_staged(&mut notices, current);
-        } else {
-            notices = current;
-        }
+        findings::add(&mut notices, current, origin);
     }
-    Outcome { only_changes, base, files, binaries, modules: states, notices, unreviewed }
+    Outcome { only_changes, base, files, ignored, binaries, modules: states, notices, unreviewed }
 }

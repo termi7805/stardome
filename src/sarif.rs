@@ -2,9 +2,9 @@ use serde_json::{Map, Value, json};
 
 use crate::clean;
 use crate::content::{RepoPath, Side};
-use crate::findings::Notice;
+use crate::findings::{Notice, Origin};
 use crate::module::Severity;
-use crate::outcome::{ModuleState, Outcome, Verdict, blocks};
+use crate::outcome::{ModuleState, Outcome, Verdict};
 use crate::texts::Lang;
 
 const SCHEMA: &str =
@@ -54,6 +54,7 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
         "complete": outcome.is_complete(),
         "scope": if outcome.only_changes { "changes" } else { "everything" },
         "files": outcome.files,
+        "ignoredFiles": outcome.ignored,
         "modules": modules,
     });
     if let Some(base) = &outcome.base {
@@ -76,15 +77,20 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
                 "exitCode": verdict.exit_code(),
                 "toolExecutionNotifications": notifications,
             }],
-            "results": outcome.notices.iter().map(result).collect::<Vec<_>>(),
+            "results": outcome.notices.iter().map(|notice| result(notice, lang)).collect::<Vec<_>>(),
             "properties": properties,
         }],
     });
     format!("{log:#}\n")
 }
 
-fn result(notice: &Notice) -> Value {
+fn result(notice: &Notice, lang: Lang) -> Value {
     let finding = &notice.finding;
+    let ignored = matches!(notice.origin, Origin::NowIgnored | Origin::Ignored);
+    let mut message = clean::text(&finding.explanation);
+    if ignored {
+        message = format!("{message} {}", lang.ignored(notice.origin == Origin::NowIgnored));
+    }
     let mut physical = Map::new();
     physical.insert("artifactLocation".into(), artifact(&finding.location.path));
     if let Some(place) = notice.place {
@@ -105,18 +111,19 @@ fn result(notice: &Notice) -> Value {
             Severity::Medium => "warning",
             Severity::Low => "note",
         },
-        "message": {"text": clean::text(&finding.explanation)},
+        "message": {"text": message},
         "locations": [{"physicalLocation": physical}],
         "partialFingerprints": {"stardome/v1": notice.fingerprint},
         "properties": {
             "module": clean::text(&notice.module),
             "fix": clean::text(&finding.fix),
-            "blocks": blocks(finding.severity) && notice.new != Some(false),
+            "blocks": notice.blocks(),
             "side": match finding.location.side {
                 Side::Before => "before",
                 Side::After => "after",
             },
-            "staged": notice.staged,
+            "staged": notice.origin == Origin::Staged,
+            "ignored": ignored,
         },
     });
     if let Some(new) = notice.new {

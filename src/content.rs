@@ -201,6 +201,7 @@ fn compare(before: &Content, after: &Content) -> Vec<Hunk> {
 #[derive(Debug, Default)]
 pub struct Change {
     pub files: Vec<File>,
+    pub undated: bool,
     places: BTreeMap<(Side, RepoPath), usize>,
 }
 
@@ -214,7 +215,7 @@ impl Change {
                 }
             }
         }
-        Self { files, places }
+        Self { files, undated: false, places }
     }
 
     pub fn file(&self, side: Side, path: &RepoPath) -> Option<&File> {
