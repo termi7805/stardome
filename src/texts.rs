@@ -91,10 +91,11 @@ Uso:
   stardome check --changes --base <ref>   elige con qué rama o commit comparar
   stardome init                           crea la configuración, stardome.toml
   stardome explain <regla>                explica un aviso
+  stardome info                           muestra la versión y los módulos, en JSON
   stardome ignore <id> --reason <texto>   descarta un aviso, con el motivo
 
 Opciones:
-  --format <text|sarif>   formato del resultado (text si no se indica)
+  --format <formato>      text (si no se indica), sarif o summary (JSON breve)
   --until <AAAA-MM-DD>    último día en que vale el descarte
   --file <ruta>           elige el archivo si el mismo id está en varios
   -h, --help              muestra esta ayuda
@@ -116,10 +117,11 @@ Usage:
   stardome check --changes --base <ref>   chooses the branch or commit to compare with
   stardome init                           creates the settings, stardome.toml
   stardome explain <rule>                 explains a finding
+  stardome info                           shows the version and the modules, in JSON
   stardome ignore <id> --reason <text>    dismisses a finding, with the reason
 
 Options:
-  --format <text|sarif>   format of the result (text by default)
+  --format <format>       text (by default), sarif or summary (short JSON)
   --until <YYYY-MM-DD>    last day on which the dismissal counts
   --file <path>           chooses the file if the same id is in several
   -h, --help              shows this help
@@ -163,8 +165,8 @@ impl Lang {
             Problem::UnknownFormat(format) => {
                 let format = clean::text(format);
                 self.pick(
-                    format!("no existe el formato «{format}». Usa text o sarif."),
-                    format!("there is no \"{format}\" format. Use text or sarif."),
+                    format!("no existe el formato «{format}». Usa text, sarif o summary."),
+                    format!("there is no \"{format}\" format. Use text, sarif or summary."),
                 )
             }
             Problem::BaseWithoutChanges => self
@@ -1411,7 +1413,31 @@ impl Lang {
         }
     }
 
-    pub(crate) fn verdict(
+    pub(crate) fn result(self, outcome: &Outcome) -> String {
+        let mut counts = BTreeMap::new();
+        for notice in outcome.relevant() {
+            *counts.entry(notice.finding.severity).or_insert(0) += 1;
+        }
+        let dismissed = outcome.dismissed().count();
+        self.verdict(outcome.verdict(), outcome.is_complete(), &counts, dismissed)
+    }
+
+    pub(crate) fn missing(self, outcome: &Outcome) -> Vec<String> {
+        let failed = outcome.modules.iter().flat_map(|module| {
+            module.failures.iter().map(|failure| (module.name.clone(), self.failure(failure)))
+        });
+        let mut notes: Vec<_> = failed.map(|(name, what)| format!("{name}: {what}")).collect();
+        notes.extend(outcome.unreviewed.iter().map(|item| match &item.path {
+            Some(path) => format!("{}: {}", path.shown(), self.reason(&item.reason)),
+            None => self.reason(&item.reason),
+        }));
+        if outcome.modules.is_empty() {
+            notes.push(self.no_modules().to_string());
+        }
+        notes
+    }
+
+    fn verdict(
         self,
         verdict: Verdict,
         complete: bool,

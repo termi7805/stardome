@@ -6,7 +6,8 @@ use crate::content::{RepoPath, Side};
 use crate::dismissals::{Dismissal, Entry, State};
 use crate::findings::{Notice, Origin};
 use crate::module::Severity;
-use crate::outcome::{ModuleState, Outcome, Verdict};
+use crate::outcome::{ModuleState, Outcome};
+use crate::summary;
 use crate::texts::Lang;
 
 const SCHEMA: &str =
@@ -52,12 +53,7 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
         })
         .collect();
     let mut properties = json!({
-        "verdict": match verdict {
-            Verdict::Clean => "clean",
-            Verdict::Warnings => "warnings",
-            Verdict::Blocking => "blocking",
-            Verdict::Incomplete => "incomplete",
-        },
+        "verdict": summary::name(verdict),
         "complete": outcome.is_complete(),
         "scope": if outcome.only_changes { "changes" } else { "everything" },
         "files": outcome.files,

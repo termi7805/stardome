@@ -169,7 +169,7 @@ There are two ways to extend Stardome:
 ## With Stardust
 Stardome detects. [Stardust](https://github.com/termi7805/project-stardust/issues/117) knows which agent made each change, shows the findings next to the line, asks for the fixes and repeats the review. With the history, it suggests guidelines so that the agent does not repeat the failure.
 
-Stardust does not depend on Stardome: it understands SARIF, wherever it comes from. Stardome does not depend on Stardust either.
+Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust only runs it and shows its [short result](../README.md#using-it-from-another-program) next to the code, so it stays light. Stardust works the same without Stardome, and Stardome does not depend on Stardust.
 
 ## Known limits
 - It is not good at finding logic failures or badly planned permissions.

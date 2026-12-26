@@ -1,0 +1,101 @@
+use std::collections::HashMap;
+
+use serde_json::{Value, json};
+
+use crate::clean;
+use crate::content::Side;
+use crate::findings::Notice;
+use crate::module::Severity;
+use crate::outcome::{Outcome, Verdict};
+use crate::texts::Lang;
+
+pub const FORMAT: u32 = 1;
+const MOST_FINDINGS: usize = 100;
+const MOST_PLACES: usize = 20;
+const MOST_NOTES: usize = 20;
+const LONGEST: usize = 1000;
+const SHORT: usize = 12;
+
+struct Group<'a> {
+    text: String,
+    fix: String,
+    notices: Vec<&'a Notice>,
+}
+
+pub fn render(outcome: &Outcome, lang: Lang) -> String {
+    let mut groups: Vec<Group> = Vec::new();
+    let mut known = HashMap::new();
+    for notice in outcome.relevant() {
+        let finding = &notice.finding;
+        let (text, fix) = (short(&finding.explanation), short(&finding.fix));
+        let key =
+            (finding.rule.as_str(), finding.severity, notice.blocks(), text.clone(), fix.clone());
+        let at = *known.entry(key).or_insert_with(|| {
+            groups.push(Group { text, fix, notices: Vec::new() });
+            groups.len() - 1
+        });
+        groups[at].notices.push(notice);
+    }
+    groups.sort_by_key(|group| {
+        let first = group.notices[0];
+        std::cmp::Reverse((first.blocks(), first.finding.severity))
+    });
+    let notes: Vec<_> = lang.missing(outcome).iter().map(|note| short(note)).collect();
+    let verdict = outcome.verdict();
+    let summary = json!({
+        "format": FORMAT,
+        "version": env!("CARGO_PKG_VERSION"),
+        "verdict": name(verdict),
+        "complete": outcome.is_complete(),
+        "base": outcome.base.as_ref().map(|base| &base.commit),
+        "title": lang.result(outcome),
+        "findings": groups.iter().take(MOST_FINDINGS).map(finding).collect::<Vec<_>>(),
+        "moreFindings": groups.len().saturating_sub(MOST_FINDINGS),
+        "notes": notes.iter().take(MOST_NOTES).collect::<Vec<_>>(),
+        "moreNotes": notes.len().saturating_sub(MOST_NOTES),
+    });
+    format!("{summary}\n")
+}
+
+pub fn name(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Clean => "clean",
+        Verdict::Warnings => "warnings",
+        Verdict::Blocking => "blocking",
+        Verdict::Incomplete => "incomplete",
+    }
+}
+
+fn finding(Group { text, fix, notices }: &Group) -> Value {
+    let first = notices[0];
+    let place = |notice: &&Notice| {
+        let location = &notice.finding.location;
+        json!({
+            "id": &notice.fingerprint[..SHORT],
+            "path": short(&location.path.shown()),
+            "line": notice.place.map(|place| place.start.0),
+            "removed": location.side == Side::Before,
+        })
+    };
+    json!({
+        "rule": short(&first.finding.rule),
+        "severity": match first.finding.severity {
+            Severity::High => "high",
+            Severity::Medium => "medium",
+            Severity::Low => "low",
+        },
+        "blocks": first.blocks(),
+        "text": text,
+        "fix": fix,
+        "places": notices.iter().take(MOST_PLACES).map(place).collect::<Vec<_>>(),
+        "morePlaces": notices.len().saturating_sub(MOST_PLACES),
+    })
+}
+
+fn short(text: &str) -> String {
+    let text = clean::text(text);
+    match text.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    }
+}

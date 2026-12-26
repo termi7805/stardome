@@ -12,6 +12,7 @@ mod programs;
 mod sarif;
 mod scope;
 mod secrets;
+mod summary;
 mod terminal;
 pub mod texts;
 mod traps;
@@ -76,10 +77,18 @@ pub struct Console<'a> {
 enum Order {
     Help,
     Version,
-    Check { request: Request, sarif: bool },
+    Check { request: Request, format: Format },
+    Info,
     Init,
     Explain(String),
     Dismiss(Asked),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Text,
+    Sarif,
+    Summary,
 }
 
 struct Asked {
@@ -121,12 +130,13 @@ fn execute(
     let (text, code) = match parse(args)? {
         Order::Help => (console.lang.help().to_string(), 0),
         Order::Version => (format!("stardome {}\n", env!("CARGO_PKG_VERSION")), 0),
-        Order::Check { request, sarif } => {
+        Order::Info => (info(modules), 0),
+        Order::Check { request, format } => {
             let outcome = examine(folder, &request, modules, limits, console)?;
-            let text = if sarif {
-                sarif::render(&outcome, console.lang)
-            } else {
-                terminal::render(&outcome, console.lang, console.color)
+            let text = match format {
+                Format::Text => terminal::render(&outcome, console.lang, console.color),
+                Format::Sarif => sarif::render(&outcome, console.lang),
+                Format::Summary => summary::render(&outcome, console.lang),
             };
             (text, outcome.verdict().exit_code())
         }
@@ -224,6 +234,15 @@ fn create(
     Ok(lang.created(&place.display().to_string()))
 }
 
+fn info(modules: &[Arc<dyn Module>]) -> String {
+    let info = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "summaryFormat": summary::FORMAT,
+        "modules": modules.iter().map(|module| module.name()).collect::<Vec<_>>(),
+    });
+    format!("{info}\n")
+}
+
 fn explain(rule: &str, modules: &[Arc<dyn Module>], lang: Lang) -> Result<String, Problem> {
     lang.explain(rule).ok_or_else(|| {
         let rules = modules.iter().flat_map(|module| module.rules()).chain(&config::RULES);
@@ -239,6 +258,7 @@ fn explain(rule: &str, modules: &[Arc<dyn Module>], lang: Lang) -> Result<String
 enum Word {
     Check,
     Init,
+    Info,
     Explain,
     Ignore,
 }
@@ -249,7 +269,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
     let mut parser = lexopt::Parser::from_args(args);
     let (mut word, mut rule) = (None, None);
     let (mut reason, mut until, mut file) = (None, None, None);
-    let (mut changes, mut base, mut sarif) = (false, None, false);
+    let (mut changes, mut base) = (false, None);
+    let mut format = Format::Text;
     let text = |parser: &mut lexopt::Parser| {
         let value = parser.value().map_err(usage)?;
         Ok::<_, Problem>(value.to_string_lossy().into_owned())
@@ -264,6 +285,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
                 word = Some(match value.to_str() {
                     Some("check") => Word::Check,
                     Some("init") => Word::Init,
+                    Some("info") => Word::Info,
                     Some("explain") => Word::Explain,
                     Some("ignore") => Word::Ignore,
                     _ => return Err(usage(Value(value).unexpected())),
@@ -279,9 +301,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
             Long("base") if check || ignore => base = Some(parser.value().map_err(usage)?),
             Long("format") if check => {
                 let value = parser.value().map_err(usage)?;
-                sarif = match value.to_str() {
-                    Some("sarif") => true,
-                    Some("text") => false,
+                format = match value.to_str() {
+                    Some("sarif") => Format::Sarif,
+                    Some("text") => Format::Text,
+                    Some("summary") => Format::Summary,
                     _ => return Err(Problem::UnknownFormat(value.to_string_lossy().into_owned())),
                 };
             }
@@ -291,6 +314,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
     match (word, changes, base) {
         (None, ..) => Ok(Order::Help),
         (Some(Word::Init), ..) => Ok(Order::Init),
+        (Some(Word::Info), ..) => Ok(Order::Info),
         (Some(Word::Explain), ..) => Ok(Order::Explain(rule.unwrap_or_default())),
         (Some(Word::Ignore), _, base) => {
             let id = dismissals::id(&rule.unwrap_or_default())?;
@@ -299,10 +323,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
         }
         (Some(Word::Check), false, Some(_)) => Err(Problem::BaseWithoutChanges),
         (Some(Word::Check), false, None) => {
-            Ok(Order::Check { request: Request::Everything, sarif })
+            Ok(Order::Check { request: Request::Everything, format })
         }
         (Some(Word::Check), true, base) => {
-            Ok(Order::Check { request: Request::Changes { base }, sarif })
+            Ok(Order::Check { request: Request::Changes { base }, format })
         }
     }
 }
