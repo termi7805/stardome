@@ -3,7 +3,6 @@ mod support;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -403,34 +402,6 @@ impl Module for Named {
 
     fn review(&self, _: &Change, _: Instant) -> Result<Report, String> {
         Ok(Report::default())
-    }
-}
-
-struct Asks;
-
-impl Module for Asks {
-    fn name(&self) -> &str {
-        "stardome:secrets"
-    }
-
-    fn prepare(&self, _: &Path, console: &mut dyn Write) {
-        writeln!(console, "ASKED").unwrap();
-    }
-
-    fn review(&self, _: &Change, _: Instant) -> Result<Report, String> {
-        Ok(Report::default())
-    }
-}
-
-#[test]
-fn a_module_that_is_off_asks_for_nothing() {
-    for (level, asks) in [("off", false), ("warn", true)] {
-        let project = with_settings(&format!("[modules]\n\"stardome:secrets\" = \"{level}\"\n"));
-        project.write("b.txt", "b\n");
-        let mut all = modules();
-        all.push(Arc::new(Asks));
-        let answer = project.check(&["--changes"], &all);
-        assert_eq!((answer.code, answer.err.contains("ASKED")), (0, asks), "{}", answer.err);
     }
 }
 

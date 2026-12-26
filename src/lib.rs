@@ -80,14 +80,13 @@ enum Order {
     Version,
     Check { request: Request, format: Format },
     Info,
+    Licenses,
     Init,
     Explain(String),
     Dismiss(Asked),
     Settings,
     Set { key: String, value: String },
     Restore { finding: String, file: Option<String> },
-    Tools,
-    Download,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -137,6 +136,7 @@ fn execute(
         Order::Help => (console.lang.help().to_string(), 0),
         Order::Version => (format!("stardome {}\n", env!("CARGO_PKG_VERSION")), 0),
         Order::Info => (info(modules), 0),
+        Order::Licenses => (licenses(), 0),
         Order::Check { request, format } => {
             let outcome = examine(folder, &request, modules, limits, console)?;
             let text = match format {
@@ -155,8 +155,6 @@ fn execute(
         Order::Restore { finding, file } => {
             (manage::restore((&finding, file.as_deref()), folder, limits, console.lang)?, 0)
         }
-        Order::Tools => (manage::tools(folder, console.lang), 0),
-        Order::Download => (manage::download(folder, console.lang)?, 0),
         Order::Explain(rule) => (explain(&rule, modules, console.lang)?, 0),
     };
     console
@@ -178,9 +176,6 @@ fn examine(
     let settings = &collected.config.settings;
     let running: Vec<_> = modules.iter().filter(|one| settings.runs(one.name())).collect();
     let files = collected.scope.files();
-    if files > 0 {
-        running.iter().for_each(|module| module.prepare(folder, console.err));
-    }
     let _ = writeln!(console.err, "{}", console.lang.progress(files, running.len()));
     Ok(outcome::review(collected, modules, limits.module, console.lang))
 }
@@ -262,6 +257,17 @@ fn info(modules: &[Arc<dyn Module>]) -> String {
     format!("{info}\n")
 }
 
+fn licenses() -> String {
+    let notices = [
+        ("Betterleaks", "betterleaks/betterleaks", include_str!("../data/LICENSE-betterleaks")),
+        ("tiktoken", "openai/tiktoken", include_str!("../data/LICENSE-tiktoken")),
+    ];
+    let notices = notices.map(|(name, place, text)| {
+        format!("{name}, https://github.com/{place}\n\n{}\n", text.trim_end())
+    });
+    notices.join("\n\n")
+}
+
 fn explain(rule: &str, modules: &[Arc<dyn Module>], lang: Lang) -> Result<String, Problem> {
     lang.explain(rule).ok_or_else(|| {
         let rules = modules.iter().flat_map(|module| module.rules()).chain(&config::RULES);
@@ -278,13 +284,12 @@ enum Word {
     Check,
     Init,
     Info,
+    Licenses,
     Explain,
     Ignore,
     Settings,
     Set,
     Restore,
-    Tools,
-    Download,
 }
 
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
@@ -312,13 +317,12 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
                     Some("check") => Word::Check,
                     Some("init") => Word::Init,
                     Some("info") => Word::Info,
+                    Some("licenses") => Word::Licenses,
                     Some("explain") => Word::Explain,
                     Some("ignore") => Word::Ignore,
                     Some("settings") => Word::Settings,
                     Some("set") => Word::Set,
                     Some("restore") => Word::Restore,
-                    Some("tools") => Word::Tools,
-                    Some("download") => Word::Download,
                     _ => return Err(usage(Value(value).unexpected())),
                 });
             }
@@ -349,9 +353,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
         (None, ..) => Ok(Order::Help),
         (Some(Word::Init), ..) => Ok(Order::Init),
         (Some(Word::Info), ..) => Ok(Order::Info),
+        (Some(Word::Licenses), ..) => Ok(Order::Licenses),
         (Some(Word::Settings), ..) => Ok(Order::Settings),
-        (Some(Word::Tools), ..) => Ok(Order::Tools),
-        (Some(Word::Download), ..) => Ok(Order::Download),
         (Some(Word::Set), ..) => {
             Ok(Order::Set { key: rule.unwrap_or_default(), value: value.unwrap_or_default() })
         }

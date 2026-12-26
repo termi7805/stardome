@@ -1,45 +1,19 @@
+mod engine;
 mod fallback;
 mod shapes;
-mod tool;
 mod worth;
 
-use std::collections::{BTreeMap, HashSet};
-use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::collections::HashSet;
 use std::time::Instant;
 
-use serde_json::Value;
-
 use crate::content::{Change, Side, Version};
-use crate::git;
 use crate::module::{Finding, Location, Module, Report, Severity};
-use crate::programs::{self, Fault};
 use crate::texts::Lang;
-pub use tool::Toolbox;
-use tool::quiet;
-pub use tool::{Missing, VERSION};
 pub use worth::Worth;
 
 pub const NAME: &str = "stardome:secrets";
 const MOST_FINDINGS: usize = 1000;
 const NEARBY: usize = 20;
-const LONGEST_OUTPUT: usize = 64 << 20;
-const OPTIONS: [&str; 12] = [
-    "stdin",
-    "--git-diff",
-    "--jsonl",
-    "--validate=false",
-    "--analyze=false",
-    "--no-allow-signatures",
-    "--exit-code=0",
-    "--match-context=0C",
-    "--log-level=fatal",
-    "--no-banner",
-    "--no-color",
-    "--max-decode-depth=5",
-];
-const LIGHTER: [(&str, &str); 2] = [("GOMAXPROCS", "2"), ("GOGC", "400")];
 const KEPT_NAMES: [&str; 3] = [".coveralls.yml", "nuget.config", "nx.json"];
 const SKIPPED_KINDS: [&str; 13] = [
     "bmp", "gif", "jpg", "jpeg", "png", "svg", "tif", "tiff", "eot", "otf", "ttf", "woff", "woff2",
@@ -57,15 +31,12 @@ const RULES: [&str; 2] = ["stardome:secrets/hardcoded-secret", "stardome:secrets
 
 pub struct Secrets {
     lang: Lang,
-    program: OnceLock<Result<PathBuf, Missing>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Problem {
     Slow,
-    Endless,
     Failed,
-    Garbled,
     TooMany,
     WideText,
 }
@@ -82,53 +53,7 @@ struct Hit {
 
 impl Secrets {
     pub fn new(lang: Lang) -> Self {
-        Self { lang, program: OnceLock::new() }
-    }
-
-    fn settle(&self, toolbox: &Toolbox, console: &mut dyn Write, answer: Option<&mut dyn BufRead>) {
-        self.program.get_or_init(|| {
-            let missing = match toolbox.find() {
-                Ok(program) => return Ok(program),
-                Err(missing) => missing,
-            };
-            let Some((answer, release)) = answer.zip(toolbox.release) else { return Err(missing) };
-            let Some(folder) = &toolbox.folder else { return Err(missing) };
-            let question = self.lang.ask_download(&missing, release.size as u64, folder);
-            let mut line = String::new();
-            let asked = write!(console, "{question} ").and_then(|()| console.flush());
-            let heard = asked.and_then(|()| answer.read_line(&mut line));
-            let agrees =
-                ["s", "si", "sí", "y", "yes"].contains(&line.trim().to_lowercase().as_str());
-            if heard.is_err() || !agrees {
-                return Err(missing);
-            }
-            let _ = writeln!(console, "{}", self.lang.downloading());
-            toolbox.download()
-        });
-    }
-
-    fn scan(
-        &self,
-        program: &Path,
-        versions: &[Arc<Version>],
-        deadline: Instant,
-    ) -> Result<Vec<Vec<Hit>>, Problem> {
-        let mut command = quiet(program);
-        command.args(OPTIONS).envs(LIGHTER);
-        let sent = versions.to_vec();
-        let feed = move |input: &mut io::BufWriter<_>| {
-            sent.iter().enumerate().try_for_each(|(index, version)| send(input, index, version))
-        };
-        let answer = programs::run(command, feed, LONGEST_OUTPUT, deadline);
-        let answer = answer.map_err(|fault| match fault {
-            Fault::Slow => Problem::Slow,
-            Fault::Endless => Problem::Endless,
-            Fault::Start(_) => Problem::Failed,
-        })?;
-        if answer.code != Some(0) {
-            return Err(Problem::Failed);
-        }
-        read(&answer.out, versions).ok_or(Problem::Garbled)
+        Self { lang }
     }
 
     fn finding(&self, version: &Version, hit: Hit) -> Finding {
@@ -170,15 +95,6 @@ impl Module for Secrets {
         true
     }
 
-    fn prepare(&self, folder: &Path, console: &mut dyn Write) {
-        let toolbox = Toolbox::system(git::root(folder).unwrap_or(folder));
-        let stdin = io::stdin();
-        let interactive = stdin.is_terminal() && io::stderr().is_terminal();
-        let mut stdin = stdin.lock();
-        let answer = interactive.then_some(&mut stdin as &mut dyn BufRead);
-        self.settle(&toolbox, console, answer);
-    }
-
     fn review(&self, change: &Change, deadline: Instant) -> Result<Report, String> {
         let mut reports = self.review_together(&[change], deadline)?;
         Ok(reports.pop().unwrap_or_default())
@@ -189,11 +105,6 @@ impl Module for Secrets {
         changes: &[&Change],
         deadline: Instant,
     ) -> Result<Vec<Report>, String> {
-        let program = match self.program.get() {
-            Some(Ok(program)) => program,
-            Some(Err(missing)) => return Err(self.lang.tool_missing(missing)),
-            None => return Err(self.lang.tool_missing(&Missing::Absent)),
-        };
         let mut reports: Vec<_> = changes.iter().map(|_| Report::default()).collect();
         let (mut versions, mut owners) = (Vec::new(), Vec::new());
         for (owner, change) in changes.iter().enumerate() {
@@ -222,8 +133,7 @@ impl Module for Secrets {
                 places.push((index, lines));
             }
         }
-        let mut found = self
-            .scan(program, &versions, deadline)
+        let mut found = engine::scan(&versions, deadline)
             .map_err(|problem| self.lang.secrets_problem(problem).to_string())?;
         let more = found.split_off(versions.len() - places.len());
         for ((index, lines), hits) in places.iter().zip(more) {
@@ -284,21 +194,6 @@ fn add_unseen(known: &mut Vec<Hit>, mut more: Vec<Hit>) {
     known.append(&mut more);
 }
 
-fn send(output: &mut impl Write, index: usize, version: &Version) -> io::Result<()> {
-    let name = neutral_name(version.path.as_bytes());
-    let (path, bytes, lines) = (format!("{index}/{name}"), version.bytes(), version.line_count());
-    writeln!(output, "diff --git a/{path} b/{path}\nnew file mode 100644")?;
-    writeln!(output, "--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{lines} @@")?;
-    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
-        output.write_all(b"+")?;
-        output.write_all(line)?;
-    }
-    if !bytes.ends_with(b"\n") {
-        output.write_all(b"\n\\ No newline at end of file\n")?;
-    }
-    Ok(())
-}
-
 fn neutral_name(path: &[u8]) -> String {
     let path = String::from_utf8_lossy(path).to_lowercase();
     let name = path.rsplit('/').next().unwrap_or_default();
@@ -313,71 +208,14 @@ fn neutral_name(path: &[u8]) -> String {
     }
 }
 
-fn read(output: &[u8], versions: &[Arc<Version>]) -> Option<Vec<Vec<Hit>>> {
-    let mut found: BTreeMap<usize, Vec<Hit>> = BTreeMap::new();
-    let (mut count, mut closed) = (0, false);
-    for line in output.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()) {
-        let record: Value = serde_json::from_slice(line).ok()?;
-        if closed {
-            return None;
-        }
-        if let Some(scan) = record.get("scan") {
-            let sent: u64 = versions.iter().map(|version| version.bytes().len() as u64).sum();
-            let whole = scan["state"] == "complete"
-                && scan["betterleaks_version"] == VERSION
-                && scan["num_findings"] == count
-                && scan["bytes_scanned"] == sent;
-            if !whole {
-                return None;
-            }
-            closed = true;
-            continue;
-        }
-        let (index, hit) = hit(record.get("finding")?)?;
-        if index >= versions.len() {
-            return None;
-        }
-        found.entry(index).or_default().push(hit);
-        count += 1;
-    }
-    let mut take = |index| found.remove(&index).unwrap_or_default();
-    closed.then(|| (0..versions.len()).map(&mut take).collect())
-}
-
-fn hit(finding: &Value) -> Option<(usize, Hit)> {
-    let kind = finding["rule_id"].as_str()?;
-    let known =
-        |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_.".contains(&byte);
-    if kind.is_empty() || kind.len() > 80 || !kind.bytes().all(known) {
-        return None;
-    }
+fn hit(kind: &str, sure: bool, decoded: bool, lines: Option<[usize; 4]>) -> Hit {
     let kind = kind.split('.').next().unwrap_or(kind).to_string();
-    let place = &finding["location"];
-    let index = place["path"].as_str()?.split('/').next()?.parse().ok()?;
-    let number = |name: &str| place[name].as_u64().map(|number| number as usize);
-    let column = |name: &str| number(name).unwrap_or(0);
-    let lines = number("start_line").map(|line| {
-        let last = number("end_line").unwrap_or(line);
-        [line, column("start_column"), last, column("end_column")]
-    });
-    let sure = finding["confidence"] == "high";
-    let severity = match (kind.ends_with("-id"), sure) {
+    let severity = std::cmp::Reverse(match (kind.ends_with("-id"), sure) {
         (true, _) => Severity::Low,
         (false, true) => Severity::High,
         (false, false) => Severity::Medium,
-    };
-    let decoded = finding.get("encodings").is_some();
-    Some((
-        index,
-        Hit {
-            severity: std::cmp::Reverse(severity),
-            lines,
-            kind,
-            sure,
-            decoded,
-            worth: Worth::Unknown,
-        },
-    ))
+    });
+    Hit { severity, lines, kind, sure, decoded, worth: Worth::Unknown }
 }
 
 #[cfg(test)]

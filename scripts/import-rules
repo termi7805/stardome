@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Copies the rules and the token table of Betterleaks into data/.
+
+Usage: import-rules <source of Betterleaks>
+"""
+import base64
+import gzip
+import json
+import struct
+import sys
+import tomllib
+from pathlib import Path
+
+source = Path(sys.argv[1])
+place = Path(__file__).resolve().parent.parent / "data"
+data = tomllib.loads((source / "config/betterleaks.toml").read_text())
+kept = ["id", "regex", "path", "keywords", "confidence", "filter", "valueGroup", "specificity",
+        "skipReport", "components"]
+IGNORED = {"description", "validate", "analyze", "revoke", "tags"}
+hidden = {rule["id"] for rule in data["rules"] if rule.get("skipReport")}
+for rule in data["rules"]:
+    unknown = set(rule) - set(kept) - IGNORED
+    if unknown:
+        sys.exit(f"{rule['id']}: the engine does not know {', '.join(sorted(unknown))}")
+    for part in rule.get("components", []):
+        if part["id"] not in hidden:
+            sys.exit(f"{rule['id']}: the engine expects its part {part['id']} to be hidden")
+rules = [{key: rule[key] for key in kept if key in rule} for rule in data["rules"]]
+text = json.dumps({"filter": data["filter"], "rules": rules}, separators=(",", ":"), ensure_ascii=False)
+(place / "rules.json").write_text(text + "\n")
+(place / "LICENSE-betterleaks").write_bytes((source / "LICENSE").read_bytes())
+
+tokens = []
+packed = (source / "internal/tokenizer/assets/cl100k_base.tiktoken.gz").read_bytes()
+for line in gzip.decompress(packed).splitlines():
+    token, rank = line.split()
+    token = base64.b64decode(token)
+    if len(token) > 1:
+        tokens.append((token, int(rank)))
+tokens.sort()
+offsets, at = [], 0
+for token, _ in tokens:
+    offsets.append(at)
+    at += len(token)
+offsets.append(at)
+body = struct.pack("<I", len(tokens))
+body += b"".join(struct.pack("<I", offset) for offset in offsets)
+body += b"".join(struct.pack("<I", rank) for _, rank in tokens)
+body += b"".join(token for token, _ in tokens)
+(place / "tokens.bin").write_bytes(body)
+print(len(rules), "rules,", len(tokens), "tokens")
