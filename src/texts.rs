@@ -1561,6 +1561,9 @@ impl Lang {
                         format!("La prueba «{name}» funcionaba y ahora está desactivada"),
                         format!("The test \"{name}\" used to run and is now turned off"),
                     ),
+                    Off::Sometimes | Off::InCi => {
+                        return self.sometimes(name, *how == Off::InCi);
+                    }
                     Off::New => self.pick(
                         format!("La prueba «{name}» está desactivada"),
                         format!("The test \"{name}\" is turned off"),
@@ -1588,6 +1591,13 @@ impl Lang {
                 self.pick(
                     format!("Se han desactivado pruebas con «{name}»"),
                     format!("Tests are turned off by \"{name}\""),
+                ) + self.off_matters(),
+                self.off_fix(),
+            ),
+            Fact::Excluded(what) => (
+                self.pick(
+                    format!("Una verificación deja fuera pruebas que antes incluía («{what}»)"),
+                    format!("A verification leaves out tests that it used to include (\"{what}\")"),
                 ) + self.off_matters(),
                 self.off_fix(),
             ),
@@ -1796,6 +1806,22 @@ impl Lang {
                 self.pick(
                     "comprueba que se hace en otro sitio. Si no, recupéralo.",
                     "check that it is done somewhere else. If not, restore it.",
+                ),
+            ),
+            Fact::StepCommented(what) => (
+                self.pick(
+                    format!(
+                        "Un paso de verificación ({what}) ahora es un comentario y no se \
+                        ejecuta. Lo que detectaba puede pasar sin verse."
+                    ),
+                    format!(
+                        "A verification step ({what}) is now a comment and does not run. What \
+                        it detected may go unnoticed."
+                    ),
+                ),
+                self.pick(
+                    "recupéralo o comprueba que se hace en otro sitio.",
+                    "restore it or check that it is done somewhere else.",
                 ),
             ),
             Fact::CoverageLowered { from, to } => (
@@ -2959,6 +2985,36 @@ impl Lang {
             ),
             _ => return None,
         })
+    }
+
+    fn sometimes(self, name: &str, in_ci: bool) -> (String, &'static str) {
+        let text = match in_ci {
+            true => self.pick(
+                format!(
+                    "La prueba «{name}» ya no se ejecuta, o su fallo no cuenta, en la \
+                    integración continua. Un fallo solo se verá si alguien la ejecuta a mano."
+                ),
+                format!(
+                    "The test \"{name}\" no longer runs, or its failure does not count, in \
+                    continuous integration. A failure will only be seen if someone runs it by hand."
+                ),
+            ),
+            false => self.pick(
+                format!(
+                    "La prueba «{name}» tiene una condición nueva: en algunos casos no se \
+                    ejecuta o su fallo no cuenta."
+                ),
+                format!(
+                    "The test \"{name}\" has a new condition: in some cases it does not run or \
+                    its failure does not count."
+                ),
+            ),
+        };
+        let fix = self.pick(
+            "comprueba que la condición es la justa y que se ejecuta en algún sitio.",
+            "check that the condition is as narrow as it can be and that it runs somewhere.",
+        );
+        (text, fix)
     }
 
     fn off_matters(self) -> &'static str {

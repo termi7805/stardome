@@ -12,11 +12,16 @@ const LONGEST_LINE: usize = 4000;
 pub struct Pipeline {
     pub marks: Vec<Mark>,
     pub commands: Vec<Command>,
+    pub commented: Vec<Command>,
+    pub excluded: Vec<(String, Range<usize>)>,
+    pub chosen: HashSet<String>,
+    pub runs_tests: bool,
     pub thresholds: Vec<Threshold>,
 }
 
 pub struct Command {
     pub kind: Verification,
+    pub text: u64,
     pub range: Range<usize>,
 }
 
@@ -113,6 +118,9 @@ pub fn read(path: &str, bytes: &[u8]) -> Pipeline {
     let lines = lines(&text);
     let runs_code = !(is_config(name) && !name.starts_with("tsconfig"));
     let mut section = "";
+    if runs_code && name != "package.json" && name != "Cargo.toml" {
+        commented(&mut found, &text);
+    }
     for (at, line) in lines.iter().enumerate() {
         if line.text.starts_with('[') {
             section = line.text;
@@ -129,11 +137,26 @@ pub fn read(path: &str, bytes: &[u8]) -> Pipeline {
         }
         if runs_code {
             commands(&mut found, line);
+            exclusions(&mut found, name, line);
         }
         step(&mut found, &lines, at);
         rule_off(&mut found, name, line);
         threshold(&mut found, &lines, at);
+        if name.trim_start_matches('.') == "codecov.yml"
+            && let Some(value) = line.text.strip_prefix("target:")
+            && let Some(value) = number(value.trim_start())
+        {
+            let range = line.range.clone();
+            found.thresholds.push(Threshold { key: "target".into(), value, range });
+        }
     }
+    found.runs_tests = found
+        .commands
+        .iter()
+        .any(|command| matches!(command.kind.goal, Goal::Tests | Goal::Everything))
+        || !found.excluded.is_empty()
+        || !found.chosen.is_empty()
+        || lines.iter().any(|line| line.text.contains("pytest"));
     found
 }
 
@@ -203,7 +226,7 @@ fn commands(found: &mut Pipeline, line: &Line) {
         let last = pieces[at..].iter().position(|(_, after)| *after != "|").unwrap_or(0) + at;
         let after = pieces[last].1;
         if let Some(kind) = verification(piece) {
-            found.commands.push(Command { kind, range: line.range.clone() });
+            found.commands.push(Command { kind, text: digest(text), range: line.range.clone() });
             let next: Vec<_> = pieces
                 .get(last + 1)
                 .map(|(next, _)| next.split_whitespace().take(2).collect())
@@ -247,6 +270,83 @@ fn commands(found: &mut Pipeline, line: &Line) {
             let fact =
                 Fact::StepVoided { what: shorten(text.as_bytes()), serious: false, step: None };
             found.add(fact, line, "hooks");
+        }
+    }
+}
+
+fn commented(found: &mut Pipeline, text: &str) {
+    let mut start = 0;
+    for whole in text.split_inclusive('\n') {
+        let from = start + whole.len() - whole.trim_start().len();
+        start += whole.len();
+        let line = whole.trim();
+        if !line.starts_with('#') || line.len() > LONGEST_LINE {
+            continue;
+        }
+        let body = without_comment(line.trim_start_matches(['#', ' ', '\t'])).trim_end();
+        let text = command_text(body);
+        for (piece, _) in split(text) {
+            if let Some(kind) = verification(piece) {
+                let range = from..from + line.len();
+                found.commented.push(Command { kind, text: digest(text), range });
+            }
+        }
+    }
+}
+
+fn exclusions(found: &mut Pipeline, name: &str, line: &Line) {
+    let text = line.text;
+    let yaml = name.ends_with(".yml") || name.ends_with(".yaml");
+    let marker = yaml
+        && matches!(
+            key(text.trim_start_matches("- ")).trim_matches('"'),
+            "marker" | "markers" | "pytest_args" | "pytest-args"
+        );
+    let python = marker || text.contains("pytest") || text.contains("addopts");
+    let settings =
+        matches!(name, "pytest.ini" | "pyproject.toml" | "tox.ini" | "setup.cfg" | ".coveragerc");
+    let other = ["jest", "vitest", "cargo test", "nextest"].iter().any(|way| text.contains(way));
+    if !python && !other && !(settings && text.contains("--")) {
+        return;
+    }
+    let spaced = text.replace(['"', '\'', '`', '(', ')', ',', '[', ']', '\\'], " ");
+    let words: Vec<_> = spaced.split_whitespace().collect();
+    let mut choosing = marker;
+    let mut at = 0;
+    while at < words.len() {
+        let word = words[at];
+        at += 1;
+        if python && matches!(word, "-m" | "-k") {
+            let module = at >= 2 && words[at - 2].starts_with("python");
+            choosing = !module;
+            continue;
+        }
+        if word.starts_with('-') || matches!(word, "&&" | "||" | ";" | "|") {
+            choosing = false;
+        }
+        if choosing && word == "not" {
+            if let Some(next) = words.get(at) {
+                found.excluded.push((format!("not {next}"), line.range.clone()));
+                at += 1;
+            }
+            continue;
+        }
+        if choosing && !matches!(word, "and" | "or") {
+            found.chosen.insert(word.to_string());
+            continue;
+        }
+        if python && let Some(name) = word.strip_prefix("--") {
+            found.chosen.insert(name.to_string());
+        }
+        let (flag, value) = word.split_once('=').map_or((word, None), |(f, v)| (f, Some(v)));
+        let excludes = match flag {
+            "--deselect" | "--ignore" | "--ignore-glob" => python || settings,
+            "--testPathIgnorePatterns" | "--skip" | "--exclude" => other,
+            _ => false,
+        };
+        if excludes && let Some(value) = value.or(words.get(at).copied()) {
+            let what = format!("{flag} {value}");
+            found.excluded.push((shorten(what.as_bytes()), line.range.clone()));
         }
     }
 }
@@ -333,7 +433,7 @@ pub fn verification(command: &str) -> Option<Verification> {
             "clippy" => found("rust", Goal::Lint),
             "check" => found("rust", Goal::Types),
             "fmt" if all("--check") => found("rust", Goal::Format),
-            "audit" | "deny" | "vet" => found("rust", Goal::Security),
+            "audit" | "deny" | "vet" | "geiger" => found("rust", Goal::Security),
             _ => None,
         },
         "npm" | "pnpm" | "yarn" | "bun" => {

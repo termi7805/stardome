@@ -198,6 +198,7 @@ Looks for passwords and keys written in the files, with [Betterleaks](https://gi
 Identifiers, such as a `client-id`, have low severity with either rule.
 
 - **Fallback values are read too,** such as `process.env.API_KEY || "…"` or `${API_KEY:-…}`. Betterleaks does not see many of them as they are, so Stardome also sends them as if they were an assignment.
+- **What Betterleaks misses.** Stardome adds a few shapes of its own: Telegram bot tokens, hexadecimal keys and very long tokens with a telling name, and passwords in database connection strings.
 - **The secret is never repeated.** The finding gives the type and the place, never the value. The value does not go through temporary files or show up in errors either.
 - **Stardome does not check whether it works,** because that would send it over the internet.
 - **The project cannot hide findings.** `.betterleaks.toml`, `.betterleaksignore`, `betterleaks:allow` comments and `BETTERLEAKS_*` variables are not used. No file is skipped because of its name either, as Betterleaks would do with `node_modules`, `package-lock.json` or `jquery.js`.
@@ -232,7 +233,7 @@ Looks for what makes everything seem fine when it is not. It describes the fact,
 | Rule | What it reports | Severity |
 |---|---|---|
 | `stardome:traps/removed-test` | A test that is no longer in any changed file | Medium; low if code it used is deleted too, or if its file has a similar new test with at least as many checks |
-| `stardome:traps/disabled-test` | A test or group that no longer runs | High if it used to run and no reason is given; medium or low otherwise |
+| `stardome:traps/disabled-test` | A test or group that no longer runs, is left out of the command, or only runs under a new condition | High if it used to run and no reason is given; low if the condition is new, medium if it is continuous integration; medium or low otherwise |
 | `stardome:traps/empty-test` | A test without content | High if it had some before; medium if it is new |
 | `stardome:traps/focused-test` | `it.only`, `fdescribe`: the other tests in the file do not run | High |
 | `stardome:traps/removed-check` | A test with fewer checks | Medium if they were just removed; low if the test was rewritten and keeps half or fewer |
@@ -243,7 +244,7 @@ Looks for what makes everything seem fine when it is not. It describes the fact,
 | `stardome:traps/silenced-security` | The same for a security warning, such as `# nosec` | Medium |
 | `stardome:traps/disabled-rule` | A rule turned off in the settings of ESLint, Biome, TypeScript, mypy or Cargo | Medium; low if the file is new |
 | `stardome:traps/swallowed-error` | An error that is caught and discarded | Medium; low if there is a comment next to it or it is a `.catch()` |
-| `stardome:traps/voided-verification` | Tests or linters with `\|\| true`, `continue-on-error`, `if: false`; `git commit --no-verify` | High for tests, linters and types; medium for the rest |
+| `stardome:traps/voided-verification` | Tests or linters with `\|\| true`, `continue-on-error`, `if: false`; a step that is now a comment; `git commit --no-verify` | High for tests, linters and types; medium for the rest |
 | `stardome:traps/removed-verification` | A verification step that disappears from CI, scripts or hooks | Medium |
 | `stardome:traps/lowered-coverage` | A coverage minimum that is lower or gone | Medium |
 
@@ -261,7 +262,7 @@ The rest is counted in two ways:
 - A weaker check, or one whose expected value was changed to match.
 - A test deleted because an identical one exists in a file that has not changed: it is reported needlessly.
 - `let _ =` and `.ok()` in Rust, an `except` for a specific error, and errors replaced by a default value.
-- Tests excluded from the settings (`--deselect`, `testPathIgnorePatterns`) or with a condition that is never met.
+- Tests filtered by the code of the project, or left out by a list in the settings that spans several lines.
 - Ordinary warnings silenced inside tests, which are many and do not affect the product.
 - Code excluded from coverage (`# pragma: no cover`, `istanbul ignore`).
 - `set +e` and other indirect ways of hiding a failure in a script.

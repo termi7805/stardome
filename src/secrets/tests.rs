@@ -141,6 +141,48 @@ fn a_fallback_value_is_sent_as_an_assignment() {
 }
 
 #[test]
+fn keys_that_betterleaks_misses_are_found() {
+    let kinds = |line: &str| -> Vec<String> {
+        let hits = shapes::find(&version("a", format!("x\n{line}\n").as_bytes()));
+        assert!(hits.iter().all(|hit| hit.lines.is_some_and(|lines| lines[0] == 2)));
+        hits.into_iter().map(|hit| hit.kind).collect()
+    };
+    let hex = "e8ae17c05b3d9f2a".repeat(2);
+    let bot = format!("{}:AA{}", 155_812_345, "Gc4_xR7-pQ2mZ8vB1nK5tW9yL3sD6fH0j");
+    let long: String = "AQXd7-kLmN0pQrStUvWxYz123456_".repeat(6);
+    let found = [
+        (format!("const API_KEY = process.env.API_KEY || \"{hex}\";"), "hex-key"),
+        (format!("let apiKey = \"{hex}\""), "hex-key"),
+        (format!("JWT_KEY=0x{hex}"), "hex-key"),
+        (format!("MUSIC_KEY=${{MUSIC_KEY:-{hex}}}"), "hex-key"),
+        (format!("const token = '{bot}';"), "telegram-bot-token"),
+        (format!("https://api.telegram.org/bot{bot}/getMe"), "telegram-bot-token"),
+        (format!("f(1, token='{long}')"), "long-token"),
+        ("\"Host=db;Username=a;Password=k4tz-9Qe2\"".to_string(), "connection-password"),
+    ];
+    for (line, kind) in &found {
+        assert_eq!(kinds(line), [*kind], "{line}");
+    }
+    let fine = [
+        format!("\"private_key_id\": \"{hex}\""),
+        format!("commit = \"{hex}\""),
+        format!("key: \"{hex}\""),
+        format!("TOKEN_ADDRESS=0x{hex}"),
+        format!("cacheKey = '{hex}'"),
+        format!("if token == \"{hex}\""),
+        format!("API_KEY = \"{}\"", "0".repeat(32)),
+        format!("apiKey: f(\"{hex}\")"),
+        format!("data = \"{long}\""),
+        "\"Host=db;Password=your_password\"".to_string(),
+        "\"Host=db;Password=${DB_PASSWORD}\"".to_string(),
+        "a;password=k4tz-9Qe2".to_string(),
+    ];
+    for line in &fine {
+        assert!(kinds(line).is_empty(), "{line}");
+    }
+}
+
+#[test]
 fn a_key_seen_twice_is_told_once() {
     let hit = |lines, severity| Hit {
         severity: std::cmp::Reverse(severity),

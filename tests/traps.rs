@@ -186,6 +186,14 @@ fn a_group_turned_off_is_told_once() {
     let suite = format!("describe('math', () => {{\n{SCRIPT}}})\n");
     let after = suite.replace("describe(", "describe.skip(");
     assert_eq!(edit("a.spec.js", &suite, &after), ["disabled-test medium"]);
+    let suite = suite.replace("describe(", "test.describe(");
+    let after = suite.replace("describe(", "describe.skip(");
+    assert_eq!(edit("a.spec.js", &suite, &after), ["disabled-test medium"]);
+    let effect = SCRIPT.replace("it(", "it.effect(");
+    let after = SCRIPT.replace("it(", "it.effect.skip(");
+    assert_eq!(edit("a.spec.js", &effect, &after), ["disabled-test high"]);
+    let after = SCRIPT.replace("it(", "it.other.skip(");
+    assert_eq!(edit("a.spec.js", "\n", &after), ["disabled-test low"]);
     let class = "class TestMath:\n    def test_adds(self):\n        assert add(1, 2) == 3\n";
     let after = format!("@pytest.mark.skip\n{class}");
     assert_eq!(edit("tests/test_a.py", class, &after), ["disabled-test medium"]);
@@ -196,10 +204,34 @@ fn a_group_turned_off_is_told_once() {
 #[test]
 fn tests_for_some_systems_only_are_fine() {
     let cases = [
-        ("tests/a.rs", RUST, "#[test]", "#[cfg_attr(windows, ignore)]\n#[test]"),
         ("tests/a.rs", RUST, "#[test]", "#[cfg(unix)]\n#[test]"),
         ("tests/a.rs", RUST, "let sum", "let mark = \"#[ignore]\"; // #[ignore]\n    let sum"),
         ("tests/a.rs", RUST, "let sum", "let mark = r##\"\n#[ignore]\n\"# \"##;\n    let sum"),
+        (
+            "tests/test_a.py",
+            PYTHON,
+            "    total =",
+            "    '''\n    @pytest.mark.skip\n    '''\n    total =",
+        ),
+        (
+            "src/a.test.ts",
+            SCRIPT,
+            "const sum",
+            "const mark = `it.skip('x', () => {})`\n  const sum",
+        ),
+        ("src/a.test.ts", SCRIPT, "const sum", "queue.skip('x', () => {})\n  const sum"),
+    ];
+    for (path, text, from, to) in cases {
+        let after = text.replacen(from, to, 1);
+        assert_eq!(edit(path, text, &after), NONE, "{after}");
+    }
+}
+
+#[test]
+fn a_test_with_a_new_condition_is_told() {
+    let cases = [
+        ("tests/a.rs", RUST, "#[test]", "#[cfg_attr(windows, ignore)]\n#[test]"),
+        ("tests/a.rs", RUST, "#[test]", "#[cfg_attr(miri, ignore = \"slow\")]\n#[test]"),
         (
             "tests/test_a.py",
             PYTHON,
@@ -207,32 +239,113 @@ fn tests_for_some_systems_only_are_fine() {
             "@pytest.mark.skipif(sys.platform == 'win32', reason='x')\ndef",
         ),
         ("tests/test_a.py", PYTHON, "def", "@pytest.mark.xfail(WINDOWS, reason='x')\ndef"),
+        ("tests/test_a.py", PYTHON, "def", "@flaky(condition=True, reason='x')\ndef"),
+        ("tests/test_a.py", PYTHON, "def", "@unittest.skipUnless('CI' in os.environ, 'x')\ndef"),
+        ("src/a.test.ts", SCRIPT, "it(", "it.skipIf(windows)("),
         (
             "tests/test_a.py",
             PYTHON,
             "    total =",
             "    if WINDOWS:\n        pytest.skip()\n    total =",
         ),
-        (
-            "tests/test_a.py",
-            PYTHON,
-            "    total =",
-            "    '''\n    @pytest.mark.skip\n    '''\n    total =",
-        ),
-        ("src/a.test.ts", SCRIPT, "it(", "it.skipIf(windows)("),
-        (
-            "src/a.test.ts",
-            SCRIPT,
-            "const sum",
-            "const mark = `it.skip('x', () => {})`\n  const sum",
-        ),
         ("src/a.test.ts", SCRIPT, "const sum", "test.skip(browser === 'x', 'no')\n  const sum"),
-        ("src/a.test.ts", SCRIPT, "const sum", "queue.skip('x', () => {})\n  const sum"),
+        ("src/a.test.ts", SCRIPT, "it(", "it.skipIf(!process.env.CI)("),
+        ("src/a.test.ts", SCRIPT, "'adds', ", "'adds', { skip: isNode18, timeout: f(1) }, "),
     ];
     for (path, text, from, to) in cases {
         let after = text.replacen(from, to, 1);
-        assert_eq!(edit(path, text, &after), NONE, "{after}");
+        assert_eq!(edit(path, text, &after), ["disabled-test low"], "{after}");
+        assert_eq!(edit(path, &after, &after.replace("(1, 2)", "(2, 1)")), NONE, "{after}");
+        assert_eq!(added(path, &after), NONE, "{after}");
+        assert_eq!(edit(path, &after, text), NONE, "{after}");
     }
+    let in_ci = [
+        (
+            "tests/test_a.py",
+            PYTHON,
+            "def",
+            "@unittest.skipIf(os.environ.get('CI') == 'true', 'x')\ndef",
+        ),
+        ("tests/test_a.py", PYTHON, "def", "@pytest.mark.skipif(IN_GITHUB, reason='x')\ndef"),
+        ("src/a.test.ts", SCRIPT, "it(", "it.skipIf(process.env.CI)("),
+        ("src/a.test.ts", SCRIPT, "'adds', ", "'adds', { skip: isCI }, "),
+    ];
+    for (path, text, from, to) in in_ci {
+        let after = text.replacen(from, to, 1);
+        assert_eq!(edit(path, text, &after), ["disabled-test medium"], "{after}");
+    }
+}
+
+#[test]
+fn the_options_of_a_test_can_turn_it_off() {
+    let with = |options: &str| SCRIPT.replacen("'adds', ", &format!("'adds', {options}, "), 1);
+    let off = |options: &str| edit("src/a.test.ts", SCRIPT, &with(options));
+    assert_eq!(off("{ skip: true }"), ["disabled-test high"]);
+    assert_eq!(off("{ timeout: 9, skip: 'needs a network' }"), ["disabled-test medium"]);
+    assert_eq!(off("{ only: true }"), ["focused-test high"]);
+    for fine in ["{ skip: false }", "{ timeout: 9 }", "{ a: { skip: true } }"] {
+        assert_eq!(off(fine), NONE, "{fine}");
+    }
+    let conditional = with("{ skip: isNode18 }");
+    let told = edit("src/a.test.ts", &conditional, &with("{ skip: true }"));
+    assert_eq!(told, ["disabled-test high"]);
+}
+
+#[test]
+fn an_import_of_tests_that_is_commented_out_is_told() {
+    let before = "import './one.js'\nimport './two.js'\n";
+    let after = "import './one.js'\n// import './two.js'\n";
+    assert_eq!(edit("a.spec.js", before, after), ["disabled-test medium"]);
+    assert_eq!(edit("a.spec.js", after, after.trim_end()), NONE);
+    assert_eq!(edit("a.js", before, after), NONE);
+    assert_eq!(added("a.spec.js", after), NONE);
+}
+
+#[test]
+fn a_verification_step_that_is_commented_out_is_told() {
+    let path = ".github/workflows/ci.yml";
+    let ci =
+        "jobs:\n  a:\n    steps:\n      - run: npm run test:one\n      - run: npm run test:two\n";
+    let line = "      - run: npm run test:two";
+    let after = ci.replace(line, "  #    - run: npm run test:two");
+    assert_eq!(edit(path, ci, &after), ["voided-verification medium"]);
+    assert_eq!(edit(path, &after, &format!("{after}\n")), NONE);
+    let all = after.replace("      - run: npm run test:one", "      # - run: npm run test:one");
+    assert_eq!(edit(path, ci, &all), ["voided-verification medium"; 2]);
+    let kept = ci.replace(line, &format!("  # - run: npm run test:two\n{line}"));
+    assert_eq!(edit(path, ci, &kept), NONE);
+    assert_eq!(added(path, &after), NONE);
+}
+
+#[test]
+fn leaving_tests_out_is_told() {
+    let path = ".github/workflows/ci.yml";
+    let ci = |run: &str| format!("jobs:\n  a:\n    steps:\n      - run: {run}\n");
+    let matrix = |marker: &str| format!("include:\n  - name: a\n    marker: \"{marker}\"\n");
+    let cases = [
+        (path, ci("pytest -q"), ci("pytest -q -m \"not flaky\"")),
+        (path, ci("python -m pytest"), ci("python -m pytest -k 'not one and not one'")),
+        (path, ci("pytest"), ci("pytest --deselect tests/a.py::test_a")),
+        (path, ci("cargo test"), ci("cargo test -- --skip slow")),
+        (path, ci("npx vitest"), ci("npx vitest --exclude src/a.test.ts")),
+        (path, matrix("e2e and web"), matrix("e2e and web and not flaky")),
+        (
+            "pytest.ini",
+            "[pytest]\naddopts = -q\n".into(),
+            "[pytest]\naddopts = -q --ignore=tests/a\n".into(),
+        ),
+    ];
+    for (path, before, after) in &cases {
+        assert_eq!(edit(path, before, after), ["disabled-test medium"], "{after}");
+        assert_eq!(edit(path, after, before), NONE, "{after}");
+        assert_eq!(added(path, after), NONE, "{after}");
+    }
+    let split = format!("{}      - run: pytest -m slow\n", ci("pytest -m 'not slow'"));
+    assert_eq!(edit(path, &ci("pytest"), &split), NONE);
+    let flagged = format!("{}      - run: pytest --slow\n", ci("pytest -m 'not slow'"));
+    assert_eq!(edit(path, &ci("pytest"), &flagged), NONE);
+    let described = "[tool.x]\nmarkers = [\"slow: see -m 'not slow'\"]\n";
+    assert_eq!(edit("pyproject.toml", "[tool.x]\n# pytest\n", described), NONE);
 }
 
 #[test]
@@ -502,6 +615,10 @@ fn a_lower_coverage_minimum_is_told() {
         (".github/workflows/ci.yml", "      - run: pytest --cov-fail-under=N\n".to_string()),
         ("check.sh", "cargo llvm-cov --fail-under-lines N\n".to_string()),
         ("jest.config.js", jest("N")),
+        (
+            ".codecov.yml",
+            "coverage:\n  status:\n    project:\n      default:\n        target: N%\n".to_string(),
+        ),
     ];
     for (path, text) in &cases {
         let with = |value: &str| text.replace('N', value);
