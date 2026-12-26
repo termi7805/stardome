@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use std::{env, thread};
 
 use crate::content::RepoPath;
+use crate::programs;
 use crate::texts::Problem;
 
 const SETTINGS: [&str; 11] = [
@@ -84,11 +85,9 @@ struct Output {
 
 impl Repo {
     pub fn find(folder: &Path, limit: Duration) -> Result<Self, Problem> {
-        let root = folder
-            .ancestors()
-            .find(|folder| folder.join(".git").symlink_metadata().is_ok())
-            .ok_or_else(|| Problem::NotARepository(folder.display().to_string()))?;
-        let program = find_git(root).ok_or(Problem::NoGit)?;
+        let root =
+            root(folder).ok_or_else(|| Problem::NotARepository(folder.display().to_string()))?;
+        let program = programs::find("git", root).ok_or(Problem::NoGit)?;
         Ok(Self { root: root.to_path_buf(), program, limit })
     }
 
@@ -350,18 +349,8 @@ fn is_foreign(name: &OsString) -> bool {
     name.starts_with("GIT_") && !KEPT.contains(&name.as_str())
 }
 
-fn find_git(root: &Path) -> Option<PathBuf> {
-    let name = if cfg!(windows) { "git.exe" } else { "git" };
-    let root = root.canonicalize().ok()?;
-    env::split_paths(&env::var_os("PATH")?)
-        .filter(|folder| folder.is_absolute())
-        .map(|folder| folder.join(name))
-        .filter(|program| program.is_file())
-        .find(|program| {
-            let folder = program.parent().and_then(|folder| folder.canonicalize().ok());
-            let real = program.canonicalize().ok();
-            [folder, real].iter().flatten().all(|path| !path.starts_with(&root))
-        })
+pub fn root(folder: &Path) -> Option<&Path> {
+    folder.ancestors().find(|folder| folder.join(".git").symlink_metadata().is_ok())
 }
 
 fn records(output: &[u8]) -> impl Iterator<Item = &[u8]> {

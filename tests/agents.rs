@@ -11,7 +11,7 @@ const NONE: [&str; 0] = [];
 const SETTINGS: &str = ".claude/settings.json";
 
 fn report(project: &Project, args: &[&str]) -> Value {
-    project.sarif(args, &stardome::modules(Lang::Es))
+    project.sarif(args, &support::own(Lang::Es))
 }
 
 fn told(log: &Value) -> Vec<(String, String)> {
@@ -398,7 +398,7 @@ fn secrets_are_never_repeated() {
     project.write(".mcp.json", server.to_string());
     project.write(SETTINGS, settings.to_string());
     for args in [&["--changes"][..], &["--changes", "--format", "sarif"]] {
-        let out = project.check(args, &stardome::modules(Lang::Es)).out;
+        let out = project.check(args, &support::own(Lang::Es)).out;
         assert!(!out.contains("hunter2"), "{out}");
         assert!(out.contains("API_KEY") && out.contains("Authorization"), "{out}");
     }
@@ -427,7 +427,7 @@ fn hidden_text_is_told_in_any_file_and_shown_safely() {
     expected.sort();
     assert_eq!(rules, expected);
     for args in [&["--changes"][..], &["--changes", "--format", "sarif"]] {
-        let answer = project.check(args, &stardome::modules(Lang::Es));
+        let answer = project.check(args, &support::own(Lang::Es));
         assert_eq!(answer.code, 1);
         assert!(answer.out.contains("U+202E") && answer.out.contains("U+E0069"), "{}", answer.out);
         let bad = |c: char| {
@@ -489,7 +489,7 @@ fn hostile_files_do_not_stop_the_review() {
     project.write("i.txt", "\u{202e}a".repeat(500_000));
     let start = Instant::now();
     let limits = Limits { module: Duration::from_secs(60), ..Limits::default() };
-    let log = project.sarif_with(&["--changes"], &stardome::modules(Lang::Es), &limits);
+    let log = project.sarif_with(&["--changes"], &support::own(Lang::Es), &limits);
     assert!(start.elapsed() < Duration::from_secs(40), "{:?}", start.elapsed());
     let failed = &log["runs"][0]["properties"]["modules"];
     assert!(failed.as_array().unwrap().iter().all(|module| module["complete"] == true), "{failed}");
@@ -518,7 +518,7 @@ fn findings_are_told_in_english_too() {
     let project = Project::with(&[("CLAUDE.md", "one\n")]);
     project.write("CLAUDE.md", "one\ntwo\u{200b}\n");
     project.write(SETTINGS, allow(&["Bash"]));
-    let out = project.check(&["--changes"], &stardome::modules(Lang::En)).out;
+    let out = project.check(&["--changes"], &support::own(Lang::En)).out;
     for text in [
         "Edits instructions followed by Claude Code.",
         "hides 1 character that a person cannot see and an agent can read: \"two[U+200B]\"",

@@ -4,10 +4,10 @@ Revisión de seguridad para cambios hechos por agentes de programación: en loca
 
 Compara el código antes y después de un cambio y avisa de lo nuevo: claves escritas en el código, pruebas desactivadas, avisos silenciados, permisos ampliados o texto oculto para engañar a un agente.
 
-**Estado:** en desarrollo. `stardome check` ya revisa los cambios con dos módulos, [`trampas`](#módulo-trampas) y [`agentes`](#módulo-agentes). Las claves todavía no se revisan. Lo que bloquea y lo que solo avisa se elige en [`stardome.toml`](#configuración).
+**Estado:** en desarrollo. `stardome check` ya revisa los cambios con tres módulos: [`claves`](#módulo-claves), [`trampas`](#módulo-trampas) y [`agentes`](#módulo-agentes). Lo que bloquea y lo que solo avisa se elige en [`stardome.toml`](#configuración).
 
 ## Compilar
-Hace falta Rust 1.100 o posterior. Para usarlo, Git.
+Hace falta Rust 1.100 o posterior. Para usarlo, Git. El módulo `claves` necesita además Betterleaks, que [se puede descargar la primera vez](#betterleaks).
 
 ```
 cargo build --release
@@ -119,6 +119,44 @@ El archivo tiene que ser texto UTF-8, de 64 KiB como mucho, y no puede ser un en
 ### Qué se le escapa
 - Un cambio que mueve código a una carpeta con una excepción lo deja fuera de la revisión, como pide la excepción.
 - `configuracion/rebajada` es prudente: avisa de una excepción nueva que no bloquea aunque en la práctica no rebaje nada.
+
+## Módulo `claves`
+Busca contraseñas y claves escritas en los archivos con [Betterleaks](https://github.com/betterleaks/betterleaks) 2.0.3 (licencia MIT). Todo ocurre en tu equipo.
+
+| Regla | Qué señala | Gravedad |
+|---|---|---|
+| `claves/clave-en-codigo` | Una clave con la forma propia de un servicio, una clave privada o un archivo PKCS #12 | Alta |
+| `claves/posible-clave` | Algo que por su nombre o su forma parece una contraseña o una clave | Media |
+
+Los identificadores, como un `client-id`, son de gravedad baja con cualquiera de las dos reglas.
+
+- **La clave no se repite.** El aviso dice el tipo y el sitio, nunca el valor. Tampoco pasa por archivos temporales ni aparece en los errores.
+- **No se comprueba si funciona,** porque eso la enviaría por internet.
+- **El proyecto no puede ocultar avisos.** No se usan `.betterleaks.toml`, `.betterleaksignore`, los comentarios `betterleaks:allow` ni las variables `BETTERLEAKS_*`. Tampoco se salta ningún archivo por su nombre, como haría Betterleaks con `node_modules`, `package-lock.json` o `jquery.js`.
+
+### Betterleaks
+La primera vez, `stardome check` pregunta en la terminal si puede descargarlo de su página oficial en GitHub (unos 12 MB). Antes de guardarlo y cada vez que se usa, se comprueba con las sumas SHA-256 fijadas en el código. Se guarda aquí:
+
+| Sistema | Carpeta |
+|---|---|
+| Linux | `~/.local/share/stardome` (o `$XDG_DATA_HOME/stardome`) |
+| macOS | `~/Library/Application Support/stardome` |
+| Windows | `%LOCALAPPDATA%\stardome` |
+
+La descarga usa `curl` y `tar`, que ya vienen con macOS, Windows 10 o posterior y casi cualquier Linux.
+
+**También vale uno instalado por ti** en el `PATH`, si es la versión 2.0.3. De ese solo se comprueba la versión. Uno que esté dentro del proyecto no se usa.
+
+Sin permiso, o fuera de una terminal, no se descarga nada: el resultado dice qué falta y la revisión queda incompleta.
+
+### Qué se le escapa
+- Una clave partida en trozos, cifrada o sin una forma ni un nombre que la delaten.
+- Lo que hay dentro de un archivo comprimido, que sale como no correspondiente al módulo.
+- El texto UTF-16, que sale en «Sin revisar».
+- Una clave en el nombre de un archivo: ni se busca ni se tapa.
+- Los archivos que Git ignora, como suele ser `.env`.
+
+El `id` de un aviso sale del texto de su línea. No permite leer la clave, pero sí comprobar si una contraseña corta es la correcta: tenlo en cuenta antes de publicar un resultado.
 
 ## Módulo `trampas`
 Busca lo que hace que todo parezca correcto sin que lo sea. Describe el hecho, no la intención: muchos de estos cambios son normales.

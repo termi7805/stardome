@@ -3,12 +3,14 @@ mod support;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 use serde_json::Value;
 use stardome::texts::Lang;
-use stardome::{Console, Limits, Module, Severity};
+use stardome::{Change, Console, Limits, Module, Report, Severity};
 use support::{Answer, Project, Secrets, unreviewed};
 
 const FILE: &str = "stardome.toml";
@@ -17,7 +19,7 @@ const TESTED: &str = "#[test]\nfn adds() {\n    assert_eq!(1 + 1, 2);\n}\n";
 const SWALLOWED: &str = "try { run() } catch (e) {}\n";
 
 fn modules() -> Vec<Arc<dyn Module>> {
-    stardome::modules(Lang::Es)
+    support::own(Lang::Es)
 }
 
 fn order(project: &Project, args: &[&str]) -> Answer {
@@ -25,7 +27,8 @@ fn order(project: &Project, args: &[&str]) -> Answer {
     let mut console = Console { out: &mut out, err: &mut err, color: false, lang: Lang::Es };
     let args = args.iter().map(OsString::from);
     let limits = Limits::default();
-    let code = stardome::run(args, &project.root, &modules(), &limits, &mut console);
+    let code =
+        stardome::run(args, &project.root, &stardome::modules(Lang::Es), &limits, &mut console);
     Answer { code, out: String::from_utf8(out).unwrap(), err: String::from_utf8(err).unwrap() }
 }
 
@@ -383,6 +386,34 @@ fn turning_everything_off_is_not_a_clean_review() {
     assert!(answer.out.contains("apaga todos los módulos"), "{}", answer.out);
 }
 
+struct Asks;
+
+impl Module for Asks {
+    fn name(&self) -> &str {
+        "claves"
+    }
+
+    fn prepare(&self, _: &Path, console: &mut dyn Write) {
+        writeln!(console, "ASKED").unwrap();
+    }
+
+    fn review(&self, _: &Change, _: Instant) -> Result<Report, String> {
+        Ok(Report::default())
+    }
+}
+
+#[test]
+fn a_module_that_is_off_asks_for_nothing() {
+    for (level, asks) in [("no", false), ("avisa", true)] {
+        let project = with_settings(&format!("[modulos]\nclaves = \"{level}\"\n"));
+        project.write("b.txt", "b\n");
+        let mut all = modules();
+        all.push(Arc::new(Asks));
+        let answer = project.check(&["--changes"], &all);
+        assert_eq!((answer.code, answer.err.contains("ASKED")), (0, asks), "{}", answer.err);
+    }
+}
+
 #[test]
 fn a_new_module_needs_nothing_else() {
     let project = with_settings("[modulos]\nsecretos = \"avisa\"\n");
@@ -437,7 +468,7 @@ fn written_rules(folder: &Path, names: &[&str], rules: &mut BTreeSet<String>) {
 
 #[test]
 fn every_rule_is_explained() {
-    let modules = modules();
+    let modules = stardome::modules(Lang::Es);
     let mut names: Vec<_> = modules.iter().map(|module| module.name()).collect();
     names.push("configuracion");
     let mut written = BTreeSet::new();

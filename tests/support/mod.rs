@@ -266,6 +266,12 @@ pub fn secrets() -> Vec<Arc<dyn Module>> {
     vec![Arc::new(Secrets(Severity::High))]
 }
 
+pub fn own(lang: Lang) -> Vec<Arc<dyn Module>> {
+    let mut modules = stardome::modules(lang);
+    modules.retain(|module| module.name() != "claves");
+    modules
+}
+
 pub fn quick() -> Limits {
     Limits { module: Duration::from_millis(300), ..Limits::default() }
 }

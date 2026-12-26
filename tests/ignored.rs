@@ -18,7 +18,7 @@ fn permissions(allow: &[&str], deny: &[&str]) -> String {
 }
 
 fn report(project: &Project, args: &[&str]) -> Value {
-    project.sarif(args, &stardome::modules(Lang::Es))
+    project.sarif(args, &support::own(Lang::Es))
 }
 
 fn told(log: &Value) -> Vec<(String, String)> {
@@ -57,7 +57,7 @@ fn an_ignored_permission_is_told_every_time_and_does_not_block() {
             assert_eq!(log["runs"][0]["properties"]["verdict"], "warnings");
             assert_eq!(log["runs"][0]["properties"]["ignoredFiles"], 1);
         }
-        let answer = project.check(args, &stardome::modules(Lang::Es));
+        let answer = project.check(args, &support::own(Lang::Es));
         assert_eq!(answer.code, 0);
         assert!(answer.out.contains("En archivos que Git ignora (1)"), "{}", answer.out);
         assert!(answer.out.contains("ALTA  .claude/settings.local.json:4:7"), "{}", answer.out);
@@ -157,7 +157,7 @@ fn a_change_that_hides_a_file_does_not_avoid_the_block() {
         let text = log["runs"][0]["results"][0]["message"]["text"].as_str().unwrap();
         assert!(text.contains("desde este cambio"), "{text}");
         assert_eq!(found[0].1.ends_with("bloquea"), number != 2);
-        let answer = project.check(&["--changes"], &stardome::modules(Lang::Es));
+        let answer = project.check(&["--changes"], &support::own(Lang::Es));
         assert!(answer.out.contains("(en un archivo que Git ignora desde este cambio"));
         project.commit("hide");
         assert_eq!(told(&report(&project, &["--changes"])), found);
@@ -288,7 +288,7 @@ fn secrets_of_ignored_files_are_never_repeated() {
     let server = json!({"mcpServers": {"a": {"command": "run", "env": {"KEY": "hunter2"}}}});
     project.write(".mcp.json", server.to_string());
     for args in [&["--changes"][..], &[], &["--changes", "--format", "sarif"]] {
-        let answer = project.check(args, &stardome::modules(Lang::Es));
+        let answer = project.check(args, &support::own(Lang::Es));
         assert!(answer.out.contains("agentes/permiso-ampliado"), "{}", answer.out);
         assert!(!(answer.out + &answer.err).contains("hunter2"));
     }
@@ -304,7 +304,7 @@ fn reaching_the_limit_is_told() {
     }
     let log = |ignored| {
         let limits = Limits { ignored, ..Limits::default() };
-        project.sarif_with(&["--changes"], &stardome::modules(Lang::Es), &limits)
+        project.sarif_with(&["--changes"], &support::own(Lang::Es), &limits)
     };
     assert!(unreviewed(&log(32)).is_empty());
     let cut = log(10);
@@ -320,7 +320,7 @@ fn serious_ones_are_listed_even_if_there_are_many() {
     let loud: Vec<_> = (0..25).map(|number| format!("Bash(sudo a{number} *)")).collect();
     let rules: Vec<_> = quiet.iter().chain(&loud).map(|rule| &rule[..]).collect();
     project.write(LOCAL, permissions(&rules, &[]));
-    let out = project.check(&["--changes"], &stardome::modules(Lang::Es)).out;
+    let out = project.check(&["--changes"], &support::own(Lang::Es)).out;
     assert_eq!(out.matches("ALTA").count(), 25, "{out}");
     assert!(!out.contains("MEDIA") && out.contains("y 50 más"), "{out}");
 }
@@ -396,7 +396,7 @@ fn nothing_is_written_in_the_project_and_two_reviews_can_run_at_once() {
 fn ignored_findings_are_told_in_english_too() {
     let project = ignoring(".claude/\n");
     project.write(LOCAL, permissions(&["Bash"], &[]));
-    let modules = stardome::modules(Lang::En);
+    let modules = support::own(Lang::En);
     let out = project.check_with(&[], &modules, &Limits::default(), Lang::En).out;
     assert!(out.contains("In files that Git ignores (1)"), "{out}");
 }
