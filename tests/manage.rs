@@ -198,11 +198,3 @@ fn a_dismissal_is_listed_and_removed() {
     project.commit("accept");
     assert_eq!(told()[0]["applied"], true);
 }
-
-#[test]
-fn the_tools_are_told_without_downloading() {
-    let project = Project::empty();
-    let (code, out, _) = run(&project, &["tools"]);
-    let told: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!((code, told["betterleaks"]["ready"].is_boolean()), (0, true), "{told}");
-}

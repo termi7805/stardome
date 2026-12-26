@@ -36,7 +36,7 @@ stardome ignore <id>      dismisses a finding, with a reason
 ## Modules
 | Module | What it detects | With what |
 |---|---|---|
-| `stardome:secrets` | Passwords and keys | Betterleaks |
+| `stardome:secrets` | Passwords and keys | Our own, with the rules of Betterleaks |
 | `stardome:traps` | Removed tests, silenced warnings, swallowed errors | Our own |
 | `stardome:agents` | Changes in instructions, hooks, permissions and MCP; hidden text | Our own |
 | `stardome:dependencies` | Versions with known vulnerabilities | OSV-Scanner |
@@ -110,17 +110,35 @@ The order of the finding and how many identical ones there are count too. Otherw
 | One file per dismissal | There would never be conflicts, but it is harder to review. Entries are sorted, and only clash if they fall in the same place |
 | Comments in the code | Whoever makes the change can write them |
 
-## How Betterleaks is used
-Stardome sends it the files through standard input, as if they were a Git change in which everything is new (`stdin --git-diff`), and reads the answer in JSON. That way no secret is written to disk.
+## How secrets are looked for
+The engine in `src/secrets/engine` runs the rules of Betterleaks with our own code. They are copied without changes into `data/rules.json`, so a new version is imported, not rewritten.
 
-- **With a neutral name.** Each file goes as `7/file.js`: only the type is kept. An odd name cannot confuse it, and one like `jquery.js` cannot make it skip the file.
-- **Without its environment.** It receives no variables, and starts in the folder where it is installed, not in the project.
-- **Without network.** Version 2 only checks whether secrets work if it is asked to. Even so, it is told not to with `--validate=false` and `--analyze=false`.
-- **Stardome checks that it has read everything.** It must say that it has finished and give the same number of findings and bytes that were sent to it. If something does not add up, the module fails and the review is incomplete.
+1. **Words.** One pass over the text says which rules can match, by their keywords.
+2. **Patterns.** Only those rules look for their pattern. They are written for Go: `pattern.rs` translates them so that they count characters and treat classes as Go does.
+3. **Filters.** Each rule says in a small language when to discard what it found: entropy, known examples, or how normal the text is, measured with a token table. `expr.rs` reads that language.
+4. **Decoding.** If there is base64, hexadecimal, `%41` or `\u0041`, it is decoded and looked at again, up to five times. The place given is always that of the original file.
+5. **Precedence.** If two rules see the same value, the more specific one stays.
+
+- **With a neutral name.** The rules see `0/file.js`: only the type is kept. A name like `jquery.js` cannot make them skip the file.
+- **Within the time.** The limit is also checked inside each file. If it runs out, the module fails and the review is incomplete.
+- **A rule that is not understood is never quiet.** If a pattern cannot be used, the module fails and the review is incomplete.
 - **Fallback values go twice.** Each file with values such as `a || "…"` or `${A:-…}` is followed by another one that only has those values, written as `A = "…"`. The findings are taken back to their place in the first one, and a value seen in both is reported once.
-- **Only the type and the position are used.** The rest of its answer, which includes the secret, is discarded in memory. Its `--redact` option is of no use: it leaves base64-encoded secrets in sight and can mask pieces of other fields.
+- **Only the type and the position leave the engine.** The secret stays in memory, and is discarded there.
 
-To move to another version, update the sums in `src/secrets/tool.rs` and pass the test with the real program in the `PATH`: `cargo test --test secrets -- --ignored`.
+### Importing another version of the rules
+You need the source of that version of Betterleaks, its program and Go. Unpack and use them outside this repository.
+
+1. `scripts/import-rules <source>` writes the rules, the token table and the notice of Betterleaks in `data/`. It stops if the rules use something that the engine does not know.
+2. `scripts/import-cases <source> <program>` writes the official test cases in `tests/data/cases.jsonl`. It changes every key for an invented one and saves the text reversed, so that other scanners do not take it for a key.
+3. `cargo test --lib secrets` checks that every rule is understood and every case finds what it must.
+4. Compare with the program itself over real projects. It lists what one finds and the other does not, and fails if anything is lost:
+
+```
+STARDOME_BETTERLEAKS=<program> STARDOME_SAMPLES=<project>,<project> \
+  cargo test --release --lib finds_nothing -- --ignored --nocapture
+```
+
+Samples can be Git projects or `.jsonl` files with an `input` and a `path` in each line. Then change the version in the README.
 
 ## Settings
 Profiles, modules and exceptions already work; they are in the [README](../README.md#settings). Your own rules and modules do not work yet: using them gives a clear error. The names in those two parts of the example are provisional.
@@ -195,8 +213,8 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 | A mistake in the settings does not stop the review: the `recommended` profile is used and the review is incomplete | If it stopped, the change that fixes it could not be reviewed |
 | Lowering the settings gives a high finding, which blocks | It affects every later review: a person has to accept it |
 | In the exceptions, the last match wins | It is the easiest to explain and to read, as in `.gitignore` |
-| The `curl` and `tar` of the system to download Betterleaks | An HTTPS library and another one to unpack would add dozens of dependencies to be used once. There is no need to trust them: what counts is the SHA-256 sum |
-| Without a terminal nothing is downloaded | An agent or a script should not install programs without the person seeing it |
+| Our own engine with the rules of Betterleaks, instead of running its program | There is nothing to download, check or keep updated, and it is faster because no program has to start. In exchange, a new version of the rules has to be imported and compared |
+| `regex`, `aho-corasick` and `memchr` | They are the usual Rust libraries to search text, and their time grows with the size of the text whatever the pattern: a file cannot block the review |
 | `toml_datetime`, for the expiry date | It is the date library that `toml` already uses: it adds nothing new |
 | The expiry date uses the clock of the computer, in UTC | The same day counts the same on every computer. The date of a commit is chosen by whoever makes it |
 | English for the names, English and Spanish for the messages | A single name for each thing works in any project, and each person reads the explanations in their language |

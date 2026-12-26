@@ -1,8 +1,6 @@
 use std::cell::Cell;
-use std::io::Write;
 use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -21,7 +19,6 @@ pub trait Module: Send + Sync {
     fn reads_ignored(&self) -> bool {
         false
     }
-    fn prepare(&self, _folder: &Path, _console: &mut dyn Write) {}
     fn review(&self, change: &Change, deadline: Instant) -> Result<Report, String>;
     fn prefers_together(&self) -> bool {
         false

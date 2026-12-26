@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::time::Duration;
 
 use crate::agents::{self, How, Kind, Mode, Opening, Reach, Rule, Wall, Who};
@@ -12,7 +11,7 @@ use crate::dismissals::{self, Dismissal, Entry, State};
 use crate::findings::{Notice, Origin};
 use crate::module::{Failure, Severity};
 use crate::outcome::{Outcome, Verdict};
-use crate::secrets::{self, Missing, VERSION};
+use crate::secrets;
 use crate::traps::{self, Fact, Off};
 use toml_datetime::Date;
 
@@ -62,7 +61,6 @@ pub enum Problem {
     Settings(Vec<Mistake>),
     NotChanged(String),
     NoDismissal(String),
-    Tool(Missing),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -98,12 +96,11 @@ Uso:
   stardome init                           crea la configuración, stardome.toml
   stardome explain <regla>                explica un aviso
   stardome info                           muestra la versión y los módulos, en JSON
+  stardome licenses                       muestra los avisos de lo que incluye de otros
   stardome ignore <id> --reason <texto>   descarta un aviso, con el motivo
   stardome restore <huella>               quita un descarte
   stardome settings                       muestra la configuración y los descartes, en JSON
   stardome set <ajuste> <valor>           cambia stardome.toml, sin tocar lo demás
-  stardome tools                          dice si Betterleaks está listo, en JSON
-  stardome download                       descarga Betterleaks, sin preguntar
 
 Opciones:
   --format <formato>      text (si no se indica), sarif o summary (JSON breve)
@@ -129,12 +126,11 @@ Usage:
   stardome init                           creates the settings, stardome.toml
   stardome explain <rule>                 explains a finding
   stardome info                           shows the version and the modules, in JSON
+  stardome licenses                       shows the notices of what it includes from others
   stardome ignore <id> --reason <text>    dismisses a finding, with the reason
   stardome restore <fingerprint>          removes a dismissal
   stardome settings                       shows the settings and dismissals, in JSON
   stardome set <setting> <value>          changes stardome.toml and leaves the rest
-  stardome tools                          tells whether Betterleaks is ready, in JSON
-  stardome download                       downloads Betterleaks, without asking
 
 Options:
   --format <format>       text (by default), sarif or summary (short JSON)
@@ -496,13 +492,6 @@ impl Lang {
                 format!("no hay ningún descarte «{finding}» en {}.", dismissals::FILE),
                 format!("there is no \"{finding}\" dismissal in {}.", dismissals::FILE),
             ),
-            Problem::Tool(missing) => {
-                let state = self.tool_state(missing);
-                self.pick(
-                    format!("Betterleaks no está listo: {state}."),
-                    format!("Betterleaks is not ready: {state}."),
-                )
-            }
         }
     }
 
@@ -2613,13 +2602,6 @@ impl Lang {
         )
     }
 
-    pub(crate) fn tool_ready(self) -> String {
-        self.pick(
-            format!("Betterleaks {VERSION} está listo.\n"),
-            format!("Betterleaks {VERSION} is ready.\n"),
-        )
-    }
-
     pub(crate) fn module_told(self, module: &str) -> Option<[&'static str; 2]> {
         Some(match module {
             "stardome:secrets" => self.pick(
@@ -3224,127 +3206,12 @@ impl Lang {
         )
     }
 
-    pub(crate) fn ask_download(self, missing: &Missing, size: u64, folder: &Path) -> String {
-        let (state, size) = (self.tool_state(missing), self::size(size));
-        let folder = clean::text(&folder.display().to_string());
-        self.pick(
-            format!(
-                "Para buscar claves hace falta Betterleaks {VERSION}, y {state}.\n\
-                Se descargará de github.com/betterleaks/betterleaks ({size}), se comprobará que \
-                es el auténtico y se guardará en {folder}.\n¿Descargarlo ahora? [s/N]"
-            ),
-            format!(
-                "Betterleaks {VERSION} is needed to look for secrets, and {state}.\n\
-                It will be downloaded from github.com/betterleaks/betterleaks ({size}), checked \
-                to be authentic and saved in {folder}.\nDownload it now? [y/N]"
-            ),
-        )
-    }
-
-    pub(crate) fn downloading(self) -> String {
-        self.pick(
-            format!("Descargando Betterleaks {VERSION}…"),
-            format!("Downloading Betterleaks {VERSION}…"),
-        )
-    }
-
-    pub(crate) fn tool_missing(self, missing: &Missing) -> String {
-        let state = self.tool_state(missing);
-        let advice = match missing {
-            Missing::NoBuild => self.pick(
-                "Instálalo tú y déjalo en el PATH",
-                "Install it yourself and leave it in the PATH",
-            ),
-            _ => self.pick(
-                "Ejecuta «stardome check» en una terminal para descargarlo, o instálalo tú y \
-                    déjalo en el PATH",
-                "Run \"stardome check\" in a terminal to download it, or install it yourself and \
-                    leave it in the PATH",
-            ),
-        };
-        self.pick(
-            format!(
-                "no se han buscado claves: hace falta Betterleaks {VERSION}, y {state}. {advice}"
-            ),
-            format!(
-                "secrets were not looked for: Betterleaks {VERSION} is needed, and {state}. \
-                {advice}"
-            ),
-        )
-    }
-
-    pub(crate) fn tool_state(self, missing: &Missing) -> String {
-        let text = match missing {
-            Missing::Absent => self.pick("no está instalado", "it is not installed"),
-            Missing::Altered => self.pick(
-                "la copia descargada no es la auténtica, así que no se usa",
-                "the downloaded copy is not the authentic one, so it is not used",
-            ),
-            Missing::OtherVersion(version) => {
-                let version = clean::text(version);
-                return self.pick(
-                    format!("la versión instalada es otra ({version})"),
-                    format!("the installed version is another one ({version})"),
-                );
-            }
-            Missing::Broken => {
-                self.pick("el instalado no funciona", "the installed one does not work")
-            }
-            Missing::NoBuild => self.pick(
-                "no hay una descarga oficial para este sistema",
-                "there is no official download for this system",
-            ),
-            Missing::NoFolder => self.pick(
-                "no se encuentra la carpeta personal donde guardarlo",
-                "the home folder to save it in was not found",
-            ),
-            Missing::NoProgram(name) => {
-                return self.pick(
-                    format!("no se puede descargar porque falta el programa {name}"),
-                    format!("it cannot be downloaded because the program {name} is missing"),
-                );
-            }
-            Missing::Download(Some(code)) => {
-                return self.pick(
-                    format!("la descarga ha fallado (error {code} de curl)"),
-                    format!("the download failed (curl error {code})"),
-                );
-            }
-            Missing::Download(None) => {
-                self.pick("la descarga no ha terminado", "the download did not finish")
-            }
-            Missing::WrongSum => self.pick(
-                "lo descargado no es el auténtico: no se ha guardado",
-                "what was downloaded is not authentic: it was not saved",
-            ),
-            Missing::Unpack => self.pick(
-                "no se ha podido descomprimir la descarga",
-                "the download could not be unpacked",
-            ),
-            Missing::Write(detail) => {
-                let detail = clean::text(detail);
-                return self.pick(
-                    format!("no se ha podido guardar ({detail})"),
-                    format!("it could not be saved ({detail})"),
-                );
-            }
-        };
-        text.to_string()
-    }
-
     pub(crate) fn secrets_problem(self, problem: secrets::Problem) -> &'static str {
         match problem {
             secrets::Problem::Slow => self.out_of_time(),
-            secrets::Problem::Endless => self.pick(
-                "Betterleaks ha dado demasiados resultados",
-                "Betterleaks gave too many results",
-            ),
-            secrets::Problem::Failed => self
-                .pick("Betterleaks ha terminado con un error", "Betterleaks ended with an error"),
-            secrets::Problem::Garbled => self.pick(
-                "Betterleaks no lo ha revisado todo o su respuesta no se entiende",
-                "Betterleaks did not review everything or its answer is not understood",
-            ),
+            secrets::Problem::Failed => {
+                self.pick("ha fallado la búsqueda de claves", "the search for secrets failed")
+            }
             secrets::Problem::TooMany => self.trap_problem(&traps::Problem::TooMany),
             secrets::Problem::WideText => self.pick(
                 "es texto UTF-16, y ahí no se encuentran las claves. Guárdalo en UTF-8",

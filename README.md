@@ -11,7 +11,7 @@ It compares the code before and after a change and reports what is new: secrets 
 ## Installing
 > **There is nothing to download yet.** No version has been published and this repository is still private. For now, [build it](#building). This section describes how it will work from the first version on.
 
-Each version will be published in the [releases of this repository](https://github.com/termi7805/stardome/releases), with one executable per system and no installer. You also need Git and, on Linux and macOS, `curl` and `tar` if you want Stardome to [download Betterleaks](#betterleaks).
+Each version will be published in the [releases of this repository](https://github.com/termi7805/stardome/releases), with one executable per system and no installer. You also need Git.
 
 | System | Processor | File |
 |---|---|---|
@@ -80,7 +80,7 @@ Add that folder to your `Path`. Windows may warn that it does not know the progr
 To update or to go back, put the executable of the other version in the same place. Your `stardome.toml` files and dismissals are in your projects, not next to the program, and installing does not touch them. To remove it, delete the executable.
 
 ## Building
-You need Rust 1.100 or later to build it, and Git to use it. The `stardome:secrets` module also needs Betterleaks, which [can be downloaded the first time](#betterleaks).
+You need Rust 1.100 or later to build it, and Git to use it.
 
 ```
 cargo build --release
@@ -111,8 +111,7 @@ stardome ignore <id> --reason <text>    dismisses a finding, with the reason
 stardome restore <fingerprint>          removes a dismissal
 stardome settings                       shows the settings and dismissals, in JSON
 stardome set <setting> <value>          changes stardome.toml and leaves the rest
-stardome tools                          tells whether Betterleaks is ready, in JSON
-stardome download                       downloads Betterleaks, without asking
+stardome licenses                       shows the notices of what it includes from others
 ```
 
 The result goes to standard output; progress and errors go to standard error. Messages are in English or Spanish, depending on the system language. The names of modules, rules and settings are always in English.
@@ -199,7 +198,7 @@ To tell the two cases of 0 apart, SARIF has `clean`, `warnings`, `blocking` or `
 - **Limits:** up to 100 findings, 20 places in each and 20 notes. `more…` counts the rest. Each text has up to 1000 characters.
 - **Compatibility:** `format` changes only if a field is removed or changes its meaning. New fields can appear at any time and must be ignored. `stardome info` gives the format in `summaryFormat` without reviewing anything.
 
-**To manage a project,** `stardome settings` gives the settings and dismissals of the folder in one line of JSON. `applied` says whether the base branch already has them, which is when they count. `stardome set` changes `profile`, `ignored_settings` or a module, and `default` leaves a module as the profile says. It refuses to touch a file with mistakes. `stardome restore` takes the `finding` of a dismissal, and `--file` if it is in several files. `stardome tools` says whether Betterleaks is ready and how many bytes it would download; `stardome download` downloads it without asking, so run it only when a person has asked for it.
+**To manage a project,** `stardome settings` gives the settings and dismissals of the folder in one line of JSON. `applied` says whether the base branch already has them, which is when they count. `stardome set` changes `profile`, `ignored_settings` or a module, and `default` leaves a module as the profile says. It refuses to touch a file with mistakes. `stardome restore` takes the `finding` of a dismissal, and `--file` if it is in several files.
 
 Exit codes are the same. With code 2 there is no result: the reason goes to standard error.
 
@@ -327,7 +326,7 @@ A file with mistakes in the base branch dismisses nothing and makes the review i
 - The clock of the computer may be wrong, or be changed by whoever administers it.
 
 ## The `stardome:secrets` module
-Looks for passwords and keys written in the files, with [Betterleaks](https://github.com/betterleaks/betterleaks) 2.0.3 (MIT license). Everything happens on your computer.
+Looks for passwords and keys written in the files, with the rules of [Betterleaks](https://github.com/betterleaks/betterleaks) 2.0.3 ([MIT license](#where-the-rules-come-from)). Everything happens on your computer.
 
 | Rule | What it reports | Severity |
 |---|---|---|
@@ -336,27 +335,23 @@ Looks for passwords and keys written in the files, with [Betterleaks](https://gi
 
 Identifiers, such as a `client-id`, have low severity with either rule.
 
-- **Fallback values are read too,** such as `process.env.API_KEY || "…"` or `${API_KEY:-…}`. Betterleaks does not see many of them as they are, so Stardome also sends them as if they were an assignment.
-- **What Betterleaks misses.** Stardome adds a few shapes of its own: Telegram bot tokens, hexadecimal, very long or random values with a telling name, and passwords in database connection strings.
+- **Fallback values are read too,** such as `process.env.API_KEY || "…"` or `${API_KEY:-…}`. The rules do not see many of them as they are, so Stardome also reads them as if they were an assignment.
+- **Encoded values are read too:** base64, hexadecimal, `%41` and `\u0041`, up to five layers deep.
+- **What the rules miss.** Stardome adds a few shapes of its own: Telegram bot tokens, hexadecimal, very long or random values with a telling name, and passwords in database connection strings.
 - **Where it is counts.** In tests, documents and files such as `.env.example`, or with a public name such as `VITE_…`, a random value is medium.
 - **The secret is never repeated.** The finding gives the type and the place, never the value. The value does not go through temporary files or show up in errors either.
 - **Stardome does not check whether it works,** because that would send it over the internet.
-- **The project cannot hide findings.** `.betterleaks.toml`, `.betterleaksignore`, `betterleaks:allow` comments and `BETTERLEAKS_*` variables are not used. No file is skipped because of its name either, as Betterleaks would do with `node_modules`, `package-lock.json` or `jquery.js`.
+- **The project cannot hide findings.** The settings of other tools, such as `.betterleaks.toml`, `.betterleaksignore` or `betterleaks:allow` comments, are not used. No file is skipped because of its name either, as Betterleaks would do with `node_modules`, `package-lock.json` or `jquery.js`.
 
-### Betterleaks
-The first time, `stardome check` asks in the terminal whether it can download Betterleaks from its official GitHub page (about 12 MB). It is checked against the SHA-256 sums fixed in the code before it is saved and every time it is used. It is saved here:
+### Where the rules come from
+The rules, and the words to tell a key from normal text, come inside the program: nothing is downloaded or installed, and no other program is run. The search is our own code, made to find the same as Betterleaks 2.0.3. [More about it](docs/design.md#how-secrets-are-looked-for).
 
-| System | Folder |
-|---|---|
-| Linux | `~/.local/share/stardome` (or `$XDG_DATA_HOME/stardome`) |
-| macOS | `~/Library/Application Support/stardome` |
-| Windows | `%LOCALAPPDATA%\stardome` |
+| What | From | License |
+|---|---|---|
+| The rules, their filters and their test cases | [Betterleaks](https://github.com/betterleaks/betterleaks) 2.0.3 | [MIT](data/LICENSE-betterleaks), © 2026 Zachary Rice |
+| The `cl100k_base` token table | [tiktoken](https://github.com/openai/tiktoken) | [MIT](data/LICENSE-tiktoken), © 2022 OpenAI, Shantanu Jain |
 
-The download uses `curl` and `tar`, which come with macOS, Windows 10 or later and almost any Linux.
-
-**One you installed yourself also works** if it is in the `PATH` and its version is 2.0.3. Only the version of that one is checked. One that is inside the project is not used.
-
-Without permission, or outside a terminal, nothing is downloaded: the result says what is missing and the review is incomplete.
+`stardome licenses` shows both notices.
 
 ### What `stardome:secrets` misses
 - A secret split into pieces, encrypted, or without a telling shape or name.

@@ -5,13 +5,8 @@ use std::process::{Command, Output, Stdio};
 use support::Project;
 
 fn stardome(project: &Project, args: &[&str]) -> Output {
-    let broken = format!("betterleaks{}", std::env::consts::EXE_SUFFIX);
-    support::outside(project.home.path(), &broken, "");
-    let path = std::env::var_os("PATH").unwrap();
-    let folders =
-        [project.home.path().to_path_buf()].into_iter().chain(std::env::split_paths(&path));
     let mut command = Command::new(env!("CARGO_BIN_EXE_stardome"));
-    command.env("PATH", std::env::join_paths(folders).unwrap()).stdin(Stdio::null());
+    command.stdin(Stdio::null());
     command.env("XDG_DATA_HOME", project.home.path()).env("LOCALAPPDATA", project.home.path());
     command.args(args).current_dir(&project.root).env("HOME", project.home.path());
     command.env("LC_ALL", "es_ES.UTF-8").output().unwrap()
@@ -20,10 +15,10 @@ fn stardome(project: &Project, args: &[&str]) -> Output {
 #[test]
 fn the_program_reviews_with_its_modules() {
     let project = Project::with(&[("a.txt", "a\n"), ("src/a.rs", "fn a() {}\n")]);
-    for (args, code) in [(&["check"][..], 3), (&["check", "--changes"], 0)] {
+    for args in [&["check"][..], &["check", "--changes"]] {
         let output = stardome(&project, args);
         let out = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(output.status.code(), Some(code), "{out}");
+        assert_eq!(output.status.code(), Some(0), "{out}");
         assert!(
             out.contains("stardome:secrets: ")
                 && out.contains("stardome:traps: ")
@@ -38,7 +33,7 @@ fn the_program_reviews_with_its_modules() {
     let log = serde_json::from_slice(&output.stdout).unwrap();
     support::validate(&log);
     assert_eq!(log["runs"][0]["results"].as_array().unwrap().len(), 2);
-    assert_eq!(log["runs"][0]["invocations"][0]["executionSuccessful"], false);
+    assert_eq!(log["runs"][0]["invocations"][0]["executionSuccessful"], true);
     assert!(!output.stderr.is_empty());
 }
 
@@ -68,5 +63,16 @@ fn wrong_orders_are_explained() {
     }
     for args in [&["--help"][..], &["--version"], &[]] {
         assert_eq!(stardome(&project, args).status.code(), Some(0));
+    }
+}
+
+#[test]
+fn the_notices_of_others_come_inside() {
+    let project = Project::empty();
+    let output = stardome(&project, &["licenses"]);
+    let out = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    for text in ["Betterleaks", "Zachary Rice", "tiktoken", "Shantanu Jain"] {
+        assert!(out.contains(text), "{out}");
     }
 }

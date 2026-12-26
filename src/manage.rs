@@ -7,10 +7,9 @@ use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::config::{self, Action, Mistake, Profile, Settings, Source};
 use crate::dismissals::{self, Entry};
-use crate::git::{self, Repo};
+use crate::git::Repo;
 use crate::module::Module;
 use crate::scope::{self, Kept};
-use crate::secrets::{self, Toolbox};
 use crate::texts::{Lang, Problem};
 use crate::{Limits, clean};
 
@@ -208,32 +207,6 @@ pub fn restore(
     let current = scope::in_folder(&repo, limits, dismissals::FILE, dismissals::LARGEST);
     let removed = dismissals::remove(&repo.root, current, finding, file)?;
     Ok(lang.restored(&removed))
-}
-
-pub fn tools(folder: &Path, lang: Lang) -> String {
-    let toolbox = toolbox(folder);
-    let missing = toolbox.find().err();
-    let told = json!({
-        "betterleaks": {
-            "version": secrets::VERSION,
-            "ready": missing.is_none(),
-            "detail": missing.map(|missing| lang.tool_state(&missing)),
-            "download": toolbox.release.map(|release| release.size),
-        },
-    });
-    format!("{told}\n")
-}
-
-pub fn download(folder: &Path, lang: Lang) -> Result<String, Problem> {
-    let toolbox = toolbox(folder);
-    if toolbox.find().is_err() {
-        toolbox.download().map_err(Problem::Tool)?;
-    }
-    Ok(lang.tool_ready())
-}
-
-fn toolbox(folder: &Path) -> Toolbox {
-    Toolbox::system(git::root(folder).unwrap_or(folder))
 }
 
 pub fn put(root: &Path, file: &str, text: &str) -> io::Result<()> {

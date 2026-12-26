@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Takes the test cases of the rules of Betterleaks, with every key changed by an invented one.
+
+Usage: import-cases <source of Betterleaks> <program of Betterleaks, of the same version>
+
+Each run of characters that looks like a key is replaced by random ones of the same class, and what
+the case must find is what Betterleaks finds in it afterwards. A case that no longer finds the same
+rules as the original, or still has one of its keys, is left out. The text is saved reversed, so no scanner takes it for a key.
+"""
+import json
+import os
+import random
+import re
+import string
+import subprocess
+import sys
+from pathlib import Path
+
+EXPORT = """package main
+
+import (
+	"encoding/json"
+	"os"
+
+	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
+	_ "github.com/betterleaks/betterleaks/v2/rules"
+)
+
+func main() {
+	c, err := rulebuilder.Config()
+	if err != nil {
+		panic(err)
+	}
+	enc := json.NewEncoder(os.Stdout)
+	for _, r := range c.Rules {
+		for _, t := range r.Tests {
+			enc.Encode(map[string]any{"path": t.Attributes["path"], "input": t.Input})
+		}
+	}
+}
+"""
+OPTIONS = ["stdin", "--git-diff", "--jsonl", "--validate=false", "--analyze=false",
+           "--no-allow-signatures", "--exit-code=0", "--match-context=0C", "--log-level=fatal",
+           "--no-banner", "--no-color", "--max-decode-depth=5"]
+RUN = re.compile(r"[A-Za-z0-9+/_-]{8,}")
+KEPT = [4, 8, 12, 16, 20, 28, 40]
+CLASSES = ["0123456789", "abcdef", "ABCDEF", string.ascii_lowercase, string.ascii_uppercase]
+
+source, program = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+place = Path(__file__).resolve().parent.parent / "tests/data/cases.jsonl"
+chance = random.Random(1)
+
+
+def official():
+    folder = source / "rules/stardome-export"
+    folder.mkdir()
+    try:
+        (folder / "main.go").write_text(EXPORT)
+        out = subprocess.run(["go", "run", "./rules/stardome-export"], cwd=source, check=True,
+                             stdout=subprocess.PIPE).stdout
+    finally:
+        (folder / "main.go").unlink(missing_ok=True)
+        folder.rmdir()
+    seen, cases = set(), []
+    for line in out.splitlines():
+        case = json.loads(line)
+        path = (case["path"] or "file").replace("\\", "/")
+        text = case["input"]
+        if text and "\n" not in path and (path, text) not in seen:
+            seen.add((path, text))
+            cases.append((path, text))
+    return cases
+
+
+def found(cases):
+    parts = []
+    for index, (path, text) in enumerate(cases):
+        body = text.encode()
+        lines = body.split(b"\n")
+        ends = lines[-1] == b""
+        lines = lines[:-1] if ends else lines
+        name = f"{index}/{path}"
+        parts.append(f"diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n"
+                     f"+++ b/{name}\n@@ -0,0 +1,{len(lines)} @@\n".encode())
+        parts.extend(b"+" + line + b"\n" for line in lines)
+        if not ends:
+            parts.append(b"\\ No newline at end of file\n")
+    out = subprocess.run([program, *OPTIONS], input=b"".join(parts), check=True,
+                         stdout=subprocess.PIPE, cwd="/").stdout
+    rules, values = [[] for _ in cases], set()
+    whole = False
+    for line in out.splitlines():
+        record = json.loads(line)
+        if "finding" in record:
+            one = record["finding"]
+            where = one["location"]
+            rules[int(where["path"].split("/")[0])].append(one["rule_id"])
+            values.add(one["match"]["value"])
+        whole |= record.get("scan", {}).get("state") == "complete"
+    if not whole:
+        sys.exit("Betterleaks did not finish")
+    return [sorted(one) for one in rules], values
+
+
+def invented(text, kept):
+    def change(run):
+        run = run[0]
+        if not any(one.isdigit() for one in run) and not re.search("[a-z][A-Z]", run):
+            return run
+        start = min(kept, len(run) // 2)
+        classes = CLASSES if re.fullmatch("[0-9a-f]+|[0-9A-F]+", run[start:]) else (
+            CLASSES[:1] + CLASSES[3:])
+        same = {one: letters for letters in reversed(classes) for one in letters}
+        return run[:start] + "".join(chance.choice(same.get(one, one)) for one in run[start:])
+
+    return RUN.sub(change, text)
+
+
+def main():
+    cases = official()
+    wanted, values = found(cases)
+    values = [one for one in values if len(one) >= 12 and re.search("[0-9]", one)]
+    left, saved = list(range(len(cases))), {}
+    for kept in KEPT:
+        for _ in range(3):
+            tried = [(cases[at][0], invented(cases[at][1], kept)) for at in left]
+            for at, case, rules in zip(left, tried, found(tried)[0]):
+                if rules == wanted[at] and not any(one in case[1] for one in values):
+                    saved[at] = {"path": case[0], "text": case[1][::-1], "rules": rules}
+            left = [at for at in left if at not in saved]
+    place.parent.mkdir(exist_ok=True)
+    lines = [json.dumps(saved[at], ensure_ascii=False) + "\n" for at in sorted(saved)]
+    place.write_text("".join(lines), encoding="utf-8")
+    print(len(saved), "cases,", len(left), "left out,",
+          len({rule for one in saved.values() for rule in one["rules"]}), "rules found")
+
+
+main()
