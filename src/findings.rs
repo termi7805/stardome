@@ -42,7 +42,6 @@ impl Notice {
     pub fn blocks(&self) -> bool {
         self.blocks_from.is_some_and(|least| self.finding.severity >= least)
             && self.new != Some(false)
-            && self.origin != Origin::Ignored
             && !self.is_dismissed()
     }
 }

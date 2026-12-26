@@ -71,7 +71,7 @@ It receives the changed files, each with its before, its after, and the added an
 ## Files ignored by Git
 Only agent settings are reviewed, and only the module that asks for them receives them (`reads_ignored`).
 
-**What counts as new.** Git does not keep the previous version of an ignored file, so there is no way to know. Stardome says so: it always shows what is there, without marking it as new and without blocking. It is new, and blocks, if the file is ignored since this change: Git had it before, or would not ignore it with the `.gitignore` files of the base. Git itself is asked, with the `.gitignore` files of the base copied to a temporary folder that is deleted at the end.
+**What counts as new.** Git does not keep the previous version of an ignored file, so there is no way to know. Stardome says so: it always shows what is there, without marking it as new and, unless the project asks for it, without blocking. It is new, and blocks, if the file is ignored since this change: Git had it before, or would not ignore it with the `.gitignore` files of the base. Git itself is asked, with the `.gitignore` files of the base copied to a temporary folder that is deleted at the end.
 
 A `.gitignore` that is itself ignored has no date, and neither do `.git/info/exclude` or the global ignore file: they do not make a file new.
 
@@ -80,7 +80,7 @@ A `.gitignore` that is itself ignored has no date, and neither do `.git/info/exc
 | Keeping a fingerprint of what has already been seen outside the project | The agent works as the same user: it can write that file, or run `stardome check` and have its own work taken as seen. Besides, the same change would give different findings on each computer, and simultaneous runs and damaged files would have to be handled |
 | Always blocking what is serious | A permission granted months ago would block every run, and people would end up not using Stardome |
 | Using the date of the file | It changes with every new permission, does not say which one it is, and can be forged |
-| Blocking what the person has not accepted | [Each permission can already be accepted](#dismissals), and it stops showing up. Blocking the rest would affect the whole team, because each person has their own file. It will be an option, off by default ([#28](https://github.com/termi7805/stardome/issues/28)) |
+| Blocking by default what the person has not accepted | It would affect the whole team, because each person has their own file. It is an option, `ignored_settings`, off by default. [Each permission can be accepted](#dismissals), and then it does not block |
 
 **Kept apart from the rest.** Ignored files are compared separately from the ones Git tracks. A ban removed from a tracked file is reported even if it is in an ignored one, because everyone else loses it.
 
@@ -190,7 +190,7 @@ Stardust does not depend on Stardome: it understands SARIF, wherever it comes fr
 | `stardome:agents` does not decode hidden text | The report may end up in another agent: decoding it would hand over the message |
 | `toml`, only with its reader, for the Codex settings | TOML has too many cases for a reader of our own. It is the usual library in Rust, uses no C, gives the position of each value and limits the depth. It reads the Stardome settings too |
 | Our own reader for JSON and for the header of skills | We need the position of each value, to accept comments and to see repeated keys, which other readers keep quiet about. From YAML only what those headers use is read; the rest is listed under "Not reviewed" |
-| Agent settings that Git ignores are always shown and do not block | There is no way to know how long they have been there, and keeping what was already seen would let an agent mark it as seen. [More](#files-ignored-by-git) |
+| Agent settings that Git ignores are always shown and, by default, do not block | There is no way to know how long they have been there, and keeping what was already seen would let an agent mark it as seen. [More](#files-ignored-by-git) |
 | A mistake in the settings does not stop the review: the `recommended` profile is used and the review is incomplete | If it stopped, the change that fixes it could not be reviewed |
 | Lowering the settings gives a high finding, which blocks | It affects every later review: a person has to accept it |
 | In the exceptions, the last match wins | It is the easiest to explain and to read, as in `.gitignore` |

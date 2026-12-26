@@ -492,6 +492,42 @@ fn what_git_ignores_can_be_accepted_without_saving_a_key() {
 }
 
 #[test]
+fn what_is_accepted_does_not_block_until_it_expires() {
+    let project = Project::with(&[
+        (".gitignore", ".claude/\n"),
+        ("stardome.toml", "ignored_settings = \"block\"\n"),
+    ]);
+    let blocks = format!("{LOCAL} widened-permission blocks");
+    project.write(LOCAL, "{\"permissions\": {\"allow\": [\"Bash\"]}}\n");
+    assert_eq!(told(&everything(&project)), [&blocks[..]]);
+    dismiss(&project, LOCAL, &["--until", "9000-01-31"]);
+    let pending = told(&changes(&project));
+    assert!(
+        pending.iter().any(|one| one.starts_with(LOCAL) && one.contains("blocks")),
+        "{pending:?}"
+    );
+    let publish = |message: &str| {
+        project.git(&["checkout", "--quiet", "-B", "main"]);
+        project.commit(message);
+        project.git(&["checkout", "--quiet", "-B", "work"]);
+    };
+    publish("accepted");
+    for log in [changes(&project), everything(&project)] {
+        assert_eq!(told(&log), [format!("{LOCAL} widened-permission applied")]);
+    }
+    assert_eq!(project.check(&["--changes"], &modules()).code, 0);
+    edit(&project, "9000-01-31", "2020-02-29");
+    publish("expired");
+    let expired = told(&changes(&project));
+    assert!(
+        expired.len() == 1 && expired[0].contains("expired") && expired[0].contains("blocks"),
+        "{expired:?}"
+    );
+    let out = project.check(&["--changes"], &modules()).out;
+    assert!(out.contains("(su descarte ha caducado)") && out.contains("ignored_settings"), "{out}");
+}
+
+#[test]
 fn entries_that_do_not_touch_merge_on_their_own() {
     let files = ["a.js", "c.js", "e.js", "g.js"].map(|path| (path, SWALLOWED));
     let project = Project::with(&files);

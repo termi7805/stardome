@@ -64,6 +64,68 @@ fn an_ignored_permission_is_told_every_time_and_does_not_block() {
     }
 }
 
+fn with_setting(text: &str) -> Project {
+    Project::with(&[(".gitignore", ".claude/\n"), ("stardome.toml", text)])
+}
+
+const BLOCK: &str = "ignored_settings = \"block\"\n";
+
+#[test]
+fn a_project_can_block_what_nobody_has_accepted() {
+    let project = with_setting(BLOCK);
+    project.write(LOCAL, permissions(&["Bash"], &[]));
+    for args in BOTH {
+        let log = report(&project, args);
+        assert_eq!(told(&log), one(LOCAL, "widened-permission ignored blocks"));
+        let result = &log["runs"][0]["results"][0];
+        assert_eq!(result["baselineState"], Value::Null);
+        let message = result["message"]["text"].as_str().unwrap();
+        for part in ["ignored_settings = \"block\"", "stardome ignore", "quítalo"] {
+            assert!(message.contains(part), "{message}");
+        }
+        for (lang, title) in [(Lang::Es, "(1, bloqueos: 1)"), (Lang::En, "(1, blocking: 1)")] {
+            let modules = support::own(lang);
+            let answer = project.check_with(args, &modules, &Limits::default(), lang);
+            assert_eq!(answer.code, 1);
+            assert!(answer.out.contains(title), "{}", answer.out);
+            assert!(answer.out.contains("ignored_settings = \"block\""), "{}", answer.out);
+        }
+    }
+    for relaxed in ["ignored_settings = \"warn\"\n", ""] {
+        project.write("stardome.toml", relaxed);
+        let expected = [
+            ("stardome.toml".to_string(), "configuration/lowered blocks".to_string()),
+            (LOCAL.to_string(), "widened-permission ignored blocks".to_string()),
+        ];
+        let mut found = told(&report(&project, &["--changes"]));
+        found.sort_by_key(|(path, _)| path == LOCAL);
+        assert_eq!(found, expected, "el cambio no puede apagarlo para sí mismo");
+    }
+}
+
+#[test]
+fn the_setting_only_counts_from_the_base_and_respects_the_rest() {
+    let project = ignoring(".claude/\n");
+    project.write(LOCAL, permissions(&["Bash"], &[]));
+    project.write("stardome.toml", BLOCK);
+    let expected = [
+        ("stardome.toml".to_string(), "configuration/changed".to_string()),
+        (LOCAL.to_string(), "widened-permission ignored".to_string()),
+    ];
+    let mut found = told(&report(&project, &["--changes"]));
+    found.sort_by_key(|(path, _)| path == LOCAL);
+    assert_eq!(found, expected);
+
+    for (more, told_as) in [
+        ("[modules]\n\"stardome:agents\" = \"warn\"\n", "widened-permission ignored"),
+        ("[[exceptions]]\nin = \".claude\"\naction = \"warn\"\n", "widened-permission ignored"),
+    ] {
+        let project = with_setting(&format!("{BLOCK}{more}"));
+        project.write(LOCAL, permissions(&["Bash"], &[]));
+        assert_eq!(told(&report(&project, &[])), one(LOCAL, told_as), "{more}");
+    }
+}
+
 #[test]
 fn every_way_of_ignoring_works() {
     let files = [LOCAL, "sub/.mcp.json", "sub/deep/.codex/config.toml"];

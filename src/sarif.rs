@@ -123,7 +123,7 @@ fn result(notice: &Notice, lang: Lang) -> Value {
     let ignored = matches!(notice.origin, Origin::NowIgnored | Origin::Ignored);
     let mut message = clean::text(&finding.explanation);
     if ignored {
-        message = format!("{message} {}", lang.ignored(notice.origin == Origin::NowIgnored));
+        message = format!("{message} {}", lang.ignored(notice));
     }
     let mut physical = Map::new();
     physical.insert("artifactLocation".into(), artifact(&finding.location.path));

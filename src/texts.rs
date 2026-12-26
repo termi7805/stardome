@@ -913,6 +913,15 @@ impl Lang {
                     format!("\"{text}\" is not valid{hint}"),
                 )
             }
+            Wrong::Ignored(text) => {
+                let text = clean::text(text);
+                self.pick(
+                    format!("«{text}» no vale en ignored_settings. Usa \"block\" o \"warn\""),
+                    format!(
+                        "\"{text}\" is not valid in ignored_settings. Use \"block\" or \"warn\""
+                    ),
+                )
+            }
             Wrong::Module(name) => {
                 let new = renamed::name(name);
                 let quotes = new.map_or("", |_| self.pick(", con las comillas", ", in quotes"));
@@ -1076,6 +1085,12 @@ impl Lang {
                     "findings of medium severity no longer block",
                 )
                 .to_string(),
+            Lowered::Ignored => self
+                .pick(
+                    "los permisos sin aceptar en archivos que Git ignora dejan de bloquear",
+                    "permissions that nobody accepted in files that Git ignores no longer block",
+                )
+                .to_string(),
             Lowered::Module(name, action) => {
                 let (name, action) = (clean::text(name), self.action(*action));
                 self.pick(
@@ -1178,13 +1193,18 @@ impl Lang {
 
     pub(crate) fn starting_file<'a>(self, modules: impl Iterator<Item = &'a str>) -> String {
         let modules: String = modules.map(|name| format!("# \"{name}\" = \"block\"\n")).collect();
-        let [intro, profiles, levels, exceptions] = self.pick(
+        let [intro, profiles, ignored, levels, exceptions] = self.pick(
             [
                 "Configuración de Stardome. Vale la que hay en la rama base, no la del cambio que \
                  se revisa.",
                 "basic: solo bloquean las claves y los permisos de los agentes; lo demás avisa.\n\
                  # recommended: bloquean los avisos de gravedad alta.\n\
                  # strict: bloquean también los de gravedad media.",
+                "Permisos de agentes en archivos que Git ignora, como \
+                 .claude/settings.local.json.\n\
+                 # \"warn\": se enseñan, pero no bloquean. \"block\": bloquean los que nadie ha \
+                 aceptado.\n\
+                 # Cada persona del equipo tiene los suyos.",
                 "Cada módulo puede ir a su manera: \"block\" (bloquea), \"warn\" (avisa) u \"off\" \
                  (se apaga).\n\
                  # Los que no estén aquí siguen el perfil.",
@@ -1197,13 +1217,19 @@ impl Lang {
                 "basic: only secrets and agent permissions block; the rest warns.\n\
                  # recommended: findings of high severity block.\n\
                  # strict: findings of medium severity block too.",
+                "Agent permissions in files that Git ignores, such as \
+                 .claude/settings.local.json.\n\
+                 # \"warn\": they are shown, but do not block. \"block\": the ones that nobody has \
+                 accepted block.\n\
+                 # Each person of the team has their own.",
                 "Each module can go its own way: \"block\", \"warn\" or \"off\".\n\
                  # The ones that are not here follow the profile.",
                 "Exceptions for a folder, a rule or both. If several match, the last one wins.",
             ],
         );
         format!(
-            "# {intro}\n\n# {profiles}\nprofile = \"recommended\"\n\n# {levels}\n[modules]\n\
+            "# {intro}\n\n# {profiles}\nprofile = \"recommended\"\n\n# {ignored}\n\
+            ignored_settings = \"warn\"\n\n# {levels}\n[modules]\n\
             {modules}\n# {exceptions}\n# [[exceptions]]\n# in = \"examples/**\"\n\
             # rule = \"stardome:traps/swallowed-error\"\n# action = \"off\"\n"
         )
@@ -1260,6 +1286,9 @@ impl Lang {
                 "(in a file that Git ignores since this change: it counts as new)",
             ));
         }
+        if notice.origin == Origin::Ignored && notice.blocks() {
+            details.push(self.blocked_by_setting());
+        }
         details.extend(notice.dismissal.as_ref().and_then(|dismissal| match dismissal.state {
             State::Applied => None,
             State::Expired => {
@@ -1273,21 +1302,45 @@ impl Lang {
         details
     }
 
-    pub(crate) fn ignored(self, now: bool) -> &'static str {
-        match now {
+    fn blocked_by_setting(self) -> &'static str {
+        self.pick(
+            "Bloquea porque nadie lo ha aceptado y stardome.toml tiene ignored_settings = \
+            \"block\". Acéptalo con «stardome ignore» y lleva el descarte a la rama base, o \
+            quítalo del archivo.",
+            "It blocks because nobody has accepted it and stardome.toml has ignored_settings = \
+            \"block\". Accept it with \"stardome ignore\" and take the dismissal to the base \
+            branch, or remove it from the file.",
+        )
+    }
+
+    pub(crate) fn ignored(self, notice: &Notice) -> &'static str {
+        match notice.origin == Origin::NowIgnored {
+            _ if notice.origin == Origin::Ignored && notice.blocks() => self.blocked_by_setting(),
             true => self.pick(
                 "Está en un archivo que Git ignora desde este cambio: cuenta como nuevo.",
                 "It is in a file that Git ignores since this change: it counts as new.",
             ),
             false => self.pick(
-                "Está en un archivo que Git ignora: no se sabe si es nuevo, así que no bloquea.",
-                "It is in a file that Git ignores: there is no way to know if it is new, so it \
-                does not block.",
+                "Está en un archivo que Git ignora: no se sabe si es nuevo. No bloquea.",
+                "It is in a file that Git ignores: there is no way to know if it is new. It does \
+                not block.",
             ),
         }
     }
 
-    pub(crate) fn ignored_title(self, count: usize) -> String {
+    pub(crate) fn ignored_title(self, count: usize, blocking: usize) -> String {
+        if blocking > 0 {
+            return self.pick(
+                format!(
+                    "En archivos que Git ignora ({count}, bloqueos: {blocking}). No se sabe si es \
+                    nuevo:"
+                ),
+                format!(
+                    "In files that Git ignores ({count}, blocking: {blocking}). There is no way to \
+                    know if it is new:"
+                ),
+            );
+        }
         self.pick(
             format!(
                 "En archivos que Git ignora ({count}). No se sabe si es nuevo, así que no bloquea:"

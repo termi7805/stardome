@@ -176,6 +176,7 @@ pub fn review(
                 let Finding { rule, location, .. } = &notice.finding;
                 let treatment = settings.treatment(&notice.module, rule, &location.path);
                 notice.blocks_from = match treatment {
+                    _ if origin == Origin::Ignored && !settings.ignored_block => None,
                     Treatment::BlockFrom(severity) => Some(severity),
                     Treatment::Off | Treatment::Warn => None,
                 };

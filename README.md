@@ -47,7 +47,7 @@ These do not count as changes:
 ### Settings that Git ignores
 The permissions you grant to an agent over time usually end up in an ignored file, such as `.claude/settings.local.json`. Stardome reviews those files too, both with `--changes` and in the whole project. Since Git does not keep their previous version, there is no way to know when each thing was added:
 
-- **Normally,** everything in them is shown in every review, in a section of its own, and **does not block**. What you have already checked can be [dismissed](#dismissals). High findings are always listed in full.
+- **Normally,** everything in them is shown in every review, in a section of its own, and **does not block**. What you have already checked can be [dismissed](#dismissals). High findings are always listed in full. A project can [make the rest block](#block-what-nobody-has-accepted).
 - **If the file is ignored since this change** (because a `.gitignore` changes, or because Git used to track it), it counts as new and can block. If Git has a previous version, it is compared with that one.
 
 In SARIF, these findings carry `ignored: true` in `properties`, and the message explains it.
@@ -98,6 +98,15 @@ In `[modules]`, each module can override the profile with `"block"`, `"warn"` or
 - `module`: instead of `rule`, a whole module inside `in`. With neither of them, the exception applies to every module.
 
 If several match, the last one wins. The result says how many findings were turned off.
+
+### Block what nobody has accepted
+```toml
+ignored_settings = "block"
+```
+
+With this, agent permissions [in files that Git ignores](#settings-that-git-ignores) block too, with the severity that the profile asks for, until someone [dismisses them](#dismissals) or removes them. An expired dismissal blocks again. It goes at the top of the file, before `[modules]`.
+
+The default is `"warn"`: they are shown and do not block. Think about it before turning it on in a team, because each person has their own file and all of them have to be accepted in the base branch. A permission that seems to hold a key [cannot be dismissed](#what-is-not-saved): it has to be removed from the file.
 
 ### Which settings are used
 **The ones in the base branch**, in its latest commit. That way, whoever makes the change cannot relax their own review. The result always says which settings were used.
@@ -287,7 +296,7 @@ Hidden text is shown with its code, such as `[U+202E]`, and is not decoded: an a
 Settings with mistakes, with repeated keys, over 1 MiB or that are a link are listed under "Not reviewed".
 
 ### What `stardome:agents` misses
-- A new permission in a file that Git already ignored is shown, but it does not block and cannot be told apart from the ones that were there.
+- A new permission in a file that Git already ignored is shown, but it does not block, unless [the project asks for it](#block-what-nobody-has-accepted), and cannot be told apart from the ones that were there.
 - Settings inside another folder that is ignored as a whole, such as `node_modules/x/.claude/`, or `tools/.claude/` if `tools` is ignored.
 - In ignored files, the fact that there are instructions or hook programs: only what they allow and hidden text are reported. The programs of skills are not read.
 - Harmful instructions written in plain sight: it reports that the file has changed, not what it says.
