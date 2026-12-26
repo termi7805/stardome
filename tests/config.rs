@@ -493,6 +493,7 @@ fn init_creates_the_file_once() {
         text.contains("# \"stardome:traps\" = ") && text.contains("# \"stardome:agents\" = "),
         "{text}"
     );
+    assert!(text.contains("\nignored_settings = \"warn\"\n"), "{text}");
     assert_eq!(changes(&project), ["stardome.toml configuration/changed:1"]);
     project.write(FILE, "mine");
     let answer = order(&project, &["init"]);

@@ -73,6 +73,7 @@ pub struct Exception {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub profile: Profile,
+    pub ignored_block: bool,
     modules: BTreeMap<String, Action>,
     exceptions: Vec<Exception>,
 }
@@ -93,6 +94,7 @@ pub enum Wrong {
     Kind(String),
     Profile(String),
     Action(String),
+    Ignored(String),
     Module(String),
     Rule(String),
     Pattern(String),
@@ -135,6 +137,7 @@ pub struct Applied {
 
 pub enum Lowered {
     Threshold,
+    Ignored,
     Module(String, Action),
     Added(Exception),
     Removed(Exception),
@@ -258,6 +261,9 @@ impl Settings {
         if new.threshold() > self.threshold() {
             lowered.push(Lowered::Threshold);
         }
+        if self.ignored_block && !new.ignored_block {
+            lowered.push(Lowered::Ignored);
+        }
         let names: BTreeSet<_> =
             MODULES.into_iter().chain(modules.iter().map(|module| module.name())).collect();
         for name in names {
@@ -377,6 +383,14 @@ impl Reader<'_> {
                 ("profile", _) => {
                     settings.profile = self.profile(value).unwrap_or_default();
                 }
+                ("ignored_settings", written) => match written.as_str() {
+                    Some("block") => settings.ignored_block = true,
+                    Some("warn") => {}
+                    _ => {
+                        let shown = self.shown(value);
+                        self.wrong.push((value.span().start, Wrong::Ignored(shown)));
+                    }
+                },
                 ("modules", DeValue::Table(table)) => settings.modules = self.levels(table),
                 ("exceptions", DeValue::Array(items)) => {
                     settings.exceptions =
@@ -605,6 +619,8 @@ mod tests {
             ("profile = \"hard\"", 1, Wrong::Profile("hard".into())),
             ("\nprofile = 3", 2, Wrong::Profile("3".into())),
             ("\n\nmodule = 1", 3, Wrong::Key("module".into())),
+            ("\nignored_settings = \"off\"", 2, Wrong::Ignored("off".into())),
+            ("ignored_settings = true", 1, Wrong::Ignored("true".into())),
             ("modules = 1", 1, Wrong::Kind("modules".into())),
             ("[modules]\n\"stardome:traps\" = false", 2, Wrong::Action("false".into())),
             ("[modules]\ntrap = \"off\"", 2, Wrong::Module("trap".into())),
@@ -722,6 +738,10 @@ mod tests {
             ("", "profile = \"strict\"", false),
             ("profile = \"strict\"", "", true),
             ("", "profile = \"basic\"", true),
+            ("", "ignored_settings = \"block\"", false),
+            ("ignored_settings = \"block\"", "ignored_settings = \"warn\"", true),
+            ("ignored_settings = \"block\"", "", true),
+            ("ignored_settings = \"warn\"", "", false),
             ("", "[modules]\n\"stardome:traps\" = \"block\"", false),
             ("", "[modules]\n\"stardome:traps\" = \"warn\"", true),
             (

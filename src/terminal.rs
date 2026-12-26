@@ -40,9 +40,11 @@ pub fn render(outcome: &Outcome, lang: Lang, color: bool) -> String {
         let _ = writeln!(text, "  id: {}\n", &notice.fingerprint[..SHORT]);
     }
     if !ignored.is_empty() {
-        ignored.sort_by_key(|notice| Reverse(notice.finding.severity));
-        let _ = writeln!(text, "{}", lang.ignored_title(ignored.len()));
-        let serious = ignored.partition_point(|notice| notice.finding.severity == Severity::High);
+        ignored.sort_by_key(|notice| Reverse((notice.blocks(), notice.finding.severity)));
+        let blocking = ignored.iter().filter(|notice| notice.blocks()).count();
+        let _ = writeln!(text, "{}", lang.ignored_title(ignored.len(), blocking));
+        let is_serious = |one: &&&Notice| one.blocks() || one.finding.severity == Severity::High;
+        let serious = ignored.iter().filter(is_serious).count();
         let listed = ignored.len().min(serious.max(LISTED));
         for notice in &ignored[..listed] {
             let (finding, place) = (&notice.finding, place(notice));
