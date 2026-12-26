@@ -1,3 +1,5 @@
+<img src="docs/logo/stardome.svg" width="96" alt="">
+
 # Stardome
 
 Security review for changes made by coding agents: local, without AI and split into modules.
