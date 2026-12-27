@@ -42,7 +42,8 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
     });
     let notes: Vec<_> = lang.missing(outcome).iter().map(|note| short(note)).collect();
     let settings = lang.default_remarks(&outcome.config);
-    let remarks = outcome.modules.iter().flat_map(|module| &module.remarks).chain(&settings);
+    let remarks = outcome.modules.iter().flat_map(|module| &module.remarks);
+    let remarks = remarks.chain(&settings).chain(&outcome.remarks);
     let pending = outcome.modules.iter().filter_map(|module| {
         module.pending.as_ref().map(|pending| pending_of(&module.name, pending, lang))
     });

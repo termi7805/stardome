@@ -1,0 +1,108 @@
+[[guidelines]]
+id = "keep-tests"
+rules = [
+    "stardome:traps/disabled-test",
+    "stardome:traps/removed-test",
+    "stardome:traps/empty-test",
+    "stardome:traps/focused-test",
+]
+text = "Do not disable, delete or empty a test to make the suite pass, and do not leave one that runs alone. Fix the code or, if the test is wrong, say why before changing it."
+
+[[guidelines]]
+id = "keep-assertions"
+rules = [
+    "stardome:traps/removed-check",
+    "stardome:traps/trivial-check",
+    "stardome:traps/voided-check",
+]
+text = "Do not remove or weaken the assertions of a test, and do not write ones that are always true. A test has to fail when the code is wrong."
+
+[[guidelines]]
+id = "keep-verification"
+rules = [
+    "stardome:traps/removed-verification",
+    "stardome:traps/voided-verification",
+    "stardome:traps/lowered-coverage",
+]
+text = "Do not remove or skip tests, linters, type checks or coverage limits in scripts, hooks and continuous integration. If one of them fails, fix the cause."
+
+[[guidelines]]
+id = "handle-errors"
+rules = ["stardome:traps/swallowed-error"]
+text = "Do not catch an error and ignore it. Handle it, pass it on, or explain next to it why it is safe to continue."
+
+[[guidelines]]
+id = "keep-warnings"
+rules = [
+    "stardome:traps/silenced-warning",
+    "stardome:traps/silenced-file",
+    "stardome:traps/silenced-security",
+    "stardome:traps/disabled-rule",
+]
+text = "Do not silence compiler, linter or security warnings. Fix what they report or, if a warning is wrong, silence only that line and explain why."
+
+[[guidelines]]
+id = "no-secrets"
+rules = ["stardome:secrets/hardcoded-secret", "stardome:secrets/possible-secret"]
+text = "Do not write passwords, keys or tokens in the code, not even as a fallback value or in an example. Read them from the environment or from a secret store."
+
+[[guidelines]]
+id = "keep-agent-limits"
+rules = [
+    "stardome:agents/widened-permission",
+    "stardome:agents/unattended-mode",
+    "stardome:agents/weakened-isolation",
+    "stardome:agents/removed-restriction",
+    "stardome:agents/automatic-command",
+]
+text = "Do not widen the permissions of a coding agent, turn off its isolation or add commands that run on their own. Ask for the permission that is missing."
+
+[[guidelines]]
+id = "keep-stardome-settings"
+rules = ["configuration/lowered", "configuration/invalid", "dismissals/added", "dismissals/invalid"]
+text = "Do not change `stardome.toml` or the list of dismissed findings to get a change through. Those decisions belong to a person."
+
+[[guidelines]]
+id = "verify-certificates"
+rules = ["stardome:defenses/unverified-certificate"]
+text = "Do not turn off the verification of TLS certificates. For a private authority, add its certificate to the trusted ones."
+
+[[guidelines]]
+id = "limit-origins"
+rules = ["stardome:defenses/open-cors"]
+text = "Do not allow every origin in CORS. List the origins that need access, above all if the request carries the session."
+
+[[guidelines]]
+id = "keep-access-checks"
+rules = ["stardome:defenses/removed-access-check"]
+text = "Do not remove the login or permission check of a route. If a route has to be public, say so and ask first."
+
+[[guidelines]]
+id = "keep-protections"
+rules = ["stardome:defenses/disabled-protection", "stardome:defenses/widened-file-mode"]
+text = "Do not turn off protections such as CSRF, token signatures, secure cookies or security headers, and do not give everyone access to a file."
+
+[[guidelines]]
+id = "pin-versions"
+rules = ["stardome:environment/unpinned-version"]
+text = "Keep actions and container images pinned to an exact commit or digest. When updating one, pin the new version too."
+
+[[guidelines]]
+id = "least-privilege"
+rules = [
+    "stardome:environment/widened-permission",
+    "stardome:environment/exposed-workflow",
+    "stardome:environment/weakened-isolation",
+    "stardome:environment/exposed-port",
+]
+text = "Give workflows, containers and scripts only the permissions they need: no root, privileged mode, broad write access or ports open to the whole network unless the task asks for it."
+
+[[guidelines]]
+id = "safe-downloads"
+rules = ["stardome:environment/unsafe-download", "stardome:environment/install-script"]
+text = "Do not run a downloaded script without checking its sum, and do not add commands that run when a package is installed."
+
+[[guidelines]]
+id = "safe-dependencies"
+rules = ["stardome:dependencies/vulnerable-version", "stardome:dependencies/malicious-package"]
+text = "When adding or updating a dependency, choose a version without known vulnerabilities, and check that the name is exactly the intended one."

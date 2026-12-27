@@ -408,7 +408,7 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs())
 }
 
-fn data_folder() -> Option<PathBuf> {
+pub fn data_folder() -> Option<PathBuf> {
     let home = || env::home_dir().filter(|home| home.is_absolute());
     let set = |name| env::var_os(name).map(PathBuf::from).filter(|folder| folder.is_absolute());
     let data = if cfg!(windows) {

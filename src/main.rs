@@ -16,7 +16,11 @@ fn main() -> ExitCode {
         env::args_os().skip(1),
         &folder,
         &stardome::modules(lang),
-        &Limits { defaults: stardome::defaults_place(), ..Limits::default() },
+        &Limits {
+            defaults: stardome::defaults_place(),
+            history: stardome::history_place(),
+            ..Limits::default()
+        },
         &mut console,
     ))
 }

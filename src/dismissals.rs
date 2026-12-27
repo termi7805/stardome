@@ -483,7 +483,7 @@ pub fn date(text: &str) -> Result<Date, Problem> {
     if date < today() { Err(Problem::PastDate(date)) } else { Ok(date) }
 }
 
-fn today() -> Date {
+pub fn today() -> Date {
     let last = Date { year: u16::MAX, month: 12, day: 31 };
     let elapsed = SystemTime::now().duration_since(UNIX_EPOCH);
     elapsed.map_or(last, |elapsed| day(elapsed.as_secs() / 86400))

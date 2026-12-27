@@ -223,6 +223,17 @@ They are one more module, `rules`, that only exists if the project has any. It i
 - **What it looks for is the `detail` of the finding.** A dismissal was about that, and stops counting if it changes.
 - **Only in projects.** In the default settings of a person, their findings would not be explained by anything in the repository.
 
+## How the history works
+What is kept and how it counts is in the [README](../README.md#history-and-guidelines). This is the reason for it.
+
+- **Off until it is turned on.** A review leaves nothing on the computer unless the person asks. The switch is a file in the folder of the history and not a setting of `stardome.toml`: a project must not be able to turn it on or off, and an older Stardome would refuse default settings with a key it does not know.
+- **It counts per rule and branch, not per finding.** Telling findings apart needs a fingerprint of the line, and that lets someone check whether they guessed a short password, also after the secret is gone from the repository. With only the number of findings of each rule, there is nothing to check. In exchange, one that is fixed at the same time as another appears is not noticed: it counts less, never more.
+- **What was seen is only forgotten after a complete review with the same base.** Otherwise a module that failed, or another `--base`, would make everything count again.
+- **What repeats is measured in changes.** Forty ignored errors in one change are one occasion, not forty.
+- **How many changes were reviewed is kept too.** Without it, an agent that works more would seem worse.
+- **One file per project,** written whole under a lock and put in place at once. A damaged file, or one from a newer version, is never overwritten.
+- **No AI writes guidelines when they are used.** They are in `data/guidelines.toml`, reviewed like the code, and each rule is in one at most.
+
 ## Security of the tool itself
 - It reviews code that may be hostile: it does not build it, does not run it and does not trust the settings that the change brings.
 - It reads the repository with basic `git` commands, which do not run filters or diff programs, and overrides whatever its configuration could launch. Stardome reads the files itself, without following links.
@@ -232,7 +243,7 @@ They are one more module, `rules`, that only exists if the project has any. It i
 - An incomplete review counts as incomplete, not as clean.
 
 ## With Stardust
-Stardome detects. [Stardust](https://github.com/termi7805/project-stardust/issues/117) knows which agent made each change, shows the findings next to the line, asks for the fixes and repeats the review. With the history, it suggests guidelines so that the agent does not repeat the failure.
+Stardome detects. [Stardust](https://github.com/termi7805/project-stardust/issues/117) knows which agent made each change, shows the findings next to the line, asks for the fixes and repeats the review. With the [history](#how-the-history-works) that Stardome keeps, it shows which failures repeat and lets the person accept guidelines.
 
 Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust only runs it and shows its [short result](../README.md#using-it-from-another-program) next to the code, so it stays light. Stardust works the same without Stardome, and Stardome does not depend on Stardust.
 
@@ -242,6 +253,7 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 - Whoever can write in `.git` can move the base branch or hide new files with `.git/info/exclude`; if they are agent settings, they are shown but do not block. To avoid the first, give the commit with `--base`.
 - Whoever can write in the configuration folder can change the default settings. Every review says what they lower. A repository that holds that folder, such as one with the personal settings of a computer, does not get a finding for it.
 - Whoever can write in the data folder of Stardome can change the vulnerability data together with its written sum and date. That sum tells damage, not deceit. OSV-Scanner itself cannot be changed that way: its sum is inside Stardome.
+- Whoever can write in the data folder can also change the history, and accept guidelines. Nothing in the project can.
 - On Windows, the project configuration can make Git open a network path. This is unsolved.
 - A module of your own that you have approved is code that runs on your computer. The isolation depends on the system.
 

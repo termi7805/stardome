@@ -11,6 +11,7 @@ use crate::content::{RepoPath, Side};
 use crate::dependencies::{ECOSYSTEMS, toolbox};
 use crate::dismissals::{self, Dismissal, Entry, State};
 use crate::findings::{Notice, Origin};
+use crate::history;
 use crate::module::{Failure, Severity};
 use crate::outcome::{Outcome, Verdict};
 use crate::secrets;
@@ -71,6 +72,15 @@ pub enum Problem {
     NoEcosystem,
     Download(toolbox::Trouble),
     NotRemoved(toolbox::Trouble),
+    History(history::Trouble),
+    NoProject(String),
+    UnknownGuideline { asked: String, known: Vec<String> },
+    UnknownInstructions { asked: String, known: &'static [&'static str] },
+    NotSuggested(String),
+    AlreadyAccepted(String),
+    NotAccepted(String),
+    OldCode,
+    Instructions(history::Obstacle),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -122,6 +132,10 @@ Uso:
   stardome settings                       muestra la configuración y los descartes, en JSON
   stardome set <ajuste> <valor>           cambia stardome.toml, sin tocar lo demás;
                                           con default, sigue lo que tengas por defecto
+  stardome history [on|off|delete]        muestra, enciende, apaga o borra el historial de
+                                          fallos, que se queda en este equipo
+  stardome guidelines                     sugiere pautas para lo que más se repite; con
+                                          accept, reject o remove, decide sobre una
 
 Opciones:
   --format <formato>      text (si no se indica), sarif o summary (JSON breve);
@@ -160,6 +174,10 @@ Usage:
   stardome settings                       shows the settings and dismissals, in JSON
   stardome set <setting> <value>          changes stardome.toml and leaves the rest;
                                           with default, it follows your default settings
+  stardome history [on|off|delete]        shows, turns on or off, or deletes the history of
+                                          failures, which stays on this computer
+  stardome guidelines                     suggests guidelines for what repeats most; with
+                                          accept, reject or remove, decides about one
 
 Options:
   --format <format>       text (by default), sarif or summary (short JSON);
@@ -546,6 +564,56 @@ impl Lang {
                     format!("the file could not be changed: {detail}"),
                 )
             }
+            Problem::History(trouble) => self.history_trouble(trouble),
+            Problem::Instructions(obstacle) => self.obstacle(obstacle),
+            Problem::NoProject(id) => {
+                let id = clean::text(id);
+                self.pick(
+                    format!("no hay historial del proyecto «{id}»."),
+                    format!("there is no history of the project \"{id}\"."),
+                )
+            }
+            Problem::UnknownGuideline { asked, known } => {
+                let (asked, known) = (clean::text(asked), known.join("\n  "));
+                self.pick(
+                    format!("no existe la pauta «{asked}». Las que hay son:\n  {known}"),
+                    format!("there is no \"{asked}\" guideline. There are:\n  {known}"),
+                )
+            }
+            Problem::UnknownInstructions { asked, known } => {
+                let (asked, known) = (clean::text(asked), known.join(", "));
+                self.pick(
+                    format!("las pautas no se escriben en «{asked}». Elige entre {known}."),
+                    format!("guidelines are not written in \"{asked}\". Choose from {known}."),
+                )
+            }
+            Problem::NotSuggested(id) => self.pick(
+                format!("la pauta {id} no está sugerida: su fallo no se ha repetido bastante."),
+                format!(
+                    "the {id} guideline is not suggested: its failure has not repeated enough."
+                ),
+            ),
+            Problem::AlreadyAccepted(id) => self.pick(
+                format!(
+                    "la pauta {id} está aceptada. Quítala con «stardome guidelines remove {id}»."
+                ),
+                format!(
+                    "the {id} guideline is accepted. Remove it with \"stardome guidelines remove \
+                    {id}\"."
+                ),
+            ),
+            Problem::NotAccepted(id) => self.pick(
+                format!("la pauta {id} no está aceptada ni escrita en los archivos."),
+                format!("the {id} guideline is neither accepted nor written in the files."),
+            ),
+            Problem::OldCode => self
+                .pick(
+                    "ese código no es el de lo que se escribiría ahora. Míralo otra vez sin \
+                     --confirm.",
+                    "that code is not the one for what would be written now. Look at it again \
+                     without --confirm.",
+                )
+                .to_string(),
             Problem::UnknownEcosystem(asked) => {
                 let (asked, known) = (clean::text(asked), ECOSYSTEMS.join(", "));
                 self.pick(

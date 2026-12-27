@@ -58,6 +58,7 @@ pub struct Outcome {
     pub modules: Vec<ModuleState>,
     pub notices: Vec<Notice>,
     pub unreviewed: BTreeSet<Unreviewed>,
+    pub remarks: Vec<String>,
 }
 
 impl Outcome {
@@ -260,5 +261,6 @@ pub fn review(
         modules: states,
         notices,
         unreviewed,
+        remarks: Vec::new(),
     }
 }
