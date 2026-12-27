@@ -273,6 +273,10 @@ import ctypes
 libc = ctypes.CDLL(None, use_errno=True)
 if libc.syscall(250, 0, -3, 0, 0, 0) != -1 or ctypes.get_errno() != 1: seen.append("keys")
 if libc.unshare(0x10000000) == 0: seen.append("user namespace")
+for fd in range(3, 64):
+    try:
+        os.fstat(fd); seen.append("fd %d %s" % (fd, os.readlink("/proc/self/fd/%d" % fd)))
+    except OSError: pass
 open("/tmp/x", "w").write("x")
 tell([result("a.js", "seen: " + ", ".join(seen))])
 "#,
@@ -294,6 +298,10 @@ fn with_network_the_computer_and_its_neighbours_stay_out_of_reach() {
 import socket
 names = [name for _, name in socket.if_nameindex()]
 seen = [] if "red0" in names else ["no network"]
+for fd in range(3, 64):
+    try:
+        os.fstat(fd); seen.append("fd %d %s" % (fd, os.readlink("/proc/self/fd/%d" % fd)))
+    except OSError: pass
 for host in ["127.0.0.1", "192.0.2.2", "10.0.0.1", "192.168.1.1", "169.254.169.254"]:
     try:
         socket.create_connection((host, {port}), 1); seen.append("connected " + host)
