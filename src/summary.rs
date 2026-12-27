@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use crate::clean;
-use crate::content::Side;
+use crate::content::{RepoPath, Side};
+use crate::earlier::Compared;
 use crate::findings::Notice;
 use crate::module::Severity;
 use crate::outcome::{Outcome, Pending, Verdict};
@@ -22,7 +23,7 @@ struct Group<'a> {
     notices: Vec<&'a Notice>,
 }
 
-pub fn render(outcome: &Outcome, lang: Lang) -> String {
+pub fn render(outcome: &Outcome, compared: Option<&Compared>, lang: Lang) -> String {
     let mut groups: Vec<Group> = Vec::new();
     let mut known = HashMap::new();
     for notice in outcome.relevant() {
@@ -48,20 +49,23 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
         module.pending.as_ref().map(|pending| pending_of(&module.name, pending, lang))
     });
     let verdict = outcome.verdict();
-    let summary = json!({
+    let mut summary = json!({
         "format": FORMAT,
         "version": env!("CARGO_PKG_VERSION"),
         "verdict": name(verdict),
         "complete": outcome.is_complete(),
         "base": outcome.base.as_ref().map(|base| &base.commit),
         "title": lang.result(outcome),
-        "findings": groups.iter().take(MOST_FINDINGS).map(|group| finding(group, lang)).collect::<Vec<_>>(),
+        "findings": groups.iter().take(MOST_FINDINGS).map(|group| finding(group, compared, lang)).collect::<Vec<_>>(),
         "moreFindings": groups.len().saturating_sub(MOST_FINDINGS),
         "notes": notes.iter().take(MOST_NOTES).collect::<Vec<_>>(),
         "pending": pending.collect::<Vec<_>>(),
         "remarks": remarks.map(|one| short(one)).collect::<Vec<_>>(),
         "moreNotes": notes.len().saturating_sub(MOST_NOTES),
     });
+    if let Some(compared) = compared {
+        summary["earlier"] = compared.told(lang);
+    }
     format!("{summary}\n")
 }
 
@@ -85,28 +89,44 @@ pub fn name(verdict: Verdict) -> &'static str {
     }
 }
 
-fn finding(Group { text, fix, notices }: &Group, lang: Lang) -> Value {
+pub fn id_of(notice: &Notice) -> &str {
+    &notice.fingerprint[..SHORT]
+}
+
+pub fn shown(path: &RepoPath) -> String {
+    short(&path.shown())
+}
+
+pub fn severity(severity: Severity) -> &'static str {
+    match severity {
+        Severity::High => "high",
+        Severity::Medium => "medium",
+        Severity::Low => "low",
+    }
+}
+
+fn finding(Group { text, fix, notices }: &Group, compared: Option<&Compared>, lang: Lang) -> Value {
     let first = notices[0];
     let place = |notice: &&Notice| {
         let location = &notice.finding.location;
-        json!({
-            "id": &notice.fingerprint[..SHORT],
-            "path": short(&location.path.shown()),
+        let mut told = json!({
+            "id": id_of(notice),
+            "path": shown(&location.path),
             "line": notice.place.map(|place| place.start.0),
             "column": notice.place.map(|place| place.start.1),
             "endLine": notice.place.map(|place| place.end.0),
             "endColumn": notice.place.map(|place| place.end.1),
             "removed": location.side == Side::Before,
-        })
+        });
+        if let Some(compared) = compared {
+            told["earlier"] = compared.knows(notice).into();
+        }
+        told
     };
     json!({
         "rule": short(&first.finding.rule),
         "name": lang.short_name(&first.finding.rule),
-        "severity": match first.finding.severity {
-            Severity::High => "high",
-            Severity::Medium => "medium",
-            Severity::Low => "low",
-        },
+        "severity": severity(first.finding.severity),
         "blocks": first.blocks(),
         "text": text,
         "fix": sentence(fix),
@@ -120,7 +140,7 @@ fn sentence(text: &str) -> String {
     letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
-fn short(text: &str) -> String {
+pub fn short(text: &str) -> String {
     let text = clean::text(text);
     match text.char_indices().nth(LONGEST) {
         Some((end, _)) => format!("{}…", &text[..end]),
