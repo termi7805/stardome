@@ -109,6 +109,13 @@ impl Repo {
         Ok(self.git(&["symbolic-ref", "--quiet", name])?.single())
     }
 
+    pub fn shared(&self) -> Result<PathBuf, Problem> {
+        let output = self.git(&["rev-parse", "--git-common-dir"])?.required()?;
+        let folder = output.single().ok_or_else(unexpected)?;
+        let failed = |error: std::io::Error| Problem::Git(error.to_string());
+        self.root.join(folder).canonicalize().map_err(failed)
+    }
+
     pub fn common(&self, one: &str, other: &str) -> Result<Option<String>, Problem> {
         Ok(self.git(&["merge-base", one, other])?.single())
     }

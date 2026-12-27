@@ -8,6 +8,7 @@ mod dismissals;
 mod environment;
 mod findings;
 mod git;
+mod history;
 mod ignored;
 mod manage;
 mod module;
@@ -34,6 +35,7 @@ use std::time::Duration;
 
 pub use config::personal::place as defaults_place;
 pub use content::{Change, File, Hunk, RepoPath, Side, Version};
+pub use history::place as history_place;
 pub use module::{Finding, Location, Module, Report, Severity, silence_module_panics};
 pub use outcome::Verdict;
 
@@ -42,6 +44,7 @@ use config::rules::Rule;
 use dismissals::Entry;
 use findings::Notice;
 use git::Repo;
+use history::{Author, Step, Which};
 use outcome::Outcome;
 use scope::Request;
 use texts::{Lang, Problem};
@@ -67,6 +70,7 @@ pub struct Limits {
     pub module: Duration,
     pub git: Duration,
     pub defaults: Option<PathBuf>,
+    pub history: Option<PathBuf>,
 }
 
 impl Default for Limits {
@@ -78,6 +82,7 @@ impl Default for Limits {
             module: Duration::from_secs(120),
             git: Duration::from_secs(120),
             defaults: None,
+            history: None,
         }
     }
 }
@@ -92,7 +97,7 @@ pub struct Console<'a> {
 enum Order {
     Help,
     Version,
-    Check { request: Request, format: Format },
+    Check { request: Request, format: Format, author: Author },
     Info,
     Licenses,
     Init,
@@ -105,6 +110,8 @@ enum Order {
     Settings { of_default: bool },
     Set { key: String, value: String, in_default: bool },
     Restore { finding: String, file: Option<String> },
+    History(history::Order),
+    Guidelines { step: Step, json: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -155,8 +162,22 @@ fn execute(
         Order::Version => (format!("stardome {}\n", env!("CARGO_PKG_VERSION")), 0),
         Order::Info => (info(modules), 0),
         Order::Licenses => (licenses(), 0),
-        Order::Check { request, format } => {
-            let outcome = examine(folder, &request, modules, limits, console)?;
+        Order::Check { request, format, author } => {
+            let mut outcome = examine(folder, &request, modules, limits, console)?;
+            match history::record(folder, &outcome, &author, limits) {
+                Ok(Some(project)) if format == Format::Text => {
+                    let count = history::suggested(&project);
+                    if count > 0 {
+                        let _ = writeln!(console.err, "{}", console.lang.suggestions(count));
+                    }
+                }
+                Ok(_) => {}
+                Err(problem) => {
+                    let why = console.lang.not_recorded(&console.lang.problem(&problem));
+                    let _ = writeln!(console.err, "{why}");
+                    outcome.remarks.push(why);
+                }
+            }
             let text = match format {
                 Format::Text => terminal::render(&outcome, console.lang, console.color),
                 Format::Sarif => sarif::render(&outcome, console.lang),
@@ -181,6 +202,10 @@ fn execute(
         }
         Order::Restore { finding, file } => {
             (manage::restore((&finding, file.as_deref()), folder, limits, console.lang)?, 0)
+        }
+        Order::History(order) => (history::run(&order, folder, limits, console.lang)?, 0),
+        Order::Guidelines { step, json } => {
+            (history::guidelines(&step, json, folder, limits, console.lang)?, 0)
         }
         Order::Explain(rule) => (explain(&rule, folder, modules, limits, console.lang)?, 0),
         Order::Test => try_rules(folder, modules, limits, console.lang)?,
@@ -283,6 +308,7 @@ fn info(modules: &[Arc<dyn Module>]) -> String {
         "summaryFormat": summary::FORMAT,
         "defaultSettings": true,
         "ownRules": true,
+        "historyFormat": history::FORMAT,
         "modules": modules.iter().map(|module| module.name()).collect::<Vec<_>>(),
     });
     format!("{info}\n")
@@ -363,6 +389,8 @@ enum Word {
     Restore,
     Tools,
     Download,
+    History,
+    Guidelines,
 }
 
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
@@ -375,6 +403,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
     let mut format = Format::Text;
     let (mut ecosystems, mut json, mut remove) = (Vec::new(), false, false);
     let mut default = false;
+    let (mut agent, mut model) = (None, None);
+    let (mut rest, mut files, mut all) = (Vec::new(), Vec::new(), false);
+    let (mut project, mut code) = (None, None);
     let text = |parser: &mut lexopt::Parser| {
         let value = parser.value().map_err(usage)?;
         Ok::<_, Problem>(value.to_string_lossy().into_owned())
@@ -384,6 +415,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
         let ignore = word == Some(Word::Ignore);
         let restore = word == Some(Word::Restore);
         let download = word == Some(Word::Download);
+        let history = word == Some(Word::History);
+        let guidelines = word == Some(Word::Guidelines);
         let takes_one = ignore || restore || matches!(word, Some(Word::Explain | Word::Set));
         match arg {
             Short('h') | Long("help") => return Ok(Order::Help),
@@ -402,11 +435,16 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
                     Some("restore") => Word::Restore,
                     Some("tools") => Word::Tools,
                     Some("download") => Word::Download,
+                    Some("history") => Word::History,
+                    Some("guidelines") => Word::Guidelines,
                     _ => return Err(usage(Value(value).unexpected())),
                 });
             }
             Value(value) if download => {
                 ecosystems.push(value.to_string_lossy().into_owned());
+            }
+            Value(value) if history && rest.is_empty() || guidelines && rest.len() < 2 => {
+                rest.push(value.to_string_lossy().into_owned());
             }
             Value(value) if takes_one && rule.is_none() => {
                 rule = Some(value.to_string_lossy().into_owned());
@@ -414,6 +452,12 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
             Value(new) if word == Some(Word::Set) && value.is_none() => {
                 value = Some(new.to_string_lossy().into_owned());
             }
+            Long("agent") if check => agent = Some(text(&mut parser)?),
+            Long("model") if check => model = Some(text(&mut parser)?),
+            Long("all") if history => all = true,
+            Long("project") if history => project = Some(text(&mut parser)?),
+            Long("file") if guidelines => files.push(text(&mut parser)?),
+            Long("confirm") if guidelines => code = Some(text(&mut parser)?),
             Long("changes") if check => changes = true,
             Long("reason") if ignore => reason = Some(text(&mut parser)?),
             Long("until") if ignore => until = Some(dismissals::date(&text(&mut parser)?)?),
@@ -430,7 +474,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
             }
             Long("default") if matches!(word, Some(Word::Settings | Word::Set)) => default = true,
             Long("remove") if download => remove = true,
-            Long("format") if download => {
+            Long("format") if download || history || guidelines => {
                 let value = text(&mut parser)?;
                 json = match &value[..] {
                     "json" => true,
@@ -441,7 +485,33 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
             other => return Err(usage(other.unexpected())),
         }
     }
+    let author = Author::new(agent.as_deref(), model.as_deref());
+    let which = match project {
+        _ if all => Which::All,
+        Some(id) => Which::One(id),
+        None => Which::Here,
+    };
+    let unexpected = |word: &str| Err(usage(Value(word.into()).unexpected()));
     match (word, changes, base) {
+        (Some(Word::History), ..) => Ok(Order::History(match rest.first().map(String::as_str) {
+            None => history::Order::Show { json, which },
+            Some("on") => history::Order::Turn(true),
+            Some("off") => history::Order::Turn(false),
+            Some("delete") => history::Order::Delete(which),
+            Some(other) => return unexpected(other),
+        })),
+        (Some(Word::Guidelines), ..) => {
+            let mut rest = rest.into_iter();
+            let (asked, id) = (rest.next(), rest.next().unwrap_or_default());
+            let step = match asked.as_deref() {
+                None => Step::List,
+                Some("accept") => Step::Accept { id, files, code },
+                Some("reject") => Step::Reject(id),
+                Some("remove") => Step::Remove(id),
+                Some(other) => return unexpected(other),
+            };
+            Ok(Order::Guidelines { step, json })
+        }
         (None, ..) => Ok(Order::Help),
         (Some(Word::Init), ..) => Ok(Order::Init),
         (Some(Word::Info), ..) => Ok(Order::Info),
@@ -469,10 +539,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
         }
         (Some(Word::Check), false, Some(_)) => Err(Problem::BaseWithoutChanges),
         (Some(Word::Check), false, None) => {
-            Ok(Order::Check { request: Request::Everything, format })
+            Ok(Order::Check { request: Request::Everything, format, author })
         }
         (Some(Word::Check), true, base) => {
-            Ok(Order::Check { request: Request::Changes { base }, format })
+            Ok(Order::Check { request: Request::Changes { base }, format, author })
         }
     }
 }
