@@ -30,6 +30,7 @@ stardome init             creates the settings
 stardome check            reviews the whole project
 stardome check --changes  reviews only what is new
 stardome explain <rule>   explains a finding
+stardome test             tries your own rules with their examples
 stardome ignore <id>      dismisses a finding, with a reason
 ```
 
@@ -165,7 +166,7 @@ STARDOME_DATA=<folder that has stardome/ inside> \
 ```
 
 ## Settings
-Profiles, modules and exceptions already work; they are in the [README](../README.md#settings). Your own rules and modules do not work yet: using them gives a clear error. The names in those two parts of the example are provisional.
+Profiles, modules, exceptions and [your own rules](../README.md#your-own-rules) already work; they are in the [README](../README.md#settings). Your own modules do not work yet: using them gives a clear error, and their names in the example are provisional.
 
 ```toml
 profile = "recommended"
@@ -180,7 +181,7 @@ command = "python3 security/review.py"
 
 [[rules]]
 id = "no-http"
-find = 'http://'
+text = "http://"
 in = "src/**"
 severity = "medium"
 message = "Use https for connections"
@@ -210,6 +211,17 @@ message = "Use https for connections"
 There are two ways to extend Stardome:
 - **Your own rules:** a text to look for and a message. They do not run code.
 - **Your own modules:** any program that receives the changes and returns SARIF. They need approval and run isolated.
+
+### How your own rules work
+They are one more module, `rules`, that only exists if the project has any. It is made in each review with the rules of the base branch, so everything else (what is new, levels, exceptions, dismissals and results) needs nothing special.
+
+- **`text` and `pattern` are two settings,** and not one that guesses. In a text such as `a.b(`, nobody has to know what is special in an expression.
+- **The expression cannot block the review.** `regex` has no look-around or backreferences, its size is limited, and the time limit is checked between matches. A rule that runs out of time leaves the review incomplete and gives its name.
+- **A mistake is never quiet.** The rules are read with the rest of the settings: with a mistake, nothing in the file is used and the review is incomplete. An expression that matches an empty text is a mistake too.
+- **An agent cannot loosen them.** Removing a rule, or changing what it looks for, when, where or to a lower severity, gives `configuration/lowered`, even if the new expression could be stricter: there is no way to know. Adding a rule, reaching more files or raising the severity does not.
+- **The message says that it comes from the project,** so that it does not pass for an explanation of Stardome. It is cleaned like any other text of the repository, and what was matched is not repeated in it, because it could be a secret.
+- **What it looks for is the `detail` of the finding.** A dismissal was about that, and stops counting if it changes.
+- **Only in projects.** In the default settings of a person, their findings would not be explained by anything in the repository.
 
 ## Security of the tool itself
 - It reviews code that may be hostile: it does not build it, does not run it and does not trust the settings that the change brings.

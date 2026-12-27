@@ -445,11 +445,11 @@ fn wrong_text(key: &str, text: &str) -> Option<Wrong> {
     }
 }
 
-fn severity(name: &str) -> Option<Severity> {
+pub fn severity(name: &str) -> Option<Severity> {
     [Severity::Low, Severity::Medium, Severity::High].into_iter().find(|one| level(*one) == name)
 }
 
-fn level(severity: Severity) -> &'static str {
+pub fn level(severity: Severity) -> &'static str {
     match severity {
         Severity::Low => "low",
         Severity::Medium => "medium",

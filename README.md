@@ -106,6 +106,7 @@ stardome check --format sarif           gives the result in SARIF 2.1.0
 stardome check --format summary         gives a short result in JSON, for other programs
 stardome init                           creates the settings, stardome.toml
 stardome explain <rule>                 explains a finding
+stardome test                           tries your own rules with their examples
 stardome info                           shows the version and the modules, in JSON
 stardome ignore <id> --reason <text>    dismisses a finding, with the reason
 stardome restore <fingerprint>          removes a dismissal
@@ -152,7 +153,7 @@ Stardome looks for the files of the [`stardome:agents`](#the-stardomeagents-modu
 | Code | Result |
 |---|---|
 | 0 | No findings, or findings that do not block |
-| 1 | Findings that block, even if the review is incomplete |
+| 1 | Findings that block, even if the review is incomplete. In `stardome test`, rules that fail |
 | 2 | It could not start or write the result |
 | 3 | Incomplete review |
 
@@ -200,7 +201,7 @@ To tell the two cases of 0 apart, SARIF has `clean`, `warnings`, `blocking` or `
 ```
 
 - **`severity`** is `high`, `medium` or `low`, and **`verdict`** is `clean`, `warnings`, `blocking` or `incomplete`.
-- **`name`** says the rule in a few words. It is `null` for rules of other modules.
+- **`name`** says the rule in a few words. For [your own rules](#your-own-rules) it comes from their `id`. It is `null` for rules of other modules.
 - **`line`**, **`column`**, **`endLine`** and **`endColumn`** mark the fragment. They start at 1, columns count characters and `endColumn` is the one after the last. They are `null` if the finding is about the whole file. With `removed`, they are the ones it had before the change.
 - **`notes`** says what could not be reviewed.
 - **`remarks`** says other things worth knowing, such as the date of the vulnerability data. They do not change the result.
@@ -211,6 +212,8 @@ To tell the two cases of 0 apart, SARIF has `clean`, `warnings`, `blocking` or `
 **To manage a project,** `stardome settings` gives the settings and dismissals of the folder in one line of JSON. `applied` says whether the base branch already has them, which is when they count. `stardome set` changes `profile`, `ignored_settings` or a module, and `default` leaves it without a value of its own, or all of them with `stardome set all default`. It refuses to touch a file with mistakes. `stardome restore` takes the `finding` of a dismissal, and `--file` if it is in several files.
 
 With `--default`, both work on your [default settings](#default-settings) from any folder, and the JSON has the same shape. `scope` says which of the two it is. Each value says where it comes from, in `profileFrom`, `ignoredSettingsFrom` and the `from` of each module: `project`, `default` or `builtin`. `followed` is the value it would have without one of its own, and `default` says which file has your default settings and whether it has mistakes. `defaultSettings` in `stardome info` says that this version knows about them.
+
+If the project has [its own rules](#your-own-rules), `modules` has one more, `rules`, that is set like the others. `ownRules` in `stardome info` says that this version knows about them.
 
 Exit codes are the same. With code 2 there is no result: the reason goes to standard error.
 
@@ -280,7 +283,7 @@ A project that sets one thing follows your default settings in the rest, also wh
 | macOS | `~/Library/Application Support/stardome/settings.toml` |
 | Windows | `%APPDATA%\stardome\settings.toml` |
 
-- **They have a profile, `ignored_settings` and modules.** Exceptions and dismissals only make sense in each project.
+- **They have a profile, `ignored_settings` and modules.** Exceptions, dismissals and your own rules only make sense in each project.
 - **They only count on your computer.** Another person, or a server, does not have them. What the whole team needs goes in `stardome.toml`.
 - **Asking for less is said in every review:** if your default settings ask for less than usual, and if a project asks for less than them.
 - **With mistakes, they are not used** and every review is incomplete until they are fixed.
@@ -293,7 +296,7 @@ Creating, editing or deleting `stardome.toml` gives a finding that cannot be tur
 
 | Rule | What it reports | Severity |
 |---|---|---|
-| `configuration/lowered` | The change may turn findings off or stop them from blocking, compared with what was there or with your default settings | High |
+| `configuration/lowered` | The change may turn findings off or stop them from blocking, compared with what was there or with your default settings. Removing or weakening one of [your own rules](#your-own-rules) counts too | High |
 | `configuration/invalid` | The change leaves the file with mistakes, or it is a link | High |
 | `configuration/changed` | The change does not lower anything | Low |
 
@@ -308,6 +311,92 @@ The file must be UTF-8 text of at most 64 KiB, and it cannot be a link.
 - A change that moves code to a folder with an exception takes it out of the review, as the exception asks.
 - Your default settings are outside the project: a change in them is not a finding. The result says which of their values are used.
 - `configuration/lowered` is cautious: it reports a new exception that does not block even if in practice it lowers nothing.
+
+## Your own rules
+A rule is a text to look for and the message to show. It needs no programming and never runs code. Rules go in `stardome.toml`:
+
+```toml
+[[rules]]
+id = "no-http"
+text = "http://"
+in = "src/**"
+message = "Use https for connections"
+```
+
+| Setting | What it is |
+|---|---|
+| `id` | Its name, with lowercase letters, numbers and hyphens. The rule is called `rules/no-http` everywhere else |
+| `text` or `pattern` | What to look for: a text as it is, or a [regular expression](https://docs.rs/regex/latest/regex/#syntax). Only one of them |
+| `message` | What to say, in one sentence |
+| `when` | `"added"` (by default), `"removed"` or `"missing"` |
+| `in` | A folder or file, or a list of them, written as in the exceptions. Without it, the whole project |
+| `severity` | `"low"`, `"medium"` (by default) or `"high"` |
+| `fix` | What to do about it |
+| `bad` and `good` | [Examples](#trying-them), a text or a list of them |
+
+**When it reports:**
+- **`added`:** the text appears in the new version. In `stardome check`, wherever it is.
+- **`removed`:** the change takes away the text that was there. Moving the same line, or changing it so that it still matches, is not removing it. It only makes sense with `--changes`.
+- **`missing`:** a file does not have the text. It is reported in its first line, once per file. A file that already lacked it before the change is not reported again.
+
+```toml
+[[rules]]
+id = "keep-login"
+pattern = '^\s*@login_required\b'
+when = "removed"
+in = ["app/views/**", "app/api/**"]
+severity = "high"
+message = "Every view asks for a login"
+fix = "Bring the decorator back, or explain why this view is public."
+
+[[rules]]
+id = "license-header"
+text = "SPDX-License-Identifier"
+when = "missing"
+in = "src/**/*.js"
+severity = "low"
+message = "Every source file says its license"
+```
+
+Write `pattern` between single quotes, so that TOML leaves the `\` alone. `^` and `$` are the start and the end of each line, and `(?i)` at the beginning ignores case. Look-around and backreferences do not exist: without them, the time to search does not explode.
+
+Their findings are like the rest: they have an `id` for [dismissals](#dismissals), and follow the profile. `rules = "warn"` in `[modules]` changes all of them, and an exception with `rule = "rules/no-http"`, only that one:
+
+```toml
+[[exceptions]]
+rule = "rules/no-http"
+in = "src/fixtures/**"
+action = "off"
+```
+
+As with the rest of the settings, [the rules of the base branch count](#which-settings-are-used). A new rule starts to work once it is there. Until then, `stardome test` is the way to try it. A dismissal stops counting if its rule starts to look for something else.
+
+### Trying them
+`stardome test` checks the rules in your folder with their own examples:
+
+```toml
+[[rules]]
+id = "no-http"
+text = "http://"
+message = "Use https for connections"
+bad = ["fetch('http://api.example')"]
+good = ["fetch('https://api.example')"]
+```
+
+```
+rules/no-http: right (examples: 2)
+
+Right: 1. Failing: 0. Without examples: 0.
+```
+
+The rule must report every text in `bad` and none in `good`. With `removed`, `bad` is a text that must not go away; with `missing`, a file that lacks what it needs. It ends with code 1 if a rule fails, and 2 if the file has a mistake. It does not look at `in`.
+
+### What your own rules miss
+- They look for text and do not understand code: a comment counts too. With `removed`, a line that is commented out still has the text if the pattern allows it.
+- With `removed`, an identical line added in another file of the change counts as the same one moved.
+- With `missing`, binary files and links are skipped.
+- `stardome.toml` itself is never looked at, because it has the texts of the rules.
+- Up to 100 rules, 1000 matches of each one per file and 20,000 in total. Beyond that, the review is incomplete.
 
 ## Dismissals
 When a finding is not a problem, dismiss it with a reason:

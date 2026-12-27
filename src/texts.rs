@@ -62,6 +62,7 @@ pub enum Problem {
     UnknownValue { asked: String, options: Vec<&'static str> },
     Settings(Vec<Mistake>),
     DefaultSettings(String, Vec<Mistake>),
+    Rules(Vec<Mistake>),
     NoDefaults,
     NotChanged(String, String),
     NotEditable(String),
@@ -110,6 +111,7 @@ Uso:
   stardome check --changes --base <ref>   elige con qué rama o commit comparar
   stardome init                           crea la configuración, stardome.toml
   stardome explain <regla>                explica un aviso
+  stardome test                           prueba tus reglas propias con sus ejemplos
   stardome info                           muestra la versión y los módulos, en JSON
   stardome download [ecosistema…]         descarga lo necesario para revisar dependencias
   stardome download --remove              borra todo lo que se descargó
@@ -133,7 +135,7 @@ Opciones:
 
 Códigos de salida:
   0   sin avisos, o con avisos que no bloquean
-  1   con avisos que bloquean
+  1   con avisos que bloquean; en test, con reglas que fallan
   2   no se ha podido empezar o escribir el resultado
   3   revisión incompleta
 ";
@@ -147,6 +149,7 @@ Usage:
   stardome check --changes --base <ref>   chooses the branch or commit to compare with
   stardome init                           creates the settings, stardome.toml
   stardome explain <rule>                 explains a finding
+  stardome test                           tries your own rules with their examples
   stardome info                           shows the version and the modules, in JSON
   stardome download [ecosystem…]          downloads what is needed to review dependencies
   stardome download --remove              deletes everything that was downloaded
@@ -170,7 +173,7 @@ Options:
 
 Exit codes:
   0   no findings, or findings that do not block
-  1   findings that block
+  1   findings that block; in test, rules that fail
   2   it could not start or write the result
   3   incomplete review
 ";
@@ -513,6 +516,13 @@ impl Lang {
                 self.pick(
                     format!("no se ha cambiado: hay que corregir antes el archivo.\n  {list}"),
                     format!("it was not changed: the file has to be fixed first.\n  {list}"),
+                )
+            }
+            Problem::Rules(mistakes) => {
+                let list = self.mistakes(config::FILE, mistakes).join("\n  ");
+                self.pick(
+                    format!("no se han probado: hay que corregir antes el archivo.\n  {list}"),
+                    format!("they were not tried: the file has to be fixed first.\n  {list}"),
                 )
             }
             Problem::NoDefaults => self
@@ -1180,12 +1190,7 @@ impl Lang {
                     settings",
                 )
                 .to_string(),
-            Wrong::OwnRules => self
-                .pick(
-                    "las reglas propias todavía no están disponibles",
-                    "your own rules are not available yet",
-                )
-                .to_string(),
+            Wrong::OwnRule(flaw) => self.wrong_rule(flaw),
             Wrong::OwnModule(name) => {
                 let name = clean::text(name);
                 self.pick(
@@ -1296,6 +1301,14 @@ impl Lang {
                     "the exceptions change their order, and the last one wins",
                 )
                 .to_string(),
+            Lowered::RuleGone(rule) => self.pick(
+                format!("ya no está la regla propia {rule}"),
+                format!("your own rule {rule} is gone"),
+            ),
+            Lowered::RuleWeaker(rule) => self.pick(
+                format!("la regla propia {rule} cambia lo que busca, dónde o su gravedad"),
+                format!("your own rule {rule} changes what it looks for, where or its severity"),
+            ),
         }
     }
 
@@ -1431,9 +1444,23 @@ impl Lang {
             ));
         }
         let start = start(intro);
+        let [rules, message] = self.pick(
+            [
+                "Reglas propias: un texto que buscar y el mensaje que enseñar. \
+                 «stardome test» las prueba.",
+                "Usa https en las conexiones",
+            ],
+            [
+                "Your own rules: a text to look for and a message to show. \"stardome test\" \
+                 tries them.",
+                "Use https for connections",
+            ],
+        );
         format!(
             "{start}\n# {exceptions}\n# [[exceptions]]\n# in = \"examples/**\"\n\
-            # rule = \"stardome:traps/swallowed-error\"\n# action = \"off\"\n"
+            # rule = \"stardome:traps/swallowed-error\"\n# action = \"off\"\n\n\
+            # {rules}\n# [[rules]]\n# id = \"no-http\"\n# text = \"http://\"\n\
+            # in = \"src/**\"\n# message = \"{message}\"\n"
         )
     }
 
@@ -2798,6 +2825,10 @@ impl Lang {
             "stardome:agents" => self.pick(
                 ["Agentes", "Más permisos, órdenes automáticas y texto oculto"],
                 ["Agents", "More permissions, automatic commands and hidden text"],
+            ),
+            config::rules::NAME => self.pick(
+                ["Reglas del proyecto", "Las que el proyecto escribe en su stardome.toml"],
+                ["Project rules", "The ones the project writes in its stardome.toml"],
             ),
             "stardome:dependencies" => self.pick(
                 ["Dependencias", "Paquetes con vulnerabilidades conocidas o maliciosos"],

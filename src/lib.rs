@@ -13,6 +13,7 @@ mod manage;
 mod module;
 mod outcome;
 mod programs;
+mod rules;
 mod sarif;
 mod scope;
 mod secrets;
@@ -36,6 +37,8 @@ pub use content::{Change, File, Hunk, RepoPath, Side, Version};
 pub use module::{Finding, Location, Module, Report, Severity, silence_module_panics};
 pub use outcome::Verdict;
 
+use config::Mistake;
+use config::rules::Rule;
 use dismissals::Entry;
 use findings::Notice;
 use git::Repo;
@@ -94,6 +97,7 @@ enum Order {
     Licenses,
     Init,
     Explain(String),
+    Test,
     Dismiss(Asked),
     Tools,
     Download { asked: Vec<String>, json: bool },
@@ -178,7 +182,8 @@ fn execute(
         Order::Restore { finding, file } => {
             (manage::restore((&finding, file.as_deref()), folder, limits, console.lang)?, 0)
         }
-        Order::Explain(rule) => (explain(&rule, modules, console.lang)?, 0),
+        Order::Explain(rule) => (explain(&rule, folder, modules, limits, console.lang)?, 0),
+        Order::Test => try_rules(folder, modules, limits, console.lang)?,
     };
     console
         .out
@@ -197,6 +202,7 @@ fn examine(
 ) -> Result<Outcome, Problem> {
     let collected = scope::collect(folder, request, modules, limits)?;
     let settings = &collected.config.settings;
+    let modules = &rules::with_own(modules, settings, console.lang)[..];
     let running: Vec<_> = modules.iter().filter(|one| settings.works(&***one)).collect();
     let files = collected.scope.files();
     let _ = writeln!(console.err, "{}", console.lang.progress(files, running.len()));
@@ -276,6 +282,7 @@ fn info(modules: &[Arc<dyn Module>]) -> String {
         "version": env!("CARGO_PKG_VERSION"),
         "summaryFormat": summary::FORMAT,
         "defaultSettings": true,
+        "ownRules": true,
         "modules": modules.iter().map(|module| module.name()).collect::<Vec<_>>(),
     });
     format!("{info}\n")
@@ -292,13 +299,52 @@ fn licenses() -> String {
     notices.join("\n\n")
 }
 
-fn explain(rule: &str, modules: &[Arc<dyn Module>], lang: Lang) -> Result<String, Problem> {
-    lang.explain(rule).ok_or_else(|| {
+fn try_rules(
+    folder: &Path,
+    modules: &[Arc<dyn Module>],
+    limits: &Limits,
+    lang: Lang,
+) -> Result<(String, u8), Problem> {
+    let repo = Repo::find(folder, limits.git)?;
+    let wrong = |what| Problem::Rules(vec![Mistake { line: None, what }]);
+    let text = scope::in_folder(&repo, limits, config::FILE, config::LARGEST).map_err(wrong)?;
+    let own = config::parse(&text.unwrap_or_default(), modules).map_err(Problem::Rules)?;
+    let (text, is_right) = rules::trial(own.rules(), lang);
+    Ok((text, u8::from(!is_right)))
+}
+
+fn own_rules(folder: &Path, modules: &[Arc<dyn Module>], limits: &Limits) -> Vec<Rule> {
+    let kept = Repo::find(folder, limits.git)
+        .and_then(|repo| scope::kept(&repo, limits, config::FILE, config::LARGEST));
+    let Ok(kept) = kept else { return Vec::new() };
+    let mut rules: Vec<Rule> = Vec::new();
+    for text in [kept.accepted, kept.folder].into_iter().filter_map(|text| text.ok().flatten()) {
+        let read = config::parse(&text, modules).unwrap_or_default();
+        let known = |rule: &&Rule| !rules.iter().any(|known| known.id == rule.id);
+        let more: Vec<_> = read.rules().iter().filter(known).cloned().collect();
+        rules.extend(more);
+    }
+    rules
+}
+
+fn explain(
+    rule: &str,
+    folder: &Path,
+    modules: &[Arc<dyn Module>],
+    limits: &Limits,
+    lang: Lang,
+) -> Result<String, Problem> {
+    if let Some(text) = lang.explain(rule) {
+        return Ok(text);
+    }
+    let own = own_rules(folder, modules, limits);
+    let asked = own.iter().find(|one| one.name() == rule);
+    asked.map(|one| lang.own_rule_explained(one)).ok_or_else(|| {
         let rules = modules.iter().flat_map(|module| module.rules()).chain(&config::RULES);
         let rules = rules.chain(&dismissals::RULES);
         Problem::UnknownRule {
             asked: rule.to_string(),
-            rules: rules.map(|rule| rule.to_string()).collect(),
+            rules: rules.map(|rule| rule.to_string()).chain(own.iter().map(Rule::name)).collect(),
         }
     })
 }
@@ -310,6 +356,7 @@ enum Word {
     Info,
     Licenses,
     Explain,
+    Test,
     Ignore,
     Settings,
     Set,
@@ -348,6 +395,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
                     Some("info") => Word::Info,
                     Some("licenses") => Word::Licenses,
                     Some("explain") => Word::Explain,
+                    Some("test") => Word::Test,
                     Some("ignore") => Word::Ignore,
                     Some("settings") => Word::Settings,
                     Some("set") => Word::Set,
@@ -398,6 +446,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
         (Some(Word::Init), ..) => Ok(Order::Init),
         (Some(Word::Info), ..) => Ok(Order::Info),
         (Some(Word::Licenses), ..) => Ok(Order::Licenses),
+        (Some(Word::Test), ..) => Ok(Order::Test),
         (Some(Word::Tools), ..) => Ok(Order::Tools),
         (Some(Word::Download), ..) if remove => match ecosystems.pop() {
             Some(extra) => Err(usage(Value(extra.into()).unexpected())),

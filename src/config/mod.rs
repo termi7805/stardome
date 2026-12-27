@@ -1,6 +1,7 @@
 mod pattern;
 pub mod personal;
 pub mod renamed;
+pub mod rules;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -15,6 +16,7 @@ use crate::module::{Finding, Location, Module, Severity};
 use crate::texts::{Lang, Reason};
 use pattern::Pattern;
 use personal::Personal;
+use rules::Rule;
 
 pub const FILE: &str = "stardome.toml";
 pub const LARGEST: u64 = 64 << 10;
@@ -80,6 +82,7 @@ pub struct Layer {
     ignored: Option<Action>,
     modules: BTreeMap<String, Action>,
     exceptions: Vec<Exception>,
+    rules: Vec<Rule>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -125,7 +128,7 @@ pub enum Wrong {
     TwoTargets,
     AlwaysOn,
     OnlyInProjects,
-    OwnRules,
+    OwnRule(rules::Flaw),
     OwnModule(String),
     Official(String),
     Unquoted(String),
@@ -167,6 +170,8 @@ pub enum Lowered {
     Added(Exception),
     Removed(Exception),
     Order,
+    RuleGone(String),
+    RuleWeaker(String),
 }
 
 #[derive(Clone, Copy)]
@@ -241,6 +246,10 @@ impl Action {
 }
 
 impl Layer {
+    pub fn rules(&self) -> &[Rule] {
+        &self.rules
+    }
+
     fn sets(&self, setting: &str) -> bool {
         match setting {
             PROFILE => self.profile.is_some(),
@@ -360,6 +369,10 @@ impl Settings {
         self.runs(name) && (self.asks_for(name) || !module.is_asleep())
     }
 
+    pub fn rules(&self) -> &[Rule] {
+        self.own.rules()
+    }
+
     pub fn exceptions(&self) -> impl Iterator<Item = &Exception> {
         self.own.exceptions.iter()
     }
@@ -391,6 +404,7 @@ impl Settings {
     pub fn reads(&self, module: &dyn Module, path: &RepoPath) -> bool {
         let is_on = |rule: &str| self.treatment(module.name(), rule, path) != Treatment::Off;
         match module.rules() {
+            [] if module.name() == rules::NAME => self.runs(rules::NAME),
             [] => is_on(""),
             rules => rules.iter().any(|rule| is_on(rule)),
         }
@@ -417,8 +431,9 @@ impl Settings {
         if self.ignored_block() && !new.ignored_block() {
             lowered.push(Lowered::Ignored);
         }
-        let names: BTreeSet<_> =
-            MODULES.into_iter().chain(modules.iter().map(|module| module.name())).collect();
+        let own = (!self.own.rules.is_empty()).then_some(rules::NAME);
+        let known = modules.iter().map(|module| module.name());
+        let names: BTreeSet<_> = MODULES.into_iter().chain(known).chain(own).collect();
         for name in names {
             if new.level(name) < self.level(name) {
                 lowered.push(Lowered::Module(name.to_string(), new.level(name)));
@@ -439,6 +454,15 @@ impl Settings {
         if kept != stayed {
             lowered.push(Lowered::Order);
         }
+        for old in &self.own.rules {
+            match new.own.rules.iter().find(|rule| rule.id == old.id) {
+                None => lowered.push(Lowered::RuleGone(old.name())),
+                Some(rule) if rule.asks_less(old) => {
+                    lowered.push(Lowered::RuleWeaker(old.name()));
+                }
+                Some(_) => {}
+            }
+        }
         lowered
     }
 }
@@ -456,7 +480,7 @@ pub fn owner(rule: &str) -> &str {
 }
 
 fn is_available(modules: Modules, name: &str) -> bool {
-    modules.iter().any(|module| module.name() == name)
+    name == rules::NAME || modules.iter().any(|module| module.name() == name)
 }
 
 pub fn text(bytes: &[u8], largest: u64) -> Result<&str, Vec<Mistake>> {
@@ -515,7 +539,7 @@ pub fn parse_default(bytes: &[u8], modules: Modules) -> Result<Layer, Vec<Mistak
 fn layer(bytes: &[u8], modules: Modules, is_default: bool) -> Result<Layer, Vec<Mistake>> {
     let text = text(bytes, LARGEST)?;
     let table = table(text)?;
-    let mut reader = Reader { text, modules, is_default, wrong: Vec::new() };
+    let mut reader = Reader { text, modules, is_default, ids: BTreeSet::new(), wrong: Vec::new() };
     let settings = reader.settings(table.get_ref());
     if reader.wrong.is_empty() {
         return Ok(settings);
@@ -531,6 +555,7 @@ struct Reader<'a> {
     text: &'a str,
     modules: Modules<'a>,
     is_default: bool,
+    ids: BTreeSet<String>,
     wrong: Vec<(usize, Wrong)>,
 }
 
@@ -539,6 +564,9 @@ type Value<'a> = Spanned<DeValue<'a>>;
 impl Reader<'_> {
     fn settings(&mut self, table: &DeTable) -> Layer {
         let mut settings = Layer::default();
+        if let Some((key, value)) = table.get_key_value(rules::NAME) {
+            settings.rules = self.rules(value, key.span().start);
+        }
         for (key, value) in table {
             let at = key.span().start;
             match (&key.get_ref()[..], value.get_ref()) {
@@ -562,7 +590,7 @@ impl Reader<'_> {
                 (key @ ("modules" | "exceptions"), _) => {
                     self.wrong.push((at, Wrong::Kind(key.to_string())));
                 }
-                ("rules", _) => self.wrong.push((at, Wrong::OwnRules)),
+                (rules::NAME, _) => {}
                 (key, _) => self.wrong.push((at, Wrong::Key(key.to_string()))),
             }
         }
@@ -637,6 +665,9 @@ impl Reader<'_> {
         }
         let module = self.modules.iter().find(|module| module.name() == name);
         let known = match module {
+            _ if name == rules::NAME => {
+                rule.split_once('/').is_some_and(|(_, id)| self.ids.contains(id))
+            }
             Some(module) => module.rules().contains(&rule),
             None => MODULES.contains(&name) && rule.len() > name.len() + 1,
         };
@@ -809,7 +840,6 @@ mod tests {
             ("[modules.\"stardome:x\"]\na = 1", 1, Wrong::Official("stardome:x".into())),
             ("[modules]\nstardome.traps = \"off\"", 2, Wrong::Official("stardome".into())),
             ("[modules]\n\"stardome:x\" = \"off\"", 2, Wrong::Module("stardome:x".into())),
-            ("\n[[rules]]\nid = \"a\"", 2, Wrong::OwnRules),
             ("[exceptions]\nin = \"a\"", 1, Wrong::Kind("exceptions".into())),
             ("[[exceptions]]\nin = \"a\"", 2, Wrong::NoAction),
             ("[[exceptions]]\naction = \"off\"", 2, Wrong::NoTarget),

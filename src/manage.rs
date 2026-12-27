@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::config::personal::{self, Personal, put};
-use crate::config::{self, IGNORED, Layer, Mistake, Origin, PROFILE, Settings, Source};
+use crate::config::{self, IGNORED, Layer, Mistake, Origin, PROFILE, Settings, Source, rules};
 use crate::dependencies::download::{self, Event};
 use crate::dependencies::toolbox::{self, Offer, Toolbox};
 use crate::dependencies::{self, ECOSYSTEMS};
@@ -97,8 +97,7 @@ fn told(settings: &Settings, origins: [&str; 3], modules: Modules, lang: Lang) -
         Origin::Default => origins[1],
         Origin::Usual => origins[2],
     };
-    let module = |module: &Arc<dyn Module>| {
-        let name = module.name();
+    let module = |name: &str| {
         let [title, about] = lang.module_told(name).unwrap_or([name, ""]);
         json!({
             "name": name,
@@ -110,6 +109,8 @@ fn told(settings: &Settings, origins: [&str; 3], modules: Modules, lang: Lang) -
             "followed": settings.without(name).level(name).word(),
         })
     };
+    let has_own = !settings.rules().is_empty() || settings.origin(rules::NAME) != Origin::Usual;
+    let names = modules.iter().map(|module| module.name()).chain(has_own.then_some(rules::NAME));
     let followed = settings.without_own();
     json!({
         "format": FORMAT,
@@ -121,7 +122,7 @@ fn told(settings: &Settings, origins: [&str; 3], modules: Modules, lang: Lang) -
             "profile": followed.profile().word(),
             "ignoredSettings": followed.ignored().word(),
         },
-        "modules": modules.iter().map(module).collect::<Vec<_>>(),
+        "modules": names.map(module).collect::<Vec<_>>(),
         "exceptions": settings.exceptions().map(|one| json!({
             "target": clean::text(&one.shown()),
             "action": one.action.word(),
@@ -150,7 +151,7 @@ fn dismissed(repo: &Repo, limits: &Limits, lang: Lang) -> Result<Value, Problem>
             "finding": entry.finding(),
             "path": clean::text(&entry.path),
             "rule": clean::text(&entry.rule),
-            "name": lang.rule_name(&entry.rule),
+            "name": lang.short_name(&entry.rule),
             "reason": clean::text(&entry.reason),
             "expires": entry.expires.map(|date| date.to_string()),
             "expired": entry.is_over(),
@@ -171,7 +172,7 @@ pub fn set(
     limits: &Limits,
     lang: Lang,
 ) -> Result<String, Problem> {
-    let is_module = modules.iter().any(|module| module.name() == key);
+    let is_module = key == rules::NAME || modules.iter().any(|module| module.name() == key);
     let options = match key {
         PROFILE => &PROFILES[..],
         IGNORED => &IGNORED_LEVELS[..],
@@ -179,7 +180,7 @@ pub fn set(
         _ if is_module => &LEVELS[..],
         _ => {
             let names = modules.iter().map(|module| module.name());
-            let known = [PROFILE, IGNORED].into_iter().chain(names).chain([ALL]);
+            let known = [PROFILE, IGNORED].into_iter().chain(names).chain([rules::NAME, ALL]);
             let known = known.map(str::to_string).collect();
             return Err(Problem::UnknownSetting { asked: key.to_string(), known });
         }

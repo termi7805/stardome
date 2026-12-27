@@ -100,7 +100,7 @@ fn finding(Group { text, fix, notices }: &Group, lang: Lang) -> Value {
     };
     json!({
         "rule": short(&first.finding.rule),
-        "name": lang.rule_name(&first.finding.rule),
+        "name": lang.short_name(&first.finding.rule),
         "severity": match first.finding.severity {
             Severity::High => "high",
             Severity::Medium => "medium",
