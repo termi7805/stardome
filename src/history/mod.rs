@@ -15,7 +15,7 @@ use crate::findings::Notice;
 use crate::git::Repo;
 use crate::outcome::Outcome;
 use crate::texts::{Lang, Problem};
-use crate::{Limits, clean, dismissals};
+use crate::{Limits, clean, dismissals, scope};
 pub use guidelines::{Step, guidelines};
 pub use instructions::Obstacle;
 pub use store::{Author, Trouble, place};
@@ -84,8 +84,10 @@ pub fn record(
     let repo = Repo::find(folder, limits.git)?;
     let head = repo.target("HEAD")?;
     let short = head.as_deref().and_then(|head| head.strip_prefix("refs/heads/"));
+    let usual = scope::guess_base(&repo).ok().map(|(name, _)| name);
     let is_main = short.is_some_and(|name| {
-        base.name == name || base.name.strip_prefix("origin/").is_some_and(|base| base == name)
+        let is_it = |base: &str| base.strip_prefix("origin/").unwrap_or(base) == name;
+        is_it(&base.name) || usual.as_deref().is_some_and(is_it)
     });
     let branch = head.clone().unwrap_or_else(|| repo.root.display().to_string());
     let kind = if head.is_some() { "branch" } else { "folder" };

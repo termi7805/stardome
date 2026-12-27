@@ -171,7 +171,7 @@ fn find_base(repo: &Repo, asked: Option<&OsStr>) -> Result<Option<Base>, Problem
     }
 }
 
-fn guess_base(repo: &Repo) -> Result<(String, String), Problem> {
+pub fn guess_base(repo: &Repo) -> Result<(String, String), Problem> {
     let declared = repo.target("refs/remotes/origin/HEAD")?;
     let levels = [
         declared.into_iter().collect(),
