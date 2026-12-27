@@ -2,8 +2,10 @@ mod agents;
 mod clean;
 mod config;
 mod content;
+mod defenses;
 mod dependencies;
 mod dismissals;
+mod environment;
 mod findings;
 mod git;
 mod ignored;
@@ -19,6 +21,7 @@ mod temporary;
 mod terminal;
 pub mod texts;
 mod traps;
+mod weakened;
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -47,6 +50,8 @@ pub fn modules(lang: Lang) -> Vec<Arc<dyn Module>> {
         Arc::new(traps::Traps { lang }),
         Arc::new(agents::Agents { lang }),
         Arc::new(dependencies::Dependencies::new(lang)),
+        Arc::new(defenses::Defenses { lang }),
+        Arc::new(environment::Environment { lang }),
     ]
 }
 

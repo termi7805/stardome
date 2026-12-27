@@ -1,6 +1,6 @@
 mod code;
 mod compare;
-mod lexer;
+pub(crate) mod lexer;
 mod pipeline;
 
 use std::cmp::Reverse;

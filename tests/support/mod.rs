@@ -272,7 +272,8 @@ pub fn secrets() -> Vec<Arc<dyn Module>> {
 
 pub fn own(lang: Lang) -> Vec<Arc<dyn Module>> {
     let mut modules = stardome::modules(lang);
-    let left_out = ["stardome:secrets", "stardome:dependencies"];
+    let left_out =
+        ["stardome:secrets", "stardome:dependencies", "stardome:defenses", "stardome:environment"];
     modules.retain(|module| !left_out.contains(&module.name()));
     modules
 }
