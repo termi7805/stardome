@@ -104,6 +104,8 @@ stardome check --changes                reviews only what has changed
 stardome check --changes --base <ref>   chooses the branch or commit to compare with
 stardome check --format sarif           gives the result in SARIF 2.1.0
 stardome check --format summary         gives a short result in JSON, for other programs
+stardome check --changes --format summary --earlier <file>
+                                        compares with an earlier result: what is gone and what is new
 stardome init                           creates the settings, stardome.toml
 stardome explain <rule>                 explains a finding
 stardome test                           tries your own rules with their examples
@@ -216,6 +218,15 @@ To tell the two cases of 0 apart, SARIF has `clean`, `warnings`, `blocking` or `
 With `--default`, both work on your [default settings](#default-settings) from any folder, and the JSON has the same shape. `scope` says which of the two it is. Each value says where it comes from, in `profileFrom`, `ignoredSettingsFrom` and the `from` of each module: `project`, `default` or `builtin`. `followed` is the value it would have without one of its own, and `default` says which file has your default settings and whether it has mistakes. `defaultSettings` in `stardome info` says that this version knows about them.
 
 If the project has [its own rules](#your-own-rules), `modules` has one more, `rules`, that is set like the others. `ownRules` in `stardome info` says that this version knows about them.
+
+**To know what a fix has solved,** save the result and give it to the next review of the same change, with the same `--base`: `stardome check --changes --base <ref> --format summary --earlier <file>`. `earlierResult` in `stardome info` says that this version knows how. The result then says more:
+
+- **In each place, `earlier`** says whether that finding was already there. An edited line that still has the same problem counts as the same finding.
+- **`earlier.gone`** has what Stardome no longer finds. It is not a proof that it is fixed.
+- **`earlier.unclear`** has what no longer shows up without being solved, with a code in `why` and a text in `reason`: it could not be reviewed (`notReviewed`), its rule is off (`off`), it was dismissed (`dismissed`), it was already in the base (`alreadyThere`), Git ignores the file now (`ignored`), the file of the test was deleted (`noFile`), the comparison is with another commit (`otherBase`), or the same file has a new finding of a silenced warning or a removed or weaker test or check (`dodged`).
+- **`earlier.partial`** says that the earlier result did not have everything, so some findings may look new without being so.
+
+Each one in `gone` and `unclear` has `id`, `rule`, `name`, `severity`, `path`, `line` and `removed`, as they were. A test that was new in the change and is deleted from a file that stays counts as gone: nothing says that it existed.
 
 **For the history,** add `--agent` and `--model` to `stardome check --changes` to say who made the change. They can always be sent: with the [history](#history-and-guidelines) off, nothing is kept. `stardome history --format json` and `stardome guidelines --format json` give one line of JSON, [described below](#from-another-program). `historyFormat` in `stardome info` says that this version has them.
 

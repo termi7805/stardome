@@ -10,6 +10,7 @@ use crate::config::{
 use crate::content::{RepoPath, Side};
 use crate::dependencies::{ECOSYSTEMS, toolbox};
 use crate::dismissals::{self, Dismissal, Entry, State};
+use crate::earlier::Doubt;
 use crate::findings::{Notice, Origin};
 use crate::history;
 use crate::module::{Failure, Severity};
@@ -29,6 +30,8 @@ pub enum Problem {
     Usage(String),
     UnknownFormat(String),
     BaseWithoutChanges,
+    EarlierAlone,
+    Earlier(String),
     UnknownRule { asked: String, rules: Vec<String> },
     ReservedName(String),
     AlreadyThere(String),
@@ -140,6 +143,8 @@ Uso:
 Opciones:
   --format <formato>      text (si no se indica), sarif o summary (JSON breve);
                           en download, text o json
+  --earlier <archivo>     con --changes y --format summary, compara con un resultado
+                          anterior: qué ya no sale y qué es nuevo
   --default               en settings y set, tu configuración por defecto, para todos
                           tus proyectos
   --until <AAAA-MM-DD>    último día en que vale el descarte
@@ -182,6 +187,8 @@ Usage:
 Options:
   --format <format>       text (by default), sarif or summary (short JSON);
                           in download, text or json
+  --earlier <file>        with --changes and --format summary, compares with an earlier
+                          result: what is gone and what is new
   --default               in settings and set, your default settings, for all your
                           projects
   --until <YYYY-MM-DD>    last day on which the dismissal counts
@@ -234,6 +241,19 @@ impl Lang {
             Problem::BaseWithoutChanges => self
                 .pick("--base solo vale junto a --changes.", "--base only works with --changes.")
                 .to_string(),
+            Problem::EarlierAlone => self
+                .pick(
+                    "--earlier solo vale junto a --changes y --format summary.",
+                    "--earlier only works with --changes and --format summary.",
+                )
+                .to_string(),
+            Problem::Earlier(why) => {
+                let why = clean::text(why);
+                self.pick(
+                    format!("no se puede usar el resultado anterior: {why}"),
+                    format!("the earlier result cannot be used: {why}"),
+                )
+            }
             Problem::ReservedName(module) => {
                 let module = clean::text(module);
                 self.pick(
@@ -1715,6 +1735,40 @@ impl Lang {
         }
         let dismissed = outcome.dismissed().count();
         self.verdict(outcome.verdict(), outcome.is_complete(), &counts, dismissed)
+    }
+
+    pub(crate) fn doubt(self, doubt: &Doubt) -> String {
+        let text = match doubt {
+            Doubt::OtherBase => self.pick(
+                "Ahora se compara con otro commit.",
+                "It is compared with another commit now.",
+            ),
+            Doubt::NotReviewed => self
+                .pick("Esta vez no se ha podido revisar.", "It could not be reviewed this time."),
+            Doubt::Off => self.pick("Su regla está ahora apagada.", "Its rule is turned off now."),
+            Doubt::Dismissed => {
+                self.pick("Se ha descartado, no arreglado.", "It was dismissed, not fixed.")
+            }
+            Doubt::AlreadyThere => self.pick(
+                "Sigue en el código, pero ya estaba antes del cambio.",
+                "It is still in the code, but it was there before the change.",
+            ),
+            Doubt::Ignored => self.pick(
+                "Git ignora ahora ese archivo y no se revisa.",
+                "Git ignores that file now and it is not reviewed.",
+            ),
+            Doubt::NoFile => {
+                self.pick("Se ha borrado el archivo de la prueba.", "The file of the test is gone.")
+            }
+            Doubt::Dodged(rule) => {
+                let name = self.short_name(rule).unwrap_or_else(|| rule.clone());
+                return self.pick(
+                    format!("En el mismo archivo hay un aviso nuevo: {name}."),
+                    format!("The same file has a new finding: {name}."),
+                );
+            }
+        };
+        text.to_string()
     }
 
     pub(crate) fn missing(self, outcome: &Outcome) -> Vec<String> {

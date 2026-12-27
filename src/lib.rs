@@ -5,6 +5,7 @@ mod content;
 mod defenses;
 mod dependencies;
 mod dismissals;
+mod earlier;
 mod environment;
 mod findings;
 mod git;
@@ -42,6 +43,7 @@ pub use outcome::Verdict;
 use config::Mistake;
 use config::rules::Rule;
 use dismissals::Entry;
+use earlier::Earlier;
 use findings::Notice;
 use git::Repo;
 use history::{Author, Step, Which};
@@ -97,7 +99,7 @@ pub struct Console<'a> {
 enum Order {
     Help,
     Version,
-    Check { request: Request, format: Format, author: Author },
+    Check { request: Request, format: Format, author: Author, earlier: Option<PathBuf> },
     Info,
     Licenses,
     Init,
@@ -162,7 +164,8 @@ fn execute(
         Order::Version => (format!("stardome {}\n", env!("CARGO_PKG_VERSION")), 0),
         Order::Info => (info(modules), 0),
         Order::Licenses => (licenses(), 0),
-        Order::Check { request, format, author } => {
+        Order::Check { request, format, author, earlier } => {
+            let earlier = earlier.map(|path| Earlier::read(&folder.join(path))).transpose()?;
             let mut outcome = examine(folder, &request, modules, limits, console)?;
             match history::record(folder, &outcome, &author, limits) {
                 Ok(Some(project)) if format == Format::Text => {
@@ -178,10 +181,13 @@ fn execute(
                     outcome.remarks.push(why);
                 }
             }
+            let compared = earlier.as_ref();
+            let compared = compared.map(|one| one.compare(&outcome, folder, limits.git));
+            let compared = compared.transpose()?;
             let text = match format {
                 Format::Text => terminal::render(&outcome, console.lang, console.color),
                 Format::Sarif => sarif::render(&outcome, console.lang),
-                Format::Summary => summary::render(&outcome, console.lang),
+                Format::Summary => summary::render(&outcome, compared.as_ref(), console.lang),
             };
             (text, outcome.verdict().exit_code())
         }
@@ -308,6 +314,7 @@ fn info(modules: &[Arc<dyn Module>]) -> String {
         "summaryFormat": summary::FORMAT,
         "defaultSettings": true,
         "ownRules": true,
+        "earlierResult": true,
         "historyFormat": history::FORMAT,
         "modules": modules.iter().map(|module| module.name()).collect::<Vec<_>>(),
     });
@@ -406,6 +413,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
     let (mut agent, mut model) = (None, None);
     let (mut rest, mut files, mut all) = (Vec::new(), Vec::new(), false);
     let (mut project, mut code) = (None, None);
+    let mut earlier = None;
     let text = |parser: &mut lexopt::Parser| {
         let value = parser.value().map_err(usage)?;
         Ok::<_, Problem>(value.to_string_lossy().into_owned())
@@ -459,6 +467,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
             Long("file") if guidelines => files.push(text(&mut parser)?),
             Long("confirm") if guidelines => code = Some(text(&mut parser)?),
             Long("changes") if check => changes = true,
+            Long("earlier") if check => {
+                earlier = Some(PathBuf::from(parser.value().map_err(usage)?));
+            }
             Long("reason") if ignore => reason = Some(text(&mut parser)?),
             Long("until") if ignore => until = Some(dismissals::date(&text(&mut parser)?)?),
             Long("file") if ignore || restore => file = Some(text(&mut parser)?),
@@ -492,6 +503,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
         None => Which::Here,
     };
     let unexpected = |word: &str| Err(usage(Value(word.into()).unexpected()));
+    if earlier.is_some() && !(changes && format == Format::Summary) {
+        return Err(Problem::EarlierAlone);
+    }
     match (word, changes, base) {
         (Some(Word::History), ..) => Ok(Order::History(match rest.first().map(String::as_str) {
             None => history::Order::Show { json, which },
@@ -539,10 +553,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
         }
         (Some(Word::Check), false, Some(_)) => Err(Problem::BaseWithoutChanges),
         (Some(Word::Check), false, None) => {
-            Ok(Order::Check { request: Request::Everything, format, author })
+            Ok(Order::Check { request: Request::Everything, format, author, earlier })
         }
         (Some(Word::Check), true, base) => {
-            Ok(Order::Check { request: Request::Changes { base }, format, author })
+            Ok(Order::Check { request: Request::Changes { base }, format, author, earlier })
         }
     }
 }
