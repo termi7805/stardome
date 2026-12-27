@@ -90,8 +90,14 @@ fn info_tells_the_format_and_the_modules() {
     let args = ["info".into()];
     let code = stardome::run(args, &project.root, &modules, &Limits::default(), &mut console);
     let info: Value = serde_json::from_slice(&out).unwrap();
-    let modules =
-        ["stardome:secrets", "stardome:traps", "stardome:agents", "stardome:dependencies"];
+    let modules = [
+        "stardome:secrets",
+        "stardome:traps",
+        "stardome:agents",
+        "stardome:dependencies",
+        "stardome:defenses",
+        "stardome:environment",
+    ];
     let version = env!("CARGO_PKG_VERSION");
     assert_eq!(code, 0);
     assert_eq!(

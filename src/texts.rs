@@ -1709,6 +1709,13 @@ impl Lang {
         }
     }
 
+    pub(crate) fn too_many(self, most: usize) -> String {
+        self.pick(
+            format!("tiene más de {most} avisos: solo se dan los {most} más graves"),
+            format!("it has more than {most} findings: only the {most} most serious are given"),
+        )
+    }
+
     pub(crate) fn outside(self, paths: &BTreeSet<RepoPath>, files: usize) -> String {
         let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
         for path in paths {
@@ -2796,6 +2803,17 @@ impl Lang {
                 ["Dependencias", "Paquetes con vulnerabilidades conocidas o maliciosos"],
                 ["Dependencies", "Packages with known vulnerabilities or malicious ones"],
             ),
+            "stardome:defenses" => self.pick(
+                [
+                    "Defensas",
+                    "Certificados sin comprobar, accesos abiertos y protecciones quitadas",
+                ],
+                ["Defenses", "Unchecked certificates, open access and removed protections"],
+            ),
+            "stardome:environment" => self.pick(
+                ["Entorno", "Cambios de riesgo en CI, Docker y programas de instalación"],
+                ["Environment", "Risky changes in CI, Docker and install scripts"],
+            ),
             _ => return None,
         })
     }
@@ -2852,6 +2870,42 @@ impl Lang {
             }
             "stardome:dependencies/malicious-package" => {
                 self.pick("Paquete malicioso", "Malicious package")
+            }
+            "stardome:defenses/unverified-certificate" => {
+                self.pick("Certificado sin comprobar", "Unchecked certificate")
+            }
+            "stardome:defenses/open-cors" => {
+                self.pick("Abierto a cualquier web", "Open to any website")
+            }
+            "stardome:defenses/removed-access-check" => {
+                self.pick("Acceso sin comprobar", "Removed access check")
+            }
+            "stardome:defenses/disabled-protection" => {
+                self.pick("Protección quitada", "Protection turned off")
+            }
+            "stardome:defenses/widened-file-mode" => {
+                self.pick("Archivo abierto a todos", "File open to everyone")
+            }
+            "stardome:environment/widened-permission" => {
+                self.pick("Más permisos", "More permissions")
+            }
+            "stardome:environment/exposed-workflow" => {
+                self.pick("Flujo expuesto", "Exposed workflow")
+            }
+            "stardome:environment/unpinned-version" => {
+                self.pick("Versión sin fijar", "Unpinned version")
+            }
+            "stardome:environment/weakened-isolation" => {
+                self.pick("Menos aislamiento", "Weaker isolation")
+            }
+            "stardome:environment/exposed-port" => {
+                self.pick("Puerto abierto a la red", "Port open to the network")
+            }
+            "stardome:environment/install-script" => {
+                self.pick("Se ejecuta al instalar", "Runs when installing")
+            }
+            "stardome:environment/unsafe-download" => {
+                self.pick("Descarga sin comprobar", "Unchecked download")
             }
             "configuration/lowered" => self.pick("Revisión rebajada", "Lowered review"),
             "configuration/invalid" => self.pick("Configuración con errores", "Invalid settings"),
@@ -2924,6 +2978,181 @@ impl Lang {
                         the computer to others.",
                     "remove it and do not install it. If it is already installed, replace the \
                         keys that computer had.",
+                ],
+            ),
+            "stardome:defenses/unverified-certificate" => self.pick(
+                [
+                    "una conexión que acepta cualquier certificado, y antes no.",
+                    "cualquiera que esté en medio puede leer o cambiar los datos, incluidas \
+                        las claves.",
+                    "quítalo. Si el servidor usa un certificado propio, indica su autoridad \
+                        (CA) en vez de aceptar cualquiera.",
+                ],
+                [
+                    "a connection that accepts any certificate, and did not before.",
+                    "anyone in between can read or change the data, including keys.",
+                    "remove it. If the server uses its own certificate, give its authority \
+                        (CA) instead of accepting any.",
+                ],
+            ),
+            "stardome:defenses/open-cors" => self.pick(
+                [
+                    "un servidor que ahora deja que cualquier web lea sus respuestas \
+                        (CORS).",
+                    "si además se envía la sesión, otra web puede actuar como el usuario.",
+                    "pon la lista de webs que lo necesitan. En una API pública y sin sesión \
+                        puede ser correcto.",
+                ],
+                [
+                    "a server that now lets any website read its answers (CORS).",
+                    "if the session is sent too, another website can act as the user.",
+                    "list the websites that need it. In a public API without sessions it \
+                        may be right.",
+                ],
+            ),
+            "stardome:defenses/removed-access-check" => self.pick(
+                [
+                    "algo que pedía identificarse o tener un permiso, sigue ahí y ya no lo \
+                        pide.",
+                    "puede entrar quien antes no podía.",
+                    "vuelve a poner la comprobación, o asegúrate de que otra parte del \
+                        código la hace.",
+                ],
+                [
+                    "something that asked for a login or a permission, is still there and \
+                        no longer asks.",
+                    "people who could not enter before may now enter.",
+                    "put the check back, or make sure that another part of the code does \
+                        it.",
+                ],
+            ),
+            "stardome:defenses/disabled-protection" => self.pick(
+                [
+                    "una protección habitual que se apaga: peticiones falsas (CSRF), firma \
+                        de los tokens, cookies, HTTPS o modo de depuración.",
+                    "deja de frenar ataques que antes sí frenaba.",
+                    "déjala como estaba. Si solo hace falta para desarrollar, ponlo en una \
+                        configuración aparte.",
+                ],
+                [
+                    "a usual protection that is turned off: forged requests (CSRF), token \
+                        signatures, cookies, HTTPS or debug mode.",
+                    "it no longer stops attacks that it stopped before.",
+                    "leave it as it was. If it is only needed for development, put it in \
+                        separate settings.",
+                ],
+            ),
+            "stardome:defenses/widened-file-mode" => self.pick(
+                [
+                    "código que da a cualquier usuario del equipo permiso para cambiar un \
+                        archivo.",
+                    "otro programa puede cambiarlo sin que se note.",
+                    "da solo los permisos que hagan falta, como 644 o 755.",
+                ],
+                [
+                    "code that lets any user of the computer change a file.",
+                    "another program can change it without anyone noticing.",
+                    "give only the permissions that are needed, such as 644 or 755.",
+                ],
+            ),
+            "stardome:environment/widened-permission" => self.pick(
+                [
+                    "un flujo, un programa o un contenedor que recibe permisos que no \
+                        tenía.",
+                    "si alguien lo aprovecha, llega más lejos.",
+                    "da solo el permiso que haga falta y a quien lo use.",
+                ],
+                [
+                    "a workflow, program or container that gets permissions it did not \
+                        have.",
+                    "if someone takes advantage of it, they get further.",
+                    "give only the permission that is needed, and to whoever uses it.",
+                ],
+            ),
+            "stardome:environment/exposed-workflow" => self.pick(
+                [
+                    "un flujo de CI que ahora junta las claves del repositorio con texto o \
+                        código de desconocidos.",
+                    "un desconocido podría ejecutar órdenes con esas claves.",
+                    "usa «pull_request» para compilar y pasa los textos de fuera con \
+                        «env:».",
+                ],
+                [
+                    "a CI workflow that now joins the keys of the repository with text or \
+                        code from strangers.",
+                    "a stranger could run commands with those keys.",
+                    "use \"pull_request\" to build and pass outside texts with \"env:\".",
+                ],
+            ),
+            "stardome:environment/unpinned-version" => self.pick(
+                [
+                    "una acción o una imagen que estaba fijada a una copia exacta y ya no.",
+                    "su contenido puede cambiar sin que nadie lo revise.",
+                    "vuelve a fijarla con su identificador completo.",
+                ],
+                [
+                    "an action or image that was pinned to an exact copy and no longer is.",
+                    "its content can change without anyone reviewing it.",
+                    "pin it again with its full identifier.",
+                ],
+            ),
+            "stardome:environment/weakened-isolation" => self.pick(
+                [
+                    "un contenedor que pierde un límite o corre como administrador.",
+                    "un fallo dentro del contenedor puede llegar al equipo que lo ejecuta.",
+                    "vuelve a poner el límite, o da solo el permiso concreto que use.",
+                ],
+                [
+                    "a container that loses a limit or runs as administrator.",
+                    "a failure inside the container can reach the computer that runs it.",
+                    "put the limit back, or give only the specific permission that it uses.",
+                ],
+            ),
+            "stardome:environment/exposed-port" => self.pick(
+                [
+                    "un puerto que solo se veía desde el propio equipo y ahora se ve desde \
+                        toda la red.",
+                    "otros equipos pueden conectarse a ese servicio.",
+                    "deja «127.0.0.1:» delante si nadie más tiene que entrar.",
+                ],
+                [
+                    "a port that was only visible from the computer itself and is now \
+                        visible from the whole network.",
+                    "other computers can connect to that service.",
+                    "keep \"127.0.0.1:\" in front if nobody else has to enter.",
+                ],
+            ),
+            "stardome:environment/install-script" => self.pick(
+                [
+                    "un programa que ahora se ejecuta solo al instalar o compilar el \
+                        proyecto.",
+                    "corre en el equipo de cada persona que lo instale, sin que lo pida.",
+                    "mira qué hace. Si no hace falta en ese momento, ponlo en una orden \
+                        aparte.",
+                ],
+                [
+                    "a program that now runs by itself when the project is installed or \
+                        built.",
+                    "it runs on the computer of everyone who installs it, without being \
+                        asked.",
+                    "look at what it does. If it is not needed at that point, make it a \
+                        separate command.",
+                ],
+            ),
+            "stardome:environment/unsafe-download" => self.pick(
+                [
+                    "algo que se descarga sin comprobar de dónde viene, o que se ejecuta \
+                        sin mirarlo.",
+                    "si alguien lo cambia por el camino o en el servidor, se ejecuta igual.",
+                    "quita la opción que apaga la comprobación, y comprueba la suma SHA-256 \
+                        antes de ejecutarlo.",
+                ],
+                [
+                    "something that is downloaded without checking where it comes from, or \
+                        run without looking at it.",
+                    "if someone changes it on the way or on the server, it runs anyway.",
+                    "remove the option that turns the check off, and check the SHA-256 sum \
+                        before running it.",
                 ],
             ),
             "stardome:traps/removed-test" => self.pick(

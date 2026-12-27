@@ -45,7 +45,7 @@ stardome ignore <id>      dismisses a finding, with a reason
 | `stardome:patterns` | Injection, weak cryptography and similar | Opengrep |
 | `stardome:packages` | New dependencies that do not exist, are very recent or have a misleading name | Our own, with internet |
 
-The first version has `stardome:secrets`, `stardome:traps`, `stardome:agents` and `stardome:dependencies`. All four already work: [`stardome:secrets`](../README.md#the-stardomesecrets-module), [`stardome:traps`](../README.md#the-stardometraps-module), [`stardome:agents`](../README.md#the-stardomeagents-module) and [`stardome:dependencies`](../README.md#the-stardomedependencies-module). Their rules are in the README.
+The first version has `stardome:secrets`, `stardome:traps`, `stardome:agents` and `stardome:dependencies`. Those four, `stardome:defenses` and `stardome:environment` already work: [`stardome:secrets`](../README.md#the-stardomesecrets-module), [`stardome:traps`](../README.md#the-stardometraps-module), [`stardome:agents`](../README.md#the-stardomeagents-module), [`stardome:dependencies`](../README.md#the-stardomedependencies-module), [`stardome:defenses`](../README.md#the-stardomedefenses-module) and [`stardome:environment`](../README.md#the-stardomeenvironment-module). Their rules are in the README.
 
 **Names.** The `stardome:` prefix is reserved for the official modules: Stardome refuses to start with any other module that uses it. A rule is named after its module, as in `stardome:traps/empty-test`. The names of rules and settings are always in English; the messages, in the language of the person.
 
@@ -54,7 +54,7 @@ It receives the changed files, each with its before, its after, and the added an
 
 - **It does not have to know what is new.** Stardome calls it again with the previous version of those files and discounts the findings that were already there.
 - **It can be asleep** (`is_asleep`) while something it needs has never been downloaded. Unless the settings ask for it by name, it does not run: it says which files it would have read (`waits_for`) and what it needs (`needs`), and that goes in `pending`, apart from the findings and from what could not be reviewed.
-- **It can compare on its own.** In that second call, the change is marked as `starting`. A module that has already compared before and after, such as `stardome:dependencies`, returns nothing then.
+- **It can compare on its own.** In that second call, the change is marked as `starting`. A module that has already compared before and after, such as `stardome:dependencies` or `stardome:defenses`, returns nothing then.
 - **The range must include what makes the finding unique.** For a disabled test, that is the mark and also the function: if only the mark were reported, disabling another test would look like the same finding moved.
 - **It can say where a finding comes from.** If the line has changed but the finding is the same, the module gives the place where it was (`was`). Stardome only accepts it if the previous version had a finding of that rule at that point.
 - **What disappears is reported in the previous version.** A deleted test can only be seen by comparing. The second call has no before, so that finding is always new.
@@ -258,6 +258,10 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 | A program that downloads cancels by closing the standard input | It works the same on every system, and also if that program closes or fails. Stardome has time to delete what was half done |
 | `curl` for downloads, and not a library | Only one command needs the internet. Without network code in the program, a review cannot use it by mistake |
 | Data that is more than 30 days old makes the review incomplete | New vulnerabilities appear every day: with old data, "nothing found" says little |
+| `stardome:defenses` and `stardome:environment` compare the whole change, not file by file | Moving code would look like removing a protection in one place and adding a weakness in another |
+| Access checks are recognised by the marks of the frameworks and by their name | Understanding what each program does is not possible without running it. A few well-known marks give few false alarms, and the README says what is left out |
+| `stardome:defenses` and `stardome:environment` have their own rules | Rules written to review a whole project report what was already there. These need to know what there was before |
+| Our own YAML reader for `stardome:environment` | It needs the position of each value and to go on after an odd line, and it limits depth and size. It reads what those files use, without aliases |
 | `regex`, `aho-corasick` and `memchr` | They are the usual Rust libraries to search text, and their time grows with the size of the text whatever the pattern: a file cannot block the review |
 | `toml_datetime`, for the expiry date | It is the date library that `toml` already uses: it adds nothing new |
 | The expiry date uses the clock of the computer, in UTC | The same day counts the same on every computer. The date of a commit is chosen by whoever makes it |

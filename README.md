@@ -6,7 +6,7 @@ Security review for changes made by coding agents: local, without AI and split i
 
 It compares the code before and after a change and reports what is new: secrets written in the code, disabled tests, silenced warnings, wider permissions, or hidden text meant to trick an agent.
 
-**Status:** in development. `stardome check` already reviews changes with four modules: [`stardome:secrets`](#the-stardomesecrets-module), [`stardome:traps`](#the-stardometraps-module), [`stardome:agents`](#the-stardomeagents-module) and [`stardome:dependencies`](#the-stardomedependencies-module). [`stardome.toml`](#settings) decides what blocks and what only warns, and a single finding can be [dismissed with a reason](#dismissals).
+**Status:** in development. `stardome check` already reviews changes with six modules: [`stardome:secrets`](#the-stardomesecrets-module), [`stardome:traps`](#the-stardometraps-module), [`stardome:agents`](#the-stardomeagents-module), [`stardome:dependencies`](#the-stardomedependencies-module), [`stardome:defenses`](#the-stardomedefenses-module) and [`stardome:environment`](#the-stardomeenvironment-module). [`stardome.toml`](#settings) decides what blocks and what only warns, and a single finding can be [dismissed with a reason](#dismissals).
 
 ## Installing
 > **There is nothing to download yet.** No version has been published and this repository is still private. For now, [build it](#building). This section describes how it will work from the first version on.
@@ -578,6 +578,68 @@ The project cannot hide findings: its `osv-scanner.toml` is not used. Stardome d
 - A new vulnerability in a version you already had. To see those, review the whole project with `stardome check`.
 - Whether a `package-lock.json` tells the truth: what it says is what is reviewed.
 - Kinds of dependency files that are not in any of these lists.
+
+## The `stardome:defenses` module
+Reports code that protects less than before. It compares the whole change: a protection that moves to another place or file, or is written in another way, has not been lost, and what was already weak is not reported. Each finding says what there was before, or what happens if nothing is said.
+
+| Rule | What it reports | Severity |
+|---|---|---|
+| `stardome:defenses/unverified-certificate` | A connection that accepts any certificate, such as `verify=False` or `InsecureSkipVerify: true` | High |
+| `stardome:defenses/open-cors` | A server that lets any website read its answers | High if the session is sent too; medium for the rest |
+| `stardome:defenses/removed-access-check` | A route, function or class that is still there and no longer asks for a login or a permission | High; medium if a similar check appears elsewhere in the change |
+| `stardome:defenses/disabled-protection` | Protection against forged requests (CSRF), token signatures, cookies, HTTPS or debug mode turned off; `helmet`, a rate limit or similar removed | Medium; low for headers |
+| `stardome:defenses/widened-file-mode` | Code that lets any user change a file, such as `chmod(path, 0o777)` | Medium |
+
+Tests are not looked at. In examples and documentation everything is low, and neither access checks nor open CORS are looked at.
+
+### What `stardome:defenses` reads
+JavaScript, TypeScript, Vue, Svelte, Astro, Python, Go, Rust, Java, Kotlin, C#, PHP and Ruby. Comments do not count, and neither does what is inside a string.
+
+**Access checks** are recognised by the usual marks of the frameworks and by their name (`requireAuth`, `login_required`, `verifyToken`…):
+
+- **Decorators, annotations and attributes:** Flask, Django, NestJS, Spring, Jakarta, ASP.NET, Symfony.
+- **Per route:** Express and similar, Gin, Echo and similar, Laravel, ASP.NET, FastAPI (`Depends`), tRPC and the rules of Spring Security.
+- **For everything:** `app.use(…)`, `before_action` in Rails, middleware in Laravel, Django and ASP.NET, `permission_classes` in Django REST framework.
+
+### What `stardome:defenses` misses
+- **A check written inside the function,** such as an `if (!user.isAdmin)` that is deleted, and a check with a name that says nothing about access.
+- **Whether a check does its job.** It sees that the mark is there, not what the check decides. A role replaced by a wider one, or one check removed among several, is not reported either.
+- **Access in Rust,** and in frameworks other than those above.
+- **What is protected from a file that has not changed.** If the check already existed there, its removal here is reported needlessly.
+- A route that changes its address, or a function that changes its name, at the same time as it loses its check.
+- Values that come from a variable or from the settings of the server, and other ways of writing the same thing.
+- Code in other languages, and settings files such as `application.yml` or `nginx.conf`.
+
+## The `stardome:environment` module
+Reports risky changes in what builds, installs and runs the project. It compares before and after in the same way.
+
+| Rule | What it reports | Severity |
+|---|---|---|
+| `stardome:environment/widened-permission` | A workflow that can write to something new or loses its `permissions`; `chmod 777`, `NOPASSWD` in `sudo`, `cluster-admin` or `*` in Kubernetes | High for `write-all` where there was a limit; low for a new job, `id-token` or `setuid`; medium for the rest |
+| `stardome:environment/exposed-workflow` | `pull_request_target`, or a text that a stranger can write inside a command | High if the workflow also downloads the proposed code, or if anyone can start it; medium or low for the rest |
+| `stardome:environment/unpinned-version` | An action or image that was pinned to an exact copy and is now a tag | Medium |
+| `stardome:environment/weakened-isolation` | A container that runs as administrator, is privileged, sees Docker or the disk of the computer, or loses a limit such as `runAsNonRoot` | High if it is now privileged or sees the whole disk; medium for the rest; lower if the container is new |
+| `stardome:environment/exposed-port` | A port that was only visible from the computer and now is from the whole network | Medium |
+| `stardome:environment/install-script` | A program that now runs by itself when installing or building; `ignore-scripts` removed | High if it downloads or runs outside code; medium for the rest |
+| `stardome:environment/unsafe-download` | A download that does not check the certificate or the signature, or that runs directly (`curl … \| sh`) | High without a secure connection; low if it is only run directly or for SSH; medium for the rest |
+
+In tests, examples and documentation everything is low. Commands are not shown in full, because they may contain keys.
+
+### What `stardome:environment` reads
+- **CI:** GitHub Actions in full. In GitLab, CircleCI, Travis, Azure and Jenkins, only the commands.
+- **Containers:** Dockerfile, Compose and Kubernetes.
+- **Installation:** `package.json`, `composer.json`, `setup.py`, `build.rs`, `.npmrc` and `.yarnrc.yml`. Usual programs such as `husky` or `patch-package` are not reported.
+- **Commands:** shell scripts, Git hooks, Makefile, justfile, `sudoers`.
+
+Verification that is removed or whose failure is hidden belongs to [`stardome:traps`](#the-stardometraps-module).
+
+### What `stardome:environment` misses
+- **The program that an install script starts.** It reports that `node setup.js` now runs, not what is inside, nor that `setup.js` changes later.
+- **In `setup.py` and `build.rs`,** a second program or address if there was already one.
+- **Templates:** Helm and other files that only become YAML once filled in are listed under "Not reviewed" if they cannot be read.
+- Terraform, Ansible, Nix, systemd and the settings of cloud services.
+- What a reusable workflow, an action or a base image does inside. An image without `USER` is taken as administrator, although its base may have set another one.
+- YAML aliases (`*name`) and merges (`<<`): what they bring is not followed.
 
 ## More
 - [Design](docs/design.md)
