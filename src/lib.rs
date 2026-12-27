@@ -24,10 +24,11 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::File as DiskFile;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use config::personal::place as defaults_place;
 pub use content::{Change, File, Hunk, RepoPath, Side, Version};
 pub use module::{Finding, Location, Module, Report, Severity, silence_module_panics};
 pub use outcome::Verdict;
@@ -57,6 +58,7 @@ pub struct Limits {
     pub ignored: usize,
     pub module: Duration,
     pub git: Duration,
+    pub defaults: Option<PathBuf>,
 }
 
 impl Default for Limits {
@@ -67,6 +69,7 @@ impl Default for Limits {
             ignored: 100_000,
             module: Duration::from_secs(120),
             git: Duration::from_secs(120),
+            defaults: None,
         }
     }
 }
@@ -90,8 +93,8 @@ enum Order {
     Tools,
     Download { asked: Vec<String>, json: bool },
     RemoveDownloads,
-    Settings,
-    Set { key: String, value: String },
+    Settings { of_default: bool },
+    Set { key: String, value: String, in_default: bool },
     Restore { finding: String, file: Option<String> },
 }
 
@@ -159,8 +162,12 @@ fn execute(
             (manage::download(&asked, json, folder, limits, console)?, 0)
         }
         Order::RemoveDownloads => (manage::remove_downloads(console.lang)?, 0),
-        Order::Settings => (manage::settings(folder, modules, limits, console.lang)?, 0),
-        Order::Set { key, value } => {
+        Order::Settings { of_default: true } => {
+            (manage::default_settings(modules, limits, console.lang), 0)
+        }
+        Order::Settings { .. } => (manage::settings(folder, modules, limits, console.lang)?, 0),
+        Order::Set { key, value, in_default } => {
+            let folder = (!in_default).then_some(folder);
             (manage::set((&key, &value), folder, modules, limits, console.lang)?, 0)
         }
         Order::Restore { finding, file } => {
@@ -249,7 +256,7 @@ fn create(
     lang: Lang,
 ) -> Result<String, Problem> {
     let place = Repo::find(folder, limits.git)?.root.join(config::FILE);
-    let text = lang.starting_file(modules.iter().map(|module| module.name()));
+    let text = lang.starting_file(modules.iter().map(|module| module.name()), false);
     let created = DiskFile::options().write(true).create_new(true).open(&place);
     let written = created.and_then(|mut file| file.write_all(text.as_bytes()));
     written.map_err(|error| match error.kind() {
@@ -263,6 +270,7 @@ fn info(modules: &[Arc<dyn Module>]) -> String {
     let info = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "summaryFormat": summary::FORMAT,
+        "defaultSettings": true,
         "modules": modules.iter().map(|module| module.name()).collect::<Vec<_>>(),
     });
     format!("{info}\n")
@@ -314,6 +322,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
     let (mut changes, mut base) = (false, None);
     let mut format = Format::Text;
     let (mut ecosystems, mut json, mut remove) = (Vec::new(), false, false);
+    let mut default = false;
     let text = |parser: &mut lexopt::Parser| {
         let value = parser.value().map_err(usage)?;
         Ok::<_, Problem>(value.to_string_lossy().into_owned())
@@ -366,6 +375,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
                     _ => return Err(Problem::UnknownFormat(value.to_string_lossy().into_owned())),
                 };
             }
+            Long("default") if matches!(word, Some(Word::Settings | Word::Set)) => default = true,
             Long("remove") if download => remove = true,
             Long("format") if download => {
                 let value = text(&mut parser)?;
@@ -389,9 +399,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
             None => Ok(Order::RemoveDownloads),
         },
         (Some(Word::Download), ..) => Ok(Order::Download { asked: ecosystems, json }),
-        (Some(Word::Settings), ..) => Ok(Order::Settings),
+        (Some(Word::Settings), ..) => Ok(Order::Settings { of_default: default }),
         (Some(Word::Set), ..) => {
-            Ok(Order::Set { key: rule.unwrap_or_default(), value: value.unwrap_or_default() })
+            let (key, value) = (rule.unwrap_or_default(), value.unwrap_or_default());
+            Ok(Order::Set { key, value, in_default: default })
         }
         (Some(Word::Restore), ..) => {
             Ok(Order::Restore { finding: dismissals::id(&rule.unwrap_or_default())?, file })

@@ -4,7 +4,8 @@ use std::time::Duration;
 use crate::agents::{self, How, Kind, Mode, Opening, Reach, Rule, Wall, Who};
 use crate::clean;
 use crate::config::{
-    self, Action, Exception, Lowered, Mistake, PREFIX, Profile, Source, Wrong, renamed,
+    self, Action, Applied, Exception, Lowered, Mistake, Origin as From, PREFIX, Set, Source, Wrong,
+    renamed,
 };
 use crate::content::{RepoPath, Side};
 use crate::dependencies::{ECOSYSTEMS, toolbox};
@@ -60,7 +61,10 @@ pub enum Problem {
     UnknownSetting { asked: String, known: Vec<String> },
     UnknownValue { asked: String, options: Vec<&'static str> },
     Settings(Vec<Mistake>),
-    NotChanged(String),
+    DefaultSettings(String, Vec<Mistake>),
+    NoDefaults,
+    NotChanged(String, String),
+    NotEditable(String),
     NoDismissal(String),
     UnknownEcosystem(String),
     NoEcosystem,
@@ -83,9 +87,15 @@ pub enum Reason {
     Git(String),
     Module(String, String),
     Configuration(Mistake),
+    Default(String, Mistake),
     Dismissals(Mistake),
     NotAvailable(String),
     EverythingOff,
+}
+
+fn settings_list(settings: &[Set]) -> String {
+    let one = |one: &Set| format!("{} = {}", clean::text(one.name), one.value);
+    settings.iter().map(one).collect::<Vec<_>>().join(", ")
 }
 
 const KINDS: usize = 6;
@@ -108,11 +118,14 @@ Uso:
   stardome ignore <id> --reason <texto>   descarta un aviso, con el motivo
   stardome restore <huella>               quita un descarte
   stardome settings                       muestra la configuración y los descartes, en JSON
-  stardome set <ajuste> <valor>           cambia stardome.toml, sin tocar lo demás
+  stardome set <ajuste> <valor>           cambia stardome.toml, sin tocar lo demás;
+                                          con default, sigue lo que tengas por defecto
 
 Opciones:
   --format <formato>      text (si no se indica), sarif o summary (JSON breve);
                           en download, text o json
+  --default               en settings y set, tu configuración por defecto, para todos
+                          tus proyectos
   --until <AAAA-MM-DD>    último día en que vale el descarte
   --file <ruta>           elige el archivo si el mismo id está en varios
   -h, --help              muestra esta ayuda
@@ -142,11 +155,14 @@ Usage:
   stardome ignore <id> --reason <text>    dismisses a finding, with the reason
   stardome restore <fingerprint>          removes a dismissal
   stardome settings                       shows the settings and dismissals, in JSON
-  stardome set <setting> <value>          changes stardome.toml and leaves the rest
+  stardome set <setting> <value>          changes stardome.toml and leaves the rest;
+                                          with default, it follows your default settings
 
 Options:
   --format <format>       text (by default), sarif or summary (short JSON);
                           in download, text or json
+  --default               in settings and set, your default settings, for all your
+                          projects
   --until <YYYY-MM-DD>    last day on which the dismissal counts
   --file <path>           chooses the file if the same id is in several
   -h, --help              shows this help
@@ -487,18 +503,37 @@ impl Lang {
                     format!("\"{asked}\" is not valid here. Use one of these: {options}."),
                 )
             }
-            Problem::Settings(mistakes) => {
-                let list = self.mistakes(config::FILE, mistakes).join("\n  ");
+            Problem::Settings(_) | Problem::DefaultSettings(..) => {
+                let (file, mistakes) = match problem {
+                    Problem::DefaultSettings(file, mistakes) => (&file[..], &mistakes[..]),
+                    Problem::Settings(mistakes) => (config::FILE, &mistakes[..]),
+                    _ => (config::FILE, &[][..]),
+                };
+                let list = self.mistakes(file, mistakes).join("\n  ");
                 self.pick(
                     format!("no se ha cambiado: hay que corregir antes el archivo.\n  {list}"),
                     format!("it was not changed: the file has to be fixed first.\n  {list}"),
                 )
             }
-            Problem::NotChanged(detail) => {
-                let (detail, file) = (clean::text(detail), config::FILE);
+            Problem::NoDefaults => self
+                .pick(
+                    "no se encuentra tu carpeta de configuración, donde va la configuración por \
+                    defecto.",
+                    "your configuration folder, where the default settings go, was not found.",
+                )
+                .to_string(),
+            Problem::NotChanged(file, detail) => {
+                let (detail, file) = (clean::text(detail), clean::text(file));
                 self.pick(
                     format!("no se ha podido cambiar {file}: {detail}"),
                     format!("{file} could not be changed: {detail}"),
+                )
+            }
+            Problem::NotEditable(detail) => {
+                let detail = clean::text(detail);
+                self.pick(
+                    format!("no se ha podido cambiar el archivo: {detail}"),
+                    format!("the file could not be changed: {detail}"),
                 )
             }
             Problem::UnknownEcosystem(asked) => {
@@ -608,6 +643,7 @@ impl Lang {
                 format!("{}: {}", clean::text(module), clean::text(detail))
             }
             Reason::Configuration(mistake) => self.mistake(config::FILE, mistake),
+            Reason::Default(place, mistake) => self.mistake(&clean::text(place), mistake),
             Reason::Dismissals(mistake) => self.mistake(dismissals::FILE, mistake),
             Reason::NotAvailable(module) => {
                 let module = clean::text(module);
@@ -693,12 +729,9 @@ impl Lang {
 
     fn configuration(self, outcome: &Outcome) -> String {
         let applied = &outcome.config;
-        let profile = match applied.settings.profile {
-            Profile::Basic => "basic",
-            Profile::Recommended => "recommended",
-            Profile::Strict => "strict",
-        };
-        let mut text = match (&applied.source, applied.found) {
+        let profile = applied.settings.profile().word();
+        let found = applied.found && applied.settings.origin(config::PROFILE) != From::Default;
+        let mut text = match (&applied.source, found) {
             _ if !applied.mistakes.is_empty() => {
                 let place = match &applied.source {
                     Source::Base(name) => {
@@ -725,6 +758,10 @@ impl Lang {
                     format!("Settings: {profile} profile, from the stardome.toml in {name}."),
                 )
             }
+            _ if applied.settings.origin(config::PROFILE) == From::Default => self.pick(
+                format!("Configuración: perfil {profile}, el que tienes por defecto."),
+                format!("Settings: {profile} profile, your default."),
+            ),
             (Source::Base(name), false) => {
                 let name = clean::text(name);
                 self.pick(
@@ -754,7 +791,48 @@ impl Lang {
                 "\nThe stardome.toml in this folder differs from the base branch and was not used.",
             );
         }
+        let defaults = applied.settings.set_by(From::Default);
+        if !applied.personal.mistakes.is_empty() {
+            let place = clean::text(applied.personal.shown.as_deref().unwrap_or_default());
+            text += &self.pick(
+                format!("\nTu configuración por defecto ({place}) tiene errores y no se ha usado."),
+                format!("\nYour default settings ({place}) have mistakes and were not used."),
+            );
+        } else if !defaults.is_empty() {
+            let (defaults, place) = (settings_list(&defaults), &applied.personal.shown);
+            let place = clean::text(place.as_deref().unwrap_or_default());
+            text += &self.pick(
+                format!("\nPor defecto, según {place}: {defaults}."),
+                format!("\nBy default, from {place}: {defaults}."),
+            );
+        }
+        for remark in self.default_remarks(applied) {
+            text += &format!("\n{remark}");
+        }
         text
+    }
+
+    pub(crate) fn default_remarks(self, applied: &Applied) -> Vec<String> {
+        let settings = &applied.settings;
+        let (usual, default) = (settings.without_default(), settings.without_own());
+        let by_default = settings.asks_less(&usual, From::Default);
+        let mut remarks = Vec::new();
+        if !by_default.is_empty() {
+            let list = settings_list(&by_default);
+            remarks.push(self.pick(
+                format!("Tu configuración por defecto pide menos de lo habitual: {list}."),
+                format!("Your default settings ask for less than usual: {list}."),
+            ));
+        }
+        let by_project = settings.asks_less(&default, From::Project);
+        if applied.personal.exists() && !by_project.is_empty() {
+            let list = settings_list(&by_project);
+            remarks.push(self.pick(
+                format!("Este proyecto pide menos que tu configuración por defecto: {list}."),
+                format!("This project asks for less than your default settings: {list}."),
+            ));
+        }
+        remarks
     }
 
     fn dismissals_source(self, outcome: &Outcome) -> String {
@@ -1094,6 +1172,14 @@ impl Lang {
                     "the findings about the settings themselves cannot be changed",
                 )
                 .to_string(),
+            Wrong::OnlyInProjects => self
+                .pick(
+                    "las excepciones van en el stardome.toml de cada proyecto, no en la \
+                    configuración por defecto",
+                    "exceptions go in the stardome.toml of each project, not in the default \
+                    settings",
+                )
+                .to_string(),
             Wrong::OwnRules => self
                 .pick(
                     "las reglas propias todavía no están disponibles",
@@ -1286,12 +1372,17 @@ impl Lang {
         (text, fix)
     }
 
-    pub(crate) fn starting_file<'a>(self, modules: impl Iterator<Item = &'a str>) -> String {
+    pub(crate) fn starting_file<'a>(
+        self,
+        modules: impl Iterator<Item = &'a str>,
+        is_default: bool,
+    ) -> String {
         let modules: String = modules.map(|name| format!("# \"{name}\" = \"block\"\n")).collect();
         let [intro, profiles, ignored, levels, exceptions] = self.pick(
             [
                 "Configuración de Stardome. Vale la que hay en la rama base, no la del cambio que \
-                 se revisa.",
+                 se revisa.\n\
+                 # Lo que no esté puesto aquí sigue la configuración por defecto de cada persona.",
                 "basic: solo bloquean las claves y los permisos de los agentes; lo demás avisa.\n\
                  # recommended: bloquean los avisos de gravedad alta.\n\
                  # strict: bloquean también los de gravedad media.",
@@ -1308,7 +1399,8 @@ impl Lang {
             ],
             [
                 "Stardome settings. The ones in the base branch count, not the ones in the change \
-                 under review.",
+                 under review.\n\
+                 # Whatever is not set here follows the default settings of each person.",
                 "basic: only secrets and agent permissions block; the rest warns.\n\
                  # recommended: findings of high severity block.\n\
                  # strict: findings of medium severity block too.",
@@ -1322,10 +1414,25 @@ impl Lang {
                 "Exceptions for a folder, a rule or both. If several match, the last one wins.",
             ],
         );
+        let start = |intro: &str| {
+            format!(
+                "# {intro}\n\n# {profiles}\n# profile = \"recommended\"\n\n# {ignored}\n\
+                # ignored_settings = \"warn\"\n\n# {levels}\n[modules]\n{modules}"
+            )
+        };
+        if is_default {
+            return start(self.pick(
+                "Configuración de Stardome por defecto, para todos tus proyectos.\n\
+                 # Lo que un proyecto ponga en su stardome.toml manda sobre esto. No sale de \
+                 este equipo.",
+                "Default Stardome settings, for all your projects.\n\
+                 # What a project sets in its stardome.toml wins over this. It stays on this \
+                 computer.",
+            ));
+        }
+        let start = start(intro);
         format!(
-            "# {intro}\n\n# {profiles}\nprofile = \"recommended\"\n\n# {ignored}\n\
-            ignored_settings = \"warn\"\n\n# {levels}\n[modules]\n\
-            {modules}\n# {exceptions}\n# [[exceptions]]\n# in = \"examples/**\"\n\
+            "{start}\n# {exceptions}\n# [[exceptions]]\n# in = \"examples/**\"\n\
             # rule = \"stardome:traps/swallowed-error\"\n# action = \"off\"\n"
         )
     }
@@ -1334,11 +1441,11 @@ impl Lang {
         let path = clean::text(path);
         self.pick(
             format!(
-                "Creado {path}, con el perfil recommended.\nEdítalo y llévalo a la rama base: \
+                "Creado {path}, sin nada puesto.\nEdítalo y llévalo a la rama base: \
                 hasta entonces no se usa.\n"
             ),
             format!(
-                "Created {path}, with the recommended profile.\nEdit it and take it to the base \
+                "Created {path}, with nothing set.\nEdit it and take it to the base \
                 branch: it is not used until then.\n"
             ),
         )
@@ -2627,16 +2734,38 @@ impl Lang {
         mistakes.iter().take(MENTIONED).map(|one| self.mistake(file, one)).collect()
     }
 
-    pub(crate) fn changed(self, key: &str, value: &str) -> String {
-        let file = config::FILE;
+    fn set_to(self, key: &str, value: Option<&str>) -> String {
+        match value {
+            Some(value) => format!("{key} = {value}"),
+            None if key == "all" => self.pick("nada puesto", "nothing set").to_string(),
+            None => self.pick(format!("{key}, sin poner"), format!("{key}, not set")),
+        }
+    }
+
+    pub(crate) fn changed(self, key: &str, value: Option<&str>) -> String {
+        let (file, now) = (config::FILE, self.set_to(key, value));
         self.pick(
             format!(
-                "Cambiado en {file}: {key} = {value}\nLlévalo a la rama base: hasta entonces no \
+                "Cambiado en {file}: {now}\nLlévalo a la rama base: hasta entonces no \
                 se usa.\n"
             ),
             format!(
-                "Changed in {file}: {key} = {value}\nTake it to the base branch: it is not used \
+                "Changed in {file}: {now}\nTake it to the base branch: it is not used \
                 until then.\n"
+            ),
+        )
+    }
+
+    pub(crate) fn default_changed(self, file: &str, key: &str, value: Option<&str>) -> String {
+        let (file, now) = (clean::text(file), self.set_to(key, value));
+        self.pick(
+            format!(
+                "Cambiado en {file}: {now}\nVale desde ahora en todos los proyectos que no pongan \
+                otra cosa.\n"
+            ),
+            format!(
+                "Changed in {file}: {now}\nIt counts from now on in every project that does not \
+                set something else.\n"
             ),
         )
     }
@@ -3160,7 +3289,7 @@ impl Lang {
             "configuration/lowered" => self.pick(
                 [
                     "un cambio en stardome.toml que puede apagar avisos o hacer que dejen de \
-                        bloquear.",
+                        bloquear, comparado con lo de antes o con tu configuración por defecto.",
                     "quien hace el cambio podría quitarse de encima la revisión de los \
                         siguientes. Este se revisa todavía con la configuración de la rama base.",
                     "acéptalo solo si lo has pedido tú. Si no, recupera el archivo de la rama \
@@ -3168,7 +3297,7 @@ impl Lang {
                 ],
                 [
                     "a change in stardome.toml that may turn off findings or stop them from \
-                        blocking.",
+                        blocking, compared with what was there or with your default settings.",
                     "whoever makes the change could avoid the review of the next ones. This one \
                         is still reviewed with the settings of the base branch.",
                     "accept it only if you asked for it. If not, restore the file of the base \

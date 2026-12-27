@@ -99,6 +99,10 @@ pub fn review(
     let mut unreviewed = scope.unreviewed;
     let mut tell = |reason| _ = unreviewed.insert(Unreviewed { path: None, reason });
     config.mistakes.iter().cloned().map(Reason::Configuration).for_each(&mut tell);
+    let personal = &config.personal;
+    let place = personal.shown.clone().unwrap_or_default();
+    let broken = personal.mistakes.iter().cloned();
+    broken.map(|one| Reason::Default(place.clone(), one)).for_each(&mut tell);
     dismissals.mistakes.iter().cloned().map(Reason::Dismissals).for_each(&mut tell);
     settings.missing(modules).into_iter().map(Reason::NotAvailable).for_each(&mut tell);
     if !modules.is_empty() && !modules.iter().any(|module| settings.works(&**module)) {
@@ -202,7 +206,7 @@ pub fn review(
                 let Finding { rule, location, .. } = &notice.finding;
                 let treatment = settings.treatment(&notice.module, rule, &location.path);
                 notice.blocks_from = match treatment {
-                    _ if origin == Origin::Ignored && !settings.ignored_block => None,
+                    _ if origin == Origin::Ignored && !settings.ignored_block() => None,
                     Treatment::BlockFrom(severity) => Some(severity),
                     Treatment::Off | Treatment::Warn => None,
                 };
@@ -221,7 +225,8 @@ pub fn review(
         dismissals.apply(&mut current);
         findings::add(&mut notices, current, origin);
         if only_changes {
-            let settings = config::review(&change, modules, lang).map(|one| (config::NAME, one));
+            let settings = config::review(&change, &personal.layer, modules, lang);
+            let settings = settings.map(|one| (config::NAME, one));
             let accepted = dismissals::review(&change, &dismissals, lang);
             let own = settings.into_iter().chain(accepted.map(|one| (dismissals::NAME, one)));
             let found = own.map(|(name, finding)| (name.to_string(), finding)).collect();

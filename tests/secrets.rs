@@ -27,6 +27,7 @@ impl Desk {
             .args(args)
             .current_dir(&self.project.root)
             .env("HOME", home)
+            .env_remove("XDG_CONFIG_HOME")
             .env("XDG_DATA_HOME", home.join("data"))
             .env("TMPDIR", home.join("tmp"))
             .env("LC_ALL", "es_ES.UTF-8")

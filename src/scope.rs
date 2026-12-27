@@ -11,6 +11,7 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
 use crate::Limits;
+use crate::config::personal::Personal;
 use crate::config::{self, Applied, Source, Written, Wrong};
 use crate::content::{Change, Content, File, RepoPath, Version};
 use crate::dismissals::{self, Dismissals};
@@ -132,7 +133,8 @@ pub fn collect(
     let mut collector = Collector::new(&repo, limits);
     let mut scope = compare(&mut collector, &tree)?;
     let written = |file| collector.written(file, only_changes, base.as_ref());
-    let config = Applied::new(written((config::FILE, config::LARGEST))?, modules);
+    let personal = Personal::read(limits.defaults.as_deref(), modules);
+    let config = Applied::new(written((config::FILE, config::LARGEST))?, personal, modules);
     let accepted = written((dismissals::FILE, dismissals::LARGEST))?;
     let proposed = collector.in_folder(dismissals::FILE, dismissals::LARGEST);
     let dismissals = Dismissals::new(accepted, proposed, &repo);
