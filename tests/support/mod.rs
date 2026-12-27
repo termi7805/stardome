@@ -172,6 +172,7 @@ pub fn finding(rule: &str, severity: Severity, side: Side, version: &Version) ->
         fix: format!("Fix of {rule}"),
         shown: None,
         was: None,
+        same: None,
         context: None,
         detail: String::new(),
     }

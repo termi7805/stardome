@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use super::lexer::{Kind, Language, Source, digest};
@@ -28,7 +28,8 @@ pub struct Function {
     pub body: u64,
     pub lines: Vec<u64>,
     pub checks: Vec<Check>,
-    pub uses: HashSet<u64>,
+    pub words: Vec<u64>,
+    pub shape: u64,
     pub end: usize,
     content: Range<usize>,
     can_be_empty: bool,
@@ -52,6 +53,20 @@ pub struct Check {
     pub text: u64,
     pub range: Range<usize>,
     pub trivial: bool,
+    pub idle: bool,
+    pub exact: bool,
+}
+
+impl Check {
+    pub fn is_real(&self) -> bool {
+        !self.trivial && !self.idle
+    }
+}
+
+impl Function {
+    pub fn real_checks(&self) -> usize {
+        self.checks.iter().filter(|check| check.is_real()).count()
+    }
 }
 
 struct Swallowed {
@@ -109,7 +124,8 @@ impl Reader<'_> {
             body: 0,
             lines: Vec::new(),
             checks: Vec::new(),
-            uses: HashSet::new(),
+            words: Vec::new(),
+            shape: 0,
             end: self.source.range(content.end.saturating_sub(1)).end,
             content,
             can_be_empty: true,
@@ -247,6 +263,8 @@ impl Reader<'_> {
                     text: self.hash(attribute.clone()),
                     range,
                     trivial: false,
+                    idle: false,
+                    exact: false,
                 });
             }
         }
@@ -1055,9 +1073,18 @@ impl Reader<'_> {
             let (function, totals) = (&mut functions[index], &mut state[index]);
             let text = digest(source.text(at));
             totals.body = digest((totals.body, text));
-            if kind == Kind::Word {
-                function.uses.insert(text);
-            }
+            let part = match kind {
+                Kind::Word => {
+                    let next = totals.words.len();
+                    let number = *totals.words.entry(text).or_insert(next);
+                    if number == next {
+                        function.words.push(text);
+                    }
+                    digest(number)
+                }
+                _ => text,
+            };
+            totals.shape = digest((totals.shape, kind == Kind::Word, part));
             if !matches!(kind, Kind::Sign(_)) || !line.is_empty() {
                 line.push(text);
             }
@@ -1075,11 +1102,14 @@ impl Reader<'_> {
                 skip = end;
                 let trivial = self.is_trivial(at..end);
                 let range = range.start..source.range(end - 1).end;
-                function.checks.push(Check { text: self.hash(at..end), range, trivial });
+                let text = self.hash(at..end);
+                let (idle, exact) = (self.is_never_reached(at, end), self.is_exact(at..end));
+                function.checks.push(Check { text, range, trivial, idle, exact });
             }
         }
         for (function, totals) in functions.iter_mut().zip(state) {
             function.body = totals.body;
+            function.shape = totals.shape;
             function.empty = function.can_be_empty && !totals.content;
         }
         self.analysis.functions = functions;
@@ -1146,6 +1176,50 @@ impl Reader<'_> {
         (found && end <= self.source.len()).then_some(end)
     }
 
+    fn is_never_reached(&self, at: usize, end: usize) -> bool {
+        let source = self.source;
+        if self.language != Language::Python || !source.is_word(at, "assert") {
+            return false;
+        }
+        let after = match source.kind(end) {
+            Some(Kind::Line(after)) => after,
+            None => 0,
+            _ => return false,
+        };
+        let mut least = None;
+        for line in (at.saturating_sub(NEAR)..at).rev() {
+            let Some(Kind::Line(indent)) = source.kind(line) else { continue };
+            if least.is_some_and(|least| indent >= least) {
+                continue;
+            }
+            let opens = least.is_some();
+            least = Some(indent);
+            let first = line + 1 + usize::from(source.is_word(line + 1, "async"));
+            if source.is_word(first, "with") {
+                let raises = |at: &usize| {
+                    matches!(source.word(*at), Some(b"raises" | b"assertRaises"))
+                        && source.is(at + 1, b'(')
+                };
+                if (first + 1..first + 5).any(|at| raises(&at)) {
+                    return after <= indent;
+                }
+            } else if opens && !source.is_word(first, "for") {
+                return false;
+            }
+        }
+        false
+    }
+
+    fn is_exact(&self, tokens: Range<usize>) -> bool {
+        self.language == Language::Python
+            && self.source.is_word(tokens.start, "raises")
+            && tokens.clone().any(|at| {
+                self.source.is_word(at, "match")
+                    && self.source.is(at + 1, b'=')
+                    && self.source.kind(at + 2) == Some(Kind::Text)
+            })
+    }
+
     fn is_trivial(&self, tokens: Range<usize>) -> bool {
         if tokens.len() > 14 {
             return false;
@@ -1187,6 +1261,8 @@ impl Reader<'_> {
 #[derive(Default)]
 struct Totals {
     body: u64,
+    shape: u64,
+    words: HashMap<u64, usize>,
     content: bool,
 }
 

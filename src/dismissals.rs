@@ -310,6 +310,7 @@ pub fn review(change: &Change, dismissals: &Dismissals, lang: Lang) -> Option<Fi
         fix,
         shown: None,
         was: None,
+        same: None,
         context,
         detail,
     })

@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::clean;
-use crate::content::{RepoPath, Side};
+use crate::content::Side;
 use crate::findings::{Notice, Origin, Place};
 use crate::module::{Finding, Severity};
 use crate::outcome::{ModuleState, Outcome, Verdict};
@@ -37,15 +37,29 @@ pub fn render(outcome: &Outcome, lang: Lang, color: bool) -> String {
     for notice in dated {
         let finding = &notice.finding;
         let alike = &groups[&kind(notice)];
-        if finding.severity < Severity::High && alike.len() >= REPEATED {
+        let same = |test: fn(&Notice, &Notice) -> bool| alike.iter().all(|one| test(one, notice));
+        let one_text = same(|one, other| one.finding.explanation == other.finding.explanation);
+        if alike.len() >= REPEATED && (one_text || finding.severity < Severity::High) {
             if told.insert(kind(notice)) {
-                let (severity, path) = (severity(finding.severity), finding.location.path.shown());
-                let (rule, count) = (clean::text(&finding.rule), alike.len());
-                let _ = writeln!(text, "{severity}  {path}  {rule}  ×{count}");
+                let (severity, rule) = (severity(finding.severity), clean::text(&finding.rule));
+                let one_file =
+                    same(|one, other| one.finding.location.path == other.finding.location.path);
+                let path = match one_file {
+                    true => format!("{}  ", finding.location.path.shown()),
+                    false => String::new(),
+                };
+                let _ = writeln!(text, "{severity}  {path}{rule}  ×{}", alike.len());
+                if one_text {
+                    let _ = writeln!(text, "  {}", clean::text(&finding.explanation));
+                }
                 for notice in alike {
-                    let explanation = clean::text(&notice.finding.explanation);
+                    let place = if one_file { spot(notice) } else { place(notice) };
                     let id = &notice.fingerprint[..SHORT];
-                    let _ = writeln!(text, "  {}  {explanation}  id: {id}", spot(notice));
+                    let explanation = match one_text {
+                        true => String::new(),
+                        false => format!("  {}", clean::text(&notice.finding.explanation)),
+                    };
+                    let _ = writeln!(text, "  {place}{explanation}  id: {id}");
                     for detail in lang.origin(notice) {
                         let _ = writeln!(text, "    {detail}");
                     }
@@ -170,11 +184,11 @@ fn cut(text: &mut String, total: usize, lang: Lang) {
     }
 }
 
-type Kind<'a> = (&'a RepoPath, &'a str, &'a str, Severity, bool);
+type Kind<'a> = (&'a str, &'a str, Severity, bool);
 
 fn kind(notice: &Notice) -> Kind<'_> {
-    let Finding { rule, fix, location, severity, .. } = &notice.finding;
-    (&location.path, rule, fix, *severity, notice.blocks())
+    let Finding { rule, fix, severity, .. } = &notice.finding;
+    (rule, fix, *severity, notice.blocks())
 }
 
 fn spot(notice: &Notice) -> String {

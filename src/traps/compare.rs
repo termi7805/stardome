@@ -7,6 +7,7 @@ use super::{Fact, Mark, Off};
 use crate::content::Side;
 
 const COMPARISONS: usize = 50_000_000;
+const MOST_ALIKE: usize = 100;
 
 pub struct Facts {
     pub before: Option<Analysis>,
@@ -41,8 +42,15 @@ pub fn compare(files: &[Facts]) -> Vec<(usize, Side, Mark)> {
         });
         all.filter(|test| test.function.is_test == is_test).collect()
     };
+    let defined = |side: Side| -> HashSet<u64> {
+        analyses(side).flat_map(|(_, found)| found.defined.iter().copied()).collect()
+    };
+    let (known, kept) = (defined(Side::Before), defined(Side::After));
+    let is_renamed = |old: u64, new: u64| {
+        known.contains(&old) && !kept.contains(&old) && kept.contains(&new) && !known.contains(&new)
+    };
     let mut tests = Pairs::new(functions(Side::Before, true), functions(Side::After, true));
-    tests.pair_tests();
+    tests.pair_tests(&is_renamed);
     let mut helpers = Pairs::new(functions(Side::Before, false), functions(Side::After, false));
     helpers.pair_by(|test| Some((test.file, &test.function.name)));
 
@@ -56,10 +64,6 @@ pub fn compare(files: &[Facts]) -> Vec<(usize, Side, Mark)> {
     };
     let (had, has) = (checks(Side::Before), checks(Side::After));
     let is_lost = |text: &u64| has.get(text).copied().unwrap_or(0) < had[text];
-    let defined = |side: Side| -> HashSet<u64> {
-        analyses(side).flat_map(|(_, found)| found.defined.iter().copied()).collect()
-    };
-    let (known, kept) = (defined(Side::Before), defined(Side::After));
     let mut plain: HashMap<(usize, u64), &Function> = HashMap::new();
     for test in &helpers.after {
         for key in [digest(&test.function.name), test.function.body] {
@@ -90,7 +94,7 @@ pub fn compare(files: &[Facts]) -> Vec<(usize, Side, Mark)> {
             marks.push((file, Side::After, mark(fact, idle.start..idle.head)));
         } else if function.checks.is_empty() || function.checks.iter().any(|c| is_lost(&c.text)) {
             let gone = |word: &u64| known.contains(word) && !kept.contains(word);
-            let with_code = function.uses.iter().any(gone);
+            let with_code = function.words.iter().any(gone);
             let fact = Fact::TestRemoved { name, with_code, other: replaced.remove(&index) };
             marks.push((file, Side::Before, mark(fact, function.start..function.end)));
         }
@@ -102,26 +106,27 @@ pub fn compare(files: &[Facts]) -> Vec<(usize, Side, Mark)> {
         }
         let count = |function: &Function| {
             let mut counts: HashMap<u64, usize> = HashMap::new();
-            for check in function.checks.iter().filter(|check| !check.trivial) {
+            for check in function.checks.iter().filter(|check| check.is_real()) {
                 *counts.entry(check.text).or_default() += 1;
             }
             counts
         };
         let mut kept = count(after);
         let mut lost: Vec<&Check> = Vec::new();
-        for check in before.checks.iter().filter(|check| !check.trivial) {
+        for check in before.checks.iter().filter(|check| check.is_real()) {
             match kept.get_mut(&check.text).filter(|left| **left > 0) {
                 Some(left) => *left -= 1,
                 None if is_lost(&check.text) => lost.push(check),
                 None => {}
             }
         }
-        let real_checks =
-            |function: &Function| function.checks.iter().filter(|c| !c.trivial).count();
-        let fewer = real_checks(before).saturating_sub(real_checks(after)).min(lost.len());
+        let exact = |function: &Function| function.checks.iter().filter(|c| c.exact).count();
+        let had = before.real_checks();
+        let has = after.real_checks() + exact(after).saturating_sub(exact(before));
+        let fewer = had.saturating_sub(has).min(lost.len());
         let lines: HashSet<_> = before.lines.iter().collect();
         let only_removed = after.lines.iter().all(|line| lines.contains(line));
-        if fewer > 0 && (only_removed || real_checks(after) * 2 <= real_checks(before)) {
+        if fewer > 0 && (only_removed || has * 2 <= had) {
             let fact =
                 Fact::ChecksRemoved { name: before.name.clone(), count: fewer, only_removed };
             let end = lost.iter().map(|check| check.range.end).max().unwrap_or(before.end);
@@ -230,14 +235,43 @@ impl<'a> Pairs<'a> {
         }
     }
 
-    fn pair_tests(&mut self) {
+    fn pair_tests(&mut self, is_renamed: &dyn Fn(u64, u64) -> bool) {
         let body = |test: &Test| (!test.function.empty).then_some(test.function.body);
         self.pair_by(|test| Some((test.file, test.function.name.as_str(), test.function.body)));
         self.pair_by(|test| Some((test.file, body(test)?)));
         self.pair_by(body);
         self.pair_by(|test| Some((test.file, test.function.name.as_str())));
+        self.pair_renamed(is_renamed);
         if !self.pair_similar() {
             self.pair_by(|test| Some(test.function.name.as_str()));
+        }
+    }
+
+    fn pair_renamed(&mut self, is_renamed: &dyn Fn(u64, u64) -> bool) {
+        let mut shapes: HashMap<(u64, usize), Vec<usize>> = HashMap::new();
+        for (index, test) in self.after.iter().enumerate().filter(|(index, _)| !self.taken[*index])
+        {
+            let Function { shape, words, empty, .. } = test.function;
+            if !empty {
+                shapes.entry((*shape, words.len())).or_default().push(index);
+            }
+        }
+        for (from, before) in self.before.iter().enumerate() {
+            let Function { shape, words, .. } = before.function;
+            let Some(alike) = shapes.get_mut(&(*shape, words.len())) else { continue };
+            if self.partner[from].is_some() {
+                continue;
+            }
+            let found = alike.iter().take(MOST_ALIKE).position(|to| {
+                let after = self.after[*to];
+                let mut pairs = words.iter().zip(&after.function.words);
+                after.file == before.file
+                    && pairs.all(|(old, new)| old == new || is_renamed(*old, *new))
+            });
+            if let Some(to) = found.map(|at| alike.remove(at)) {
+                self.partner[from] = Some(to);
+                self.taken[to] = true;
+            }
         }
     }
 
@@ -287,13 +321,11 @@ impl<'a> Pairs<'a> {
     }
 
     fn replaced(&self) -> HashMap<usize, String> {
-        let real_checks =
-            |function: &Function| function.checks.iter().filter(|c| !c.trivial).count();
         let mut new: HashMap<usize, Vec<_>> = HashMap::new();
         for (index, test) in self.after.iter().enumerate().filter(|(index, _)| !self.taken[*index])
         {
             let function = test.function;
-            if !function.empty && function.off.is_none() && real_checks(function) > 0 {
+            if !function.empty && function.off.is_none() && function.real_checks() > 0 {
                 new.entry(test.file).or_default().push((index, terms(&function.name)));
             }
         }
@@ -312,7 +344,7 @@ impl<'a> Pairs<'a> {
                 left -= work;
                 let score = crate::scope::shared(&old, terms) * 1000;
                 let score = score / old.len().max(terms.len()).max(1);
-                let enough = real_checks(self.after[*to].function) >= real_checks(test.function);
+                let enough = self.after[*to].function.real_checks() >= test.function.real_checks();
                 if score >= 333 && enough {
                     matches.push((1000 - score, from, *to));
                 }

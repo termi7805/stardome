@@ -12,7 +12,8 @@ use crate::texts::Lang;
 
 pub const FORMAT: u32 = 1;
 const MOST_FINDINGS: usize = 100;
-const MOST_PLACES: usize = 20;
+const LEAST_PLACES: usize = 20;
+const MOST_PLACES: usize = 2000;
 const MOST_NOTES: usize = 20;
 const LONGEST: usize = 1000;
 const SHORT: usize = 12;
@@ -41,6 +42,14 @@ pub fn render(outcome: &Outcome, compared: Option<&Compared>, lang: Lang) -> Str
         let first = group.notices[0];
         std::cmp::Reverse((first.blocks(), first.finding.severity))
     });
+    let sure = groups.iter().take(MOST_FINDINGS).map(|group| group.notices.len().min(LEAST_PLACES));
+    let mut left = MOST_PLACES - sure.sum::<usize>();
+    let listed = groups.iter().take(MOST_FINDINGS).map(|group| {
+        let more = group.notices.len().saturating_sub(LEAST_PLACES).min(left);
+        left -= more;
+        finding(group, LEAST_PLACES + more, compared, lang)
+    });
+    let findings: Vec<_> = listed.collect();
     let notes: Vec<_> = lang.missing(outcome).iter().map(|note| short(note)).collect();
     let settings = lang.default_remarks(&outcome.config);
     let remarks = outcome.modules.iter().flat_map(|module| &module.remarks);
@@ -58,7 +67,7 @@ pub fn render(outcome: &Outcome, compared: Option<&Compared>, lang: Lang) -> Str
         "complete": outcome.is_complete(),
         "base": outcome.base.as_ref().map(|base| &base.commit),
         "title": lang.result(outcome),
-        "findings": groups.iter().take(MOST_FINDINGS).map(|group| finding(group, compared, lang)).collect::<Vec<_>>(),
+        "findings": findings,
         "moreFindings": groups.len().saturating_sub(MOST_FINDINGS),
         "notes": notes.iter().take(MOST_NOTES).collect::<Vec<_>>(),
         "approvals": approvals.map(|one| &one.name).collect::<Vec<_>>(),
@@ -108,7 +117,12 @@ pub fn severity(severity: Severity) -> &'static str {
     }
 }
 
-fn finding(Group { text, fix, notices }: &Group, compared: Option<&Compared>, lang: Lang) -> Value {
+fn finding(
+    Group { text, fix, notices }: &Group,
+    most: usize,
+    compared: Option<&Compared>,
+    lang: Lang,
+) -> Value {
     let first = notices[0];
     let place = |notice: &&Notice| {
         let location = &notice.finding.location;
@@ -133,8 +147,8 @@ fn finding(Group { text, fix, notices }: &Group, compared: Option<&Compared>, la
         "blocks": first.blocks(),
         "text": text,
         "fix": sentence(fix),
-        "places": notices.iter().take(MOST_PLACES).map(place).collect::<Vec<_>>(),
-        "morePlaces": notices.len().saturating_sub(MOST_PLACES),
+        "places": notices.iter().take(most).map(place).collect::<Vec<_>>(),
+        "morePlaces": notices.len().saturating_sub(most),
     })
 }
 

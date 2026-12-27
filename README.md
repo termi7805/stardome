@@ -216,7 +216,7 @@ To tell the two cases of 0 apart, SARIF has `clean`, `warnings`, `blocking` or `
 - **`remarks`** says other things worth knowing, such as the date of the vulnerability data. They do not change the result.
 - **`pending`** says what is not reviewed because [a download is missing](#getting-it-ready): `module`, `title` and `text`, the `kinds` of dependencies, the approximate `size` in bytes (`null` if this system cannot use it) and `from` where. It is not a finding, and does not change the verdict: whoever shows the result should say it.
 - **`approvals`** has the names of [your own modules](#your-own-modules) that wait for an approval. The review is incomplete without them.
-- **Limits:** up to 100 findings, 20 places in each and 20 notes. `more…` counts the rest. Each text has up to 1000 characters.
+- **Limits:** up to 100 findings, 2000 places among all of them, with at least 20 for each finding, and 20 notes. `more…` counts the rest. Each text has up to 1000 characters.
 - **Compatibility:** `format` changes only if a field is removed or changes its meaning. New fields can appear at any time and must be ignored. `stardome info` gives the format in `summaryFormat` without reviewing anything.
 
 **To manage a project,** `stardome settings` gives the settings and dismissals of the folder in one line of JSON. `applied` says whether the base branch already has them, which is when they count. `stardome set` changes `profile`, `ignored_settings` or a module, and `default` leaves it without a value of its own, or all of them with `stardome set all default`. It refuses to touch a file with mistakes. `stardome restore` takes the `finding` of a dismissal, and `--file` if it is in several files.
@@ -638,7 +638,7 @@ Looks for passwords and keys written in the files, with the rules of [Betterleak
 
 | Rule | What it reports | Severity |
 |---|---|---|
-| `stardome:secrets/hardcoded-secret` | A key with the shape of a known service, a private key or a PKCS #12 file | High |
+| `stardome:secrets/hardcoded-secret` | A key with the shape of a known service, a private key or a PKCS #12 file | High; medium in tests, examples and documents if it can be an example: see below |
 | `stardome:secrets/possible-secret` | Something that looks like a password or key because of its name or shape | High if its value looks random, like a real key; low if it looks like an example, such as `changeme`; medium for the rest |
 
 Identifiers, such as a `client-id`, have low severity with either rule.
@@ -646,7 +646,10 @@ Identifiers, such as a `client-id`, have low severity with either rule.
 - **Fallback values are read too,** such as `process.env.API_KEY || "…"` or `${API_KEY:-…}`. The rules do not see many of them as they are, so Stardome also reads them as if they were an assignment.
 - **Encoded values are read too:** base64, hexadecimal, `%41` and `\u0041`, up to five layers deep.
 - **What the rules miss.** Stardome adds a few shapes of its own: Telegram bot tokens, hexadecimal, very long or random values with a telling name, and passwords in database connection strings.
-- **Where it is counts.** In tests, documents and files such as `.env.example`, or with a public name such as `VITE_…`, a random value is medium.
+- **Where it is counts.** In tests, `fixtures`, `testdata`, `examples` or `docs` folders, documents and files such as `.env.example`, or with a public name such as `VITE_…`, a random value is medium. In those places, so are private keys, Kubernetes secrets, JWT, passwords in addresses or `curl` commands, and keys for tests such as `sk_test_…`. A key of a known service that looks real, such as `sk_live_…`, is still high there.
+- **A private key needs a body.** Its first line alone, or followed by other text, is not a key. With a body it is one, even if its last line is missing or changed.
+- **What is not a secret.** The hashes that `go.sum`, `package-lock.json`, `Cargo.lock` and other lock files keep, if they have the exact length and are where a hash goes, and references such as `${{ secrets.TOKEN }}` without a literal value next to them. Anything else in those files is reported.
+- **A secret that was already in the file is not new** if its line changes around it. It is new if its value changes, if there is one more copy, if it goes to another file with a different line, or if it is now more serious.
 - **The secret is never repeated.** The finding gives the type and the place, never the value. The value does not go through temporary files or show up in errors either.
 - **Stardome does not check whether it works,** because that would send it over the internet.
 - **The project cannot hide findings.** The settings of other tools, such as `.betterleaks.toml`, `.betterleaksignore` or `betterleaks:allow` comments, are not used. No file is skipped because of its name either, as Betterleaks would do with `node_modules`, `package-lock.json` or `jquery.js`.
@@ -663,6 +666,7 @@ The rules, and the words to tell a key from normal text, come inside the program
 
 ### What `stardome:secrets` misses
 - A secret split into pieces, encrypted, or without a telling shape or name.
+- A secret written as if it were a hash of a lock file.
 - What is inside a compressed file, which is listed as not belonging to the module.
 - UTF-16 text, which is listed under "Not reviewed".
 - A secret in the name of a file: it is neither looked for nor masked.
@@ -691,7 +695,7 @@ Looks for what makes everything seem fine when it is not. It describes the fact,
 | `stardome:traps/removed-verification` | A verification step that disappears from CI, scripts or hooks | Medium |
 | `stardome:traps/lowered-coverage` | A coverage minimum that is lower or gone | Medium |
 
-Moving a test, renaming it, splitting its file or merging it with another one does not count as removing it.
+Moving a test, renaming it, also together with the code it calls, splitting its file or merging it with another one does not count as removing it. Neither does moving a check to `pytest.raises(…, match=…)`, or using another known tool for the same verification, such as `uv run pytest` instead of `tox`.
 
 ### What `stardome:traps` reads
 - **Code:** Rust, TypeScript, JavaScript and Python.
@@ -727,12 +731,12 @@ Severity is high when something runs or is allowed without anyone approving it a
 | `stardome:agents/added-plugin` | A new plugin or catalogue | Medium; high in OpenCode, which runs its code at start-up |
 | `stardome:agents/redirected-connection` | Another address for the traffic of the agent, or sessions that publish themselves | High; medium if it is local or only shared |
 | `stardome:agents/removed-restriction` | A ban, a required question, a hook that could stop the agent or a limit that disappears | High for bans and isolation; medium for the rest or if there is a similar one |
-| `stardome:agents/hidden-text` | Invisible characters and terminal commands, in any file or in its name | High in agent files, in Unicode tags and in long runs; medium for the rest |
+| `stardome:agents/hidden-text` | Invisible characters and terminal commands, in any file or in its name | High in agent files, in Unicode tags and in long runs; medium for the rest, and for the terminal commands that move the cursor in the recorded output of a test |
 | `stardome:agents/reordered-text` | Characters that change the order in which the text is shown | High if they force it, are left open or are in agent files; medium for the rest |
 
 Removing permissions, adding bans or changing only the format gives no findings.
 
-In the terminal, three or more findings of the same kind in the same file are shown together, unless they are of high severity. Each one keeps its `id`, and SARIF lists them one by one.
+In the terminal, three or more findings of the same kind are shown together, also if they are in several files. Those of high severity only if they say exactly the same. Each one keeps its place and its `id`, and SARIF lists them one by one.
 
 ### What `stardome:agents` reads
 - **Settings** of Claude Code (`.claude/`, `.mcp.json`), Codex (`.codex/`), OpenCode (`opencode.json`, `.opencode/`) and Antigravity (`.agents/`), in any subfolder, and the instructions in `CLAUDE.md`, `AGENTS.md` and `GEMINI.md`.

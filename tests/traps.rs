@@ -808,3 +808,91 @@ fn an_ignored_error_is_shown_where_it_is_ignored() {
         .collect();
     assert_eq!(shown, ["a.js swallowed-error:4", "b.py swallowed-error:3"]);
 }
+
+#[test]
+fn a_test_renamed_with_its_code_is_not_removed() {
+    let code = |name: &str| format!("def {name}(text):\n    return text.split(',')\n");
+    let test = |name: &str, call: &str| {
+        format!("def test_{name}():\n    assert {call}('a,b') == ['a', 'b']\n")
+    };
+    let both = |name: &str| [("src/a.py", code(name)), ("tests/test_a.py", test(name, name))];
+    let texts = |files: &[(&'static str, String); 2]| -> Vec<String> {
+        let (before, after) = (both("parse_row"), files);
+        let view = |files: &[(&'static str, String); 2]| {
+            files.iter().map(|(path, text)| (*path, text.clone())).collect::<Vec<_>>()
+        };
+        let (before, after) = (view(&before), view(after));
+        let short = |files: &[(&'static str, String)]| -> Vec<(&'static str, &'static str)> {
+            files.iter().map(|(path, text)| (*path, &*text.clone().leak())).collect()
+        };
+        change(&short(&before), &short(&after))
+    };
+    assert_eq!(texts(&both("read_line")), NONE);
+    let weaker = "def test_read_line():\n    assert read_line('a,b') != ['a', 'b']\n";
+    let after = [("src/a.py", code("read_line")), ("tests/test_a.py", weaker.to_string())];
+    assert_eq!(texts(&after), ["removed-test low"]);
+    let other = [("src/a.py", code("parse_row")), ("tests/test_a.py", test("load", "load"))];
+    assert_eq!(texts(&other), ["removed-test medium"]);
+}
+
+#[test]
+fn a_check_moved_to_the_expected_error_is_not_removed() {
+    let path = "tests/test_a.py";
+    let test = |body: &str| format!("def test_a():\n    value = make()\n{body}");
+    let by_hand = test(
+        "    try:\n        run(value)\n        assert False, 'no error'\n    except ValueError as e:\n        assert str(e) == 'bad'\n",
+    );
+    let expected = |arguments: &str, inside: &str| {
+        test(&format!("    with pytest.raises({arguments}):\n{inside}"))
+    };
+    let call = "        run(value)\n";
+    let moved = expected("ValueError, match='^bad$'", call);
+    assert_eq!(edit(path, &by_hand, &moved), NONE);
+    assert_eq!(edit(path, &by_hand, &expected("ValueError", call)), ["removed-check low"]);
+    let useless = expected("ValueError", "        assert run(value)\n");
+    assert_eq!(edit(path, &useless, &expected("ValueError", call)), NONE);
+    let looped = expected("ValueError", "        for one in value:\n            assert run(one)\n");
+    assert_eq!(edit(path, &looped, &expected("ValueError", call)), NONE);
+    assert_eq!(edit(path, &useless, &test("    run(value)\n")), ["removed-check low"]);
+    let useful = expected("ValueError", "        assert ready(value)\n        run(value)\n");
+    assert_eq!(edit(path, &useful, &expected("ValueError", call)), ["removed-check medium"]);
+    let after = format!("{}    assert value.closed\n", expected("ValueError", call));
+    assert_eq!(edit(path, &after, &expected("ValueError", call)), ["removed-check medium"]);
+}
+
+#[test]
+fn another_tool_for_the_same_verification_does_not_remove_it() {
+    let path = ".github/workflows/ci.yml";
+    let ci = |steps: &[&str]| {
+        let steps: String = steps.iter().map(|step| format!("      - run: {step}\n")).collect();
+        format!("jobs:\n  a:\n    steps:\n{steps}")
+    };
+    let swap = |before: &[&str], after: &[&str]| edit(path, &ci(before), &ci(after));
+    let same: [(&[&str], &[&str]); 9] = [
+        (&["tox"], &["uv run pytest"]),
+        (&["tox -e py312"], &["uv run --group dev python -m pytest -x"]),
+        (&["nox -s tests"], &["python -m pytest"]),
+        (&["tox -e linters"], &["uv run ruff check ."]),
+        (&["tox -e lint,typing"], &["uvx ruff check .", "uv run --with a mypy src"]),
+        (&["make test"], &["go test ./..."]),
+        (&["pytest"], &["uv run --extra dev pytest"]),
+        (&["npx jest"], &["node --test"]),
+        (&["tsc --noEmit"], &["npx tsgo --noEmit"]),
+    ];
+    for (before, after) in same {
+        assert_eq!(swap(before, after), NONE, "{before:?} {after:?}");
+    }
+    let lost: [(&[&str], &[&str]); 7] = [
+        (&["tox"], &["uv run ruff check ."]),
+        (&["tox"], &["uv sync"]),
+        (&["tox -e lint,typing"], &["uv run ruff check ."]),
+        (&["nox -s tests"], &["npx jest"]),
+        (&["make test"], &["ruff check ."]),
+        (&["pytest"], &["uv run --with pytest python a.py"]),
+        (&["npx jest"], &["node test.js"]),
+    ];
+    for (before, after) in lost {
+        assert_eq!(swap(before, after), ["removed-verification medium"], "{before:?} {after:?}");
+    }
+    assert_eq!(swap(&["tox", "pytest a"], &["pytest a"]), ["removed-verification medium"]);
+}

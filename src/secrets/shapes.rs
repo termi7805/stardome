@@ -1,7 +1,6 @@
 use super::Hit;
-use super::worth::{Worth, is_encrypted, is_random};
+use super::worth::{is_encrypted, is_random};
 use crate::content::Version;
-use crate::module::Severity;
 
 const NEAR: usize = 80;
 const SHORTEST_NAMED: usize = 30;
@@ -22,22 +21,21 @@ pub fn find(version: &Version) -> Vec<Hit> {
             let length = line[at..].iter().take_while(|byte| is_inside(**byte)).count();
             let end = at + length;
             if let Some((kind, from, to, sure)) = shape(line, at, end) {
-                hits.push(hit(kind, sure, number, from, to));
+                hits.push(hit(kind, sure, number, from, to).with(&line[from..to]));
             }
             at = end;
         }
         random(line, number, &mut hits);
         if let Some((from, to)) = connection(line) {
-            hits.push(hit("connection-password", false, number, from, to));
+            let found = hit("connection-password", false, number, from, to);
+            hits.push(found.with(&line[from..to]));
         }
     }
     hits
 }
 
 fn hit(kind: &str, sure: bool, line: usize, from: usize, to: usize) -> Hit {
-    let severity = std::cmp::Reverse(if sure { Severity::High } else { Severity::Medium });
-    let lines = Some([line, from + 1, line, to]);
-    Hit { severity, lines, kind: kind.to_string(), sure, decoded: false, worth: Worth::Unknown }
+    super::hit(kind, sure, false, Some([line, from + 1, line, to]))
 }
 
 fn is_inside(byte: u8) -> bool {
@@ -112,7 +110,7 @@ fn random(line: &[u8], number: usize, hits: &mut Vec<Hit>) {
             && is_random(value)
             && is_named(line, from)
         {
-            hits.push(hit("random-key", false, number, start, to));
+            hits.push(hit("random-key", false, number, start, to).with(value));
             at = to;
         }
     }

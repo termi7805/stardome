@@ -370,6 +370,7 @@ pub fn finish(change: &Change, mut told: Vec<Told>, lang: Lang, report: &mut Rep
             fix: one.fix,
             shown: None,
             was: None,
+            same: None,
             context: None,
             detail: one.detail,
         });

@@ -862,6 +862,7 @@ pub fn review(change: &Change, default: &Layer, modules: Modules, lang: Lang) ->
         fix,
         shown: None,
         was: None,
+        same: None,
         context: None,
         detail: String::new(),
     })

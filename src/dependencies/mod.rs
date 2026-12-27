@@ -262,6 +262,7 @@ impl Dependencies {
             fix,
             shown: None,
             was: None,
+            same: None,
             context: None,
             detail: ids.into_iter().collect::<Vec<_>>().join(" "),
         })

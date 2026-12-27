@@ -15,6 +15,7 @@ use std::time::Instant;
 use crate::content::{Change, File, RepoPath, Side, Version};
 use crate::module::{Finding, Location, Module, Report, Severity};
 use crate::texts::Lang;
+use crate::traps::is_test_file;
 use files::Place;
 pub use files::{Kind, Who};
 pub use permits::{Reach, Rule};
@@ -319,6 +320,7 @@ impl Agents {
             explanation,
             fix: fix.to_string(),
             was: mark.was,
+            same: None,
             shown: None,
             context: None,
             detail,
@@ -409,11 +411,20 @@ fn file_mark(file: &File, before: &Option<Place>, after: &Option<Place>) -> Opti
     })
 }
 
+fn is_recorded(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let kinds = [".snap", ".txt", ".out", ".log", ".ansi", ".golden", ".stdout", ".stderr"];
+    let kept = |folder: &str| matches!(folder, "__snapshots__" | "snapshots" | "testdata");
+    kinds.iter().any(|kind| name.ends_with(kind))
+        && (is_test_file(path) || path.split('/').any(kept))
+}
+
 fn hidden_marks(version: &Version, place: &Option<Place>, with_name: bool) -> Vec<Mark> {
     let name = path(version);
     let reader = match place {
         Some(_) => hidden::Reader::Agent,
         None if files::is_code(&name) => hidden::Reader::Code,
+        None if is_recorded(&name) => hidden::Reader::Recorder,
         None => hidden::Reader::Anyone,
     };
     let mut marks = Vec::new();
