@@ -103,6 +103,6 @@ fn info_tells_the_format_and_the_modules() {
     assert_eq!(
         info,
         json!({"version": version, "summaryFormat": 1,
-        "defaultSettings": true, "modules": modules})
+        "defaultSettings": true, "ownRules": true, "modules": modules})
     );
 }

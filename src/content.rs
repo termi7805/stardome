@@ -127,9 +127,13 @@ impl Version {
         (1..=self.line_count()).contains(&number).then(|| self.content.line_range(number))
     }
 
+    pub(crate) fn line_of(&self, offset: usize) -> usize {
+        self.content.starts.partition_point(|start| *start as usize <= offset).max(1)
+    }
+
     pub(crate) fn position(&self, offset: usize) -> (usize, usize) {
         let starts = &self.content.starts;
-        let line = starts.partition_point(|start| *start as usize <= offset).max(1);
+        let line = self.line_of(offset);
         let start = starts.get(line - 1).map_or(0, |start| *start as usize);
         let content = &self.content;
         let column = content.characters_until(offset) - content.characters_until(start) + 1;
