@@ -173,6 +173,7 @@ impl Reader<'_> {
                 was,
                 context: None,
                 detail: told,
+                same: None,
             });
         }
         if lost > 0 {

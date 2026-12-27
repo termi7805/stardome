@@ -76,6 +76,7 @@ pub struct Finding {
     pub fix: String,
     pub shown: Option<usize>,
     pub was: Option<usize>,
+    pub same: Option<String>,
     pub context: Option<Range<usize>>,
     pub detail: String,
 }

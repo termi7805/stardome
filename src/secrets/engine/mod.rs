@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use super::{Hit, Problem, hit, neutral_name};
 use crate::content::Version;
+use crate::findings::digest;
 use decode::Decoded;
 use expr::{Facts, Program};
 use pattern::{Pattern, is_wide};
@@ -28,6 +29,7 @@ const AROUND: usize = 20;
 const THREADS: usize = 2;
 const COMBINED: usize = 100;
 const BLOCK: usize = 256;
+const MANY_GROUPS: usize = 3;
 const BETWEEN_CLOCKS: usize = 32;
 
 struct Rule {
@@ -61,6 +63,7 @@ struct Engine {
 struct Match {
     rule: usize,
     value: Vec<u8>,
+    same: String,
     place: [usize; 2],
     lines: [usize; 4],
     sure: bool,
@@ -197,7 +200,11 @@ impl Engine {
         hits.extend(self.find(version.bytes(), path.as_bytes(), deadline).into_iter().map(
             |found| {
                 let id = &self.rules[found.rule].id;
-                hit(id, found.sure, found.decoded, Some(found.lines))
+                let parts = found.parts.iter().map(|part| part.same.as_bytes());
+                let same: Vec<_> = std::iter::once(found.same.as_bytes()).chain(parts).collect();
+                let same = digest(&same);
+                let (sure, decoded, value) = (found.sure, found.decoded, found.value);
+                Hit { value, same, ..hit(id, sure, decoded, Some(found.lines)) }
             },
         ));
         hits
@@ -303,7 +310,13 @@ impl Engine {
                 };
                 let full = trimmed(page.text, whole);
                 let value = value.map_or(full, place);
-                matches.extend(self.judge(page, index, whole, full, value, known));
+                let partial = rule.group == 0 && groups.len() > MANY_GROUPS;
+                let same = if partial { full } else { value };
+                let one = self.judge(page, index, whole, full, value, known);
+                matches.extend(one.map(|one| {
+                    let same = digest(&[&page.text[same[0]..same[1]]]);
+                    Match { same, ..one }
+                }));
             }
         }
         matches
@@ -333,6 +346,7 @@ impl Engine {
         let mut one = Match {
             rule: index,
             value: text[value[0]..value[1]].to_vec(),
+            same: String::new(),
             lines: page.lines(place),
             place,
             sure: rule.sure,

@@ -107,6 +107,7 @@ impl Search<'_> {
             fix,
             shown: None,
             was,
+            same: None,
             context: None,
             detail: format!("{} {kind} {}", when.word(), search.written),
         });

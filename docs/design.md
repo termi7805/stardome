@@ -129,7 +129,8 @@ The engine in `src/secrets/engine` runs the rules of Betterleaks with our own co
 - **Within the time.** The limit is also checked inside each file. If it runs out, the module fails and the review is incomplete.
 - **A rule that is not understood is never quiet.** If a pattern cannot be used, the module fails and the review is incomplete.
 - **Fallback values go twice.** Each file with values such as `a || "…"` or `${A:-…}` is followed by another one that only has those values, written as `A = "…"`. The findings are taken back to their place in the first one, and a value seen in both is reported once.
-- **Only the type and the position leave the engine.** The secret stays in memory, and is discarded there.
+- **After the rules.** The rules are not edited, so what they get wrong is corrected later: `private.rs` looks for the body of private keys, and `harmless.rs` leaves out the hashes of lock files and the references. What they discard is as narrow as possible, because whoever makes the change could write it to hide a secret. When in doubt, the severity goes down instead.
+- **Only the type, the position and a digest leave the engine.** The digest tells whether the same value was already in the same file. It is only kept in memory: no output has it. The secret is discarded in the module.
 
 ### Importing another version of the rules
 You need the source of that version of Betterleaks, its program and Go. Unpack and use them outside this repository.

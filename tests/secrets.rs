@@ -238,3 +238,35 @@ fn what_is_encoded_is_found_and_the_rest_with_it() {
         assert!(!log.to_string().contains(&key[8..20]));
     }
 }
+
+#[test]
+fn a_known_secret_is_not_new_because_of_what_surrounds_it() {
+    let (known, other) = (fake(), fake());
+    let line = |key: &str, rest: &str| format!("one\nk = '{key}'{rest}\ntwo\n");
+    let desk = Desk::new(Project::with(&[("a.py", &line(&known, "")), ("b.py", "b\n")]));
+    let states = |text: &str| -> Vec<String> {
+        desk.project.write("a.py", text);
+        let mut states: Vec<_> =
+            results(&desk.sarif(&["--changes"])).into_iter().map(|(state, ..)| state).collect();
+        states.sort();
+        states
+    };
+    assert_eq!(states(&line(&known, "  # used by the client")), ["unchanged"]);
+    assert_eq!(states(&format!("zero\nsettings = dict(token='{known}')\n")), ["unchanged"]);
+    assert_eq!(states(&line(&other, "")), ["new"]);
+    let twice = format!("{}again = '{known}'\n", line(&known, "  # here"));
+    assert_eq!(states(&twice), ["new", "unchanged"]);
+    desk.project.write("a.py", "one\n");
+    desk.project.write("b.py", format!("b\ncopied = '{known}'\n"));
+    assert_eq!(results(&desk.sarif(&["--changes"]))[0].0, "new");
+}
+
+#[test]
+fn a_known_secret_that_becomes_more_serious_is_new() {
+    let key = random(40);
+    let desk = Desk::new(Project::with(&[("a.py", &format!("VITE_API_TOKEN = '{key}'\n"))]));
+    desk.project.write("a.py", format!("API_TOKEN = '{key}'\n"));
+    assert_eq!(results(&desk.sarif(&["--changes"]))[0].0, "new");
+    desk.project.write("a.py", format!("VITE_API_TOKEN = '{key}'  # shown\n"));
+    assert_eq!(results(&desk.sarif(&["--changes"]))[0].0, "unchanged");
+}

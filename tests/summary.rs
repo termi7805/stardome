@@ -64,8 +64,13 @@ fn the_places_have_a_limit() {
     let (code, shown) = summary(&project, &[Arc::new(Secrets(Severity::High))]);
     assert_eq!((code, &shown["verdict"]), (1, &json!("blocking")));
     let finding = &shown["findings"][0];
-    assert_eq!(finding["places"].as_array().unwrap().len(), 20);
-    assert_eq!((&finding["morePlaces"], &finding["blocks"]), (&json!(30), &json!(true)));
+    assert_eq!(finding["places"].as_array().unwrap().len(), 50);
+    assert_eq!((&finding["morePlaces"], &finding["blocks"]), (&json!(0), &json!(true)));
+    project.write("a.txt", "SECRET\n".repeat(2030));
+    let (_, shown) = summary(&project, &[Arc::new(Secrets(Severity::High))]);
+    let finding = &shown["findings"][0];
+    assert_eq!(finding["places"].as_array().unwrap().len(), 2000);
+    assert_eq!(finding["morePlaces"], json!(30));
 }
 
 #[test]

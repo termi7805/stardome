@@ -158,7 +158,7 @@ fn a_dismissal_in_the_base_does_not_count() {
 #[test]
 fn an_earlier_result_with_cuts_is_told() {
     let project = Project::with(&[("a.txt", "a\n")]);
-    project.write("a.txt", "SECRET\n".repeat(50));
+    project.write("a.txt", "SECRET\n".repeat(2050));
     let modules: [Arc<dyn Module>; 1] = [Arc::new(Secrets(Severity::High))];
     let before = check(&project, &modules, &[]);
     assert_eq!(again(&project, &modules, &before)["earlier"]["partial"], true);

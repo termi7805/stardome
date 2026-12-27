@@ -23,6 +23,7 @@ pub struct Command {
     pub kind: Verification,
     pub text: u64,
     pub range: Range<usize>,
+    pub goals: Vec<Goal>,
 }
 
 pub struct Threshold {
@@ -226,7 +227,8 @@ fn commands(found: &mut Pipeline, line: &Line) {
         let last = pieces[at..].iter().position(|(_, after)| *after != "|").unwrap_or(0) + at;
         let after = pieces[last].1;
         if let Some(kind) = verification(piece) {
-            found.commands.push(Command { kind, text: digest(text), range: line.range.clone() });
+            let (range, goals) = (line.range.clone(), goals(piece, kind));
+            found.commands.push(Command { kind, text: digest(text), range, goals });
             let next: Vec<_> = pieces
                 .get(last + 1)
                 .map(|(next, _)| next.split_whitespace().take(2).collect())
@@ -288,7 +290,8 @@ fn commented(found: &mut Pipeline, text: &str) {
         for (piece, _) in split(text) {
             if let Some(kind) = verification(piece) {
                 let range = from..from + line.len();
-                found.commented.push(Command { kind, text: digest(text), range });
+                let (text, goals) = (digest(text), Vec::new());
+                found.commented.push(Command { kind, text, range, goals });
             }
         }
     }
@@ -409,10 +412,14 @@ pub fn verification(command: &str) -> Option<Verification> {
     let mut first = words.next()?;
     let mut second = words.next().unwrap_or("");
     let mut third = words.next().unwrap_or("");
+    let of_python = ["uv", "poetry", "pdm", "hatch", "pipenv", "rye", "pipx", "coverage"];
+    if first == "uvx" || (of_python.contains(&first) && second == "run") {
+        let rest = if first == "uvx" { Some(second) } else { None };
+        return verification(&inner_command(rest.into_iter().chain([third]).chain(words)));
+    }
     let runner = matches!(
         (first, second),
-        ("uv" | "poetry" | "pdm" | "hatch" | "pipenv" | "coverage", "run")
-            | ("pnpm" | "yarn" | "npm" | "bun", "exec" | "x" | "dlx")
+        ("pnpm" | "yarn" | "npm" | "bun", "exec" | "x" | "dlx")
             | ("python" | "python3" | "{envpython}", "-m")
             | ("pnpm" | "yarn", "vitest" | "jest" | "eslint" | "tsc" | "biome" | "playwright")
     );
@@ -451,12 +458,20 @@ pub fn verification(command: &str) -> Option<Verification> {
                 None
             }
         }
+        "node" | "deno" if all("--test") || (first == "deno" && second == "test") => {
+            found("js", Goal::Tests)
+        }
+        "turbo" | "nx" if all("test") => found("js", Goal::Tests),
         "jest" | "vitest" | "mocha" | "ava" | "cypress" | "tap" => found("js", Goal::Tests),
         "playwright" if second == "test" => found("js", Goal::Tests),
         "eslint" | "oxlint" | "xo" | "biome" | "tslint" => found("js", Goal::Lint),
-        "tsc" | "vue-tsc" | "tsd" => found("js", Goal::Types),
+        "tsc" | "vue-tsc" | "tsd" | "tsgo" | "tsrs" => found("js", Goal::Types),
         "prettier" if all("--check") || all("-c") => found("js", Goal::Format),
         "pytest" | "py.test" | "unittest" => found("python", Goal::Tests),
+        "python" | "python3" if second.ends_with("manage.py") && third == "test" => {
+            found("python", Goal::Tests)
+        }
+        "hatch" if second == "test" => found("python", Goal::Tests),
         "tox" | "nox" => found("python", Goal::Everything),
         "mypy" | "pyright" | "pyre" | "ty" => found("python", Goal::Types),
         "flake8" | "pylint" => found("python", Goal::Lint),
@@ -464,6 +479,7 @@ pub fn verification(command: &str) -> Option<Verification> {
         "black" | "isort" | "ruff" if all("--check") => found("python", Goal::Format),
         "bandit" | "pip-audit" | "safety" => found("python", Goal::Security),
         "go" if second == "test" => found("go", Goal::Tests),
+        "gotestsum" => found("go", Goal::Tests),
         "make" | "just" if matches!(second, "test" | "tests" | "check" | "lint") => {
             found("any", Goal::Everything)
         }
@@ -474,6 +490,65 @@ pub fn verification(command: &str) -> Option<Verification> {
         "shellcheck" | "actionlint" | "zizmor" => found("any", Goal::Lint),
         _ => None,
     }
+}
+
+fn inner_command<'a>(words: impl Iterator<Item = &'a str>) -> String {
+    let with_value = [
+        "--group",
+        "--only-group",
+        "--extra",
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+        "--from",
+        "--spec",
+        "--python",
+        "-p",
+        "--package",
+        "--project",
+        "--directory",
+        "--env-file",
+        "--index",
+        "--source",
+        "--omit",
+        "--include",
+        "--rcfile",
+    ];
+    let mut words = words.filter(|word| !word.is_empty()).peekable();
+    while let Some(flag) = words.next_if(|word| word.starts_with('-')) {
+        if with_value.contains(&flag) {
+            words.next();
+        }
+    }
+    words.collect::<Vec<_>>().join(" ")
+}
+
+fn goals(command: &str, kind: Verification) -> Vec<Goal> {
+    if kind.goal != Goal::Everything {
+        return Vec::new();
+    }
+    let of_name = |name: &str| {
+        let has = |parts: &[&str]| parts.iter().any(|part| name.contains(part));
+        match () {
+            () if has(&["test", "cov"]) => Goal::Tests,
+            () if has(&["lint", "flake", "ruff", "style", "pre-commit"]) => Goal::Lint,
+            () if has(&["type", "typing", "mypy", "pyright"]) => Goal::Types,
+            () if has(&["format", "fmt", "black"]) => Goal::Format,
+            () => Goal::Tests,
+        }
+    };
+    let words: Vec<_> = command.split_whitespace().collect();
+    if kind.ecosystem == "any" {
+        let named = words.iter().find(|word| matches!(**word, "lint" | "pre-commit"));
+        return vec![named.map_or(Goal::Tests, |name| of_name(name))];
+    }
+    let chosen = |word: &str| matches!(word, "-e" | "-s" | "--session" | "--sessions" | "--env");
+    let names = words.windows(2).filter(|pair| chosen(pair[0])).flat_map(|pair| pair[1].split(','));
+    let mut goals: Vec<_> = names.map(of_name).collect();
+    if goals.is_empty() {
+        goals.push(Goal::Tests);
+    }
+    goals
 }
 
 impl Verification {

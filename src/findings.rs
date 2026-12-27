@@ -219,6 +219,28 @@ pub fn mark_new(notices: &mut [Notice], before: &[Notice], change: &Change) {
         known = places.into_values().flatten().collect();
         known.sort_by(|one, other| order(one).cmp(&order(other)));
     }
+    let mut values: HashMap<_, Vec<_>> = HashMap::new();
+    for old in known.into_iter().rev() {
+        let Finding { rule, location, same: Some(same), severity, .. } = &old.finding else {
+            continue;
+        };
+        values.entry((&location.path, rule, same)).or_default().push(*severity);
+    }
+    for notice in notices.iter_mut().filter(|notice| notice.new == Some(true)) {
+        let Finding { rule, location, same: Some(same), severity, .. } = &notice.finding else {
+            continue;
+        };
+        let file = change.file(location.side, &location.path);
+        let origin = file.and_then(|file| file.before.as_ref()).map(|before| &before.path);
+        let left = origin.and_then(|path| values.get_mut(&(path, rule, same)));
+        let alike = left.and_then(|left| {
+            let at = left.iter().position(|old| old >= severity)?;
+            Some(left.remove(at))
+        });
+        if alike.is_some() {
+            notice.new = Some(false);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -290,7 +312,7 @@ fn anchor(finding: &Finding, version: Option<&Version>) -> String {
     digest(&parts)
 }
 
-fn digest(parts: &[&[u8]]) -> String {
+pub fn digest(parts: &[&[u8]]) -> String {
     let mut hasher = Sha256::new();
     for part in parts {
         hasher.update((part.len() as u64).to_le_bytes());

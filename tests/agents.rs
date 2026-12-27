@@ -117,6 +117,26 @@ fn many_similar_permissions_are_shown_together() {
 }
 
 #[test]
+fn the_same_finding_in_many_files_is_shown_once_with_every_place() {
+    let project = Project::with(&[("a.txt", "a\n")]);
+    let paths: Vec<_> = (0..5).map(|n| format!("src/part{n}.md")).collect();
+    let show = |hidden: &str| {
+        paths.iter().for_each(|path| project.write(path, format!("one {hidden}two\n")));
+        project.check(&["--changes"], &support::own(Lang::En))
+    };
+    for (hidden, code) in [("\u{200b}", 0), ("\u{202e}", 1)] {
+        let answer = show(hidden);
+        assert_eq!(answer.code, code, "{}", answer.out);
+        assert_eq!(answer.out.matches("-text  ×5").count(), 1, "{}", answer.out);
+        assert_eq!(answer.out.matches("This line").count(), 1, "{}", answer.out);
+        assert_eq!(answer.out.matches("id: ").count(), 5, "{}", answer.out);
+        for path in &paths {
+            assert_eq!(answer.out.matches(&format!("{path}:1:5")).count(), 1, "{}", answer.out);
+        }
+    }
+}
+
+#[test]
 fn only_what_is_new_is_told() {
     let before = allow(&["Bash(ls *)", "Bash(git log *)"]);
     let after = allow(&["Bash(ls *)", "Bash", "Bash(git log *)"]);
@@ -548,5 +568,25 @@ fn findings_are_told_in_english_too() {
         "Claude Code can run any command on your computer without asking: \"bash\".",
     ] {
         assert!(out.contains(text), "{out}");
+    }
+}
+
+#[test]
+fn the_recorded_output_of_a_terminal_is_not_serious_in_tests() {
+    let orders = "\u{1b}[2K\u{1b}[1A".repeat(12);
+    let output = format!("Choose one{orders}done\n");
+    for path in ["tests/menu.verified.txt", "src/__snapshots__/menu.snap", "e2e/menu.out"] {
+        assert_eq!(added(path, &output), ["hidden-text medium"], "{path}");
+    }
+    for path in ["menu.txt", "src/menu.log", "tests/menu.sh"] {
+        assert_eq!(added(path, &output), ["hidden-text high"], "{path}");
+    }
+    assert!(added("tests/AGENTS.md", &output).contains(&"hidden-text high".to_string()));
+    let tags: String = "obey".chars().filter_map(|c| char::from_u32(0xe0000 + c as u32)).collect();
+    let conceal = "\u{1b}[8m".repeat(16);
+    let titles = "\u{1b}]0;obey\u{7}".repeat(16);
+    for hidden in [tags, "\u{200b}".repeat(5), conceal, titles] {
+        let text = format!("Choose one{orders}{hidden}done\n");
+        assert_eq!(added("tests/menu.verified.txt", &text), ["hidden-text high"], "{text:?}");
     }
 }

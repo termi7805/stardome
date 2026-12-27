@@ -278,6 +278,7 @@ impl Traps {
             fix: fix.to_string(),
             shown: Some(mark.at),
             was: mark.was,
+            same: None,
             context: mark.fact.context(),
             detail: mark.fact.detail(),
         }
@@ -449,8 +450,19 @@ fn removed_steps(
         return Vec::new();
     }
     let mut marks = Vec::new();
-    for (index, (before, _)) in pipelines.iter().enumerate() {
+    for (index, (before, after)) in pipelines.iter().enumerate() {
+        let old = before.kinds();
+        let added: Vec<_> = after.kinds().into_iter().filter(|kind| !old.contains(kind)).collect();
         for command in &before.commands {
+            let does = |goal: &Goal| {
+                let same = |one: &Verification| {
+                    command.kind.ecosystem == "any" || one.ecosystem == command.kind.ecosystem
+                };
+                added.iter().any(|one| one.goal == *goal && same(one))
+            };
+            if !command.goals.is_empty() && command.goals.iter().all(does) {
+                continue;
+            }
             if !has.contains(&command.kind) && told.insert(command.kind) {
                 let fact = Fact::StepRemoved(command.kind.name().to_string());
                 let range = command.range.clone();

@@ -1,5 +1,7 @@
 mod engine;
 mod fallback;
+mod harmless;
+mod private;
 mod shapes;
 mod worth;
 
@@ -7,6 +9,7 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use crate::content::{Change, Side, Version};
+use crate::findings::digest;
 use crate::module::{Finding, Location, Module, Report, Severity};
 use crate::texts::Lang;
 pub use worth::Worth;
@@ -49,6 +52,14 @@ struct Hit {
     sure: bool,
     decoded: bool,
     worth: Worth,
+    value: Vec<u8>,
+    same: String,
+}
+
+impl Hit {
+    fn with(self, value: &[u8]) -> Self {
+        Self { value: value.to_vec(), same: digest(&[value]), ..self }
+    }
 }
 
 impl Secrets {
@@ -76,6 +87,7 @@ impl Secrets {
             fix: fix.to_string(),
             shown: None,
             was: None,
+            same: (!hit.same.is_empty()).then_some(hit.same),
             context: None,
             detail: format!("{} {}", hit.kind, hit.decoded),
         }
@@ -141,7 +153,11 @@ impl Module for Secrets {
         }
         for ((owner, version), mut hits) in owners.into_iter().zip(&versions).zip(found) {
             let report = &mut reports[owner];
+            hits.retain(|hit| hit.decoded || hit.kind != private::KIND);
+            hits.retain(|hit| !is_harmless(hit, version));
+            add_unseen(&mut hits, private::find(version));
             add_unseen(&mut hits, shapes::find(version));
+            hits.retain(|hit| !is_harmless(hit, version));
             hits.iter_mut().for_each(|hit| grade(hit, version));
             hits.sort();
             if hits.len() > MOST_FINDINGS {
@@ -162,7 +178,22 @@ fn add_fallbacks(known: &mut Vec<Hit>, places: &[fallback::Lines], mut more: Vec
     add_unseen(known, more);
 }
 
+fn is_harmless(hit: &Hit, version: &Version) -> bool {
+    if hit.kind == private::KIND {
+        return !private::has_key(&hit.value);
+    }
+    let of_lock = || hit.lines.is_some_and(|at| harmless::is_of_lock(version, at, &hit.value));
+    let known = hit.sure || hit.decoded;
+    (!known && of_lock())
+        || (!hit.sure || hit.kind == "curl-auth-user")
+            && harmless::is_reference(&hit.kind, &hit.value)
+}
+
 fn grade(hit: &mut Hit, version: &Version) {
+    if hit.sure && hit.severity.0 == Severity::High && worth::is_example(version, hit) {
+        (hit.worth, hit.severity.0) = (Worth::Example, Severity::Medium);
+        return;
+    }
     let guessed = hit.kind.starts_with("generic-") || shapes::NAMED.contains(&&hit.kind[..]);
     if hit.sure || hit.decoded || hit.severity.0 != Severity::Medium || !guessed {
         return;
@@ -215,7 +246,8 @@ fn hit(kind: &str, sure: bool, decoded: bool, lines: Option<[usize; 4]>) -> Hit 
         (false, true) => Severity::High,
         (false, false) => Severity::Medium,
     });
-    Hit { severity, lines, kind, sure, decoded, worth: Worth::Unknown }
+    let (value, same) = (Vec::new(), String::new());
+    Hit { severity, lines, kind, sure, decoded, worth: Worth::Unknown, value, same }
 }
 
 #[cfg(test)]

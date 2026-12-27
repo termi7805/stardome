@@ -15,6 +15,7 @@ const MANY: usize = 16;
 pub enum Reader {
     Agent,
     Code,
+    Recorder,
     Anyone,
 }
 
@@ -85,7 +86,7 @@ fn read(line: &[u8], start: usize, context: &Context, found: &mut impl FnMut(Hid
     let mut rest = characters(line).peekable();
     let (mut hidden, mut moving) = (Group::default(), Group::default());
     let (mut tagged, mut forced, mut unbalanced) = (false, false, false);
-    let mut speaks = false;
+    let (mut speaks, mut orders) = (false, 0);
     let (mut spared, mut local) = (0, None);
     let mut open: Vec<char> = Vec::new();
     let mut flag: Option<Vec<usize>> = None;
@@ -131,7 +132,10 @@ fn read(line: &[u8], start: usize, context: &Context, found: &mut impl FnMut(Hid
                 moving.add(at, length);
             }
             '\u{8}' => hidden.add(at, length),
-            '\u{1b}' if redraws(&line[at + 1..]) => hidden.add(at, length),
+            '\u{1b}' if redraws(&line[at + 1..]) => {
+                orders += usize::from(places_text(&line[at + 1..]));
+                hidden.add(at, length);
+            }
             '\r' if context.has_lines && next != Some('\r') && next.is_some() => {
                 hidden.add(at, length);
             }
@@ -184,7 +188,8 @@ fn read(line: &[u8], start: usize, context: &Context, found: &mut impl FnMut(Hid
             seed: hasher.finish(),
         })
     };
-    let coded = tagged || hidden.longest >= RUN || hidden.count >= MANY;
+    let recorded = context.reader == Reader::Recorder && orders == hidden.count;
+    let coded = tagged || hidden.longest >= RUN || (hidden.count >= MANY && !recorded);
     let severity = if strict || coded { Severity::High } else { Severity::Medium };
     if let Some(hidden) = tell(hidden, false, severity) {
         found(hidden);
@@ -200,6 +205,12 @@ fn read(line: &[u8], start: usize, context: &Context, found: &mut impl FnMut(Hid
     if let Some(moving) = tell(moving, true, severity) {
         found(moving);
     }
+}
+
+fn places_text(order: &[u8]) -> bool {
+    let rest = order.strip_prefix(b"[").unwrap_or_default();
+    let last = rest.iter().find(|byte| !matches!(byte, b' '..=b'?'));
+    last.is_some_and(|last| last.is_ascii_alphabetic() && *last != b'm')
 }
 
 fn redraws(order: &[u8]) -> bool {
