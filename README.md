@@ -709,7 +709,7 @@ The rest is counted in two ways:
 - **Documents, data, images and styles** do not belong to the module. They are counted by type next to its name, and one by one in SARIF (`notItsOwn`), but they do not make the review incomplete. An unknown file type also goes here.
 
 ### What `stardome:traps` misses
-- An expected value changed together with other code, and one that is not written in the check itself, such as those in a table of cases, a constant or a snapshot.
+- An expected value changed together with other code, and one that is not written in the check itself, such as those in a table of cases, a constant, a snapshot or a function that several tests call.
 - A looser check that no longer looks at the same value, one written with a helper of the project, or one in a test that has more checks than before.
 - A `return` at the start of a test that depends on a condition.
 - A test deleted because an identical one exists in a file that has not changed: it is reported needlessly.
