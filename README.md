@@ -499,7 +499,7 @@ For each project, its path and what you decided about each guideline.
 It keeps the last 500 changes of each project and the 200 projects used most recently. All the worktrees of a repository are one project.
 
 ### How it counts
-- **A change is a branch.** Reviewing it many times, moving its code or bringing it up to date with the base branch does not count anything twice. If you work directly in the base branch, each push starts another change.
+- **A change is a branch.** Reviewing it many times, moving its code or bringing it up to date with the base branch does not count anything twice. If you work directly in the main branch, each new base commit starts another change: each push or, with `--base`, each commit you compare with.
 - **Only what the change introduces.** Findings that were already there, that are dismissed or that are in [files that Git ignores](#settings-that-git-ignores) are not noted. Neither is a review of the whole project.
 - **A failure that is fixed and comes back counts again.** If one is fixed and another of the same rule appears between two reviews, they are taken for the same.
 - **If the history fails, the review goes on** and says so.

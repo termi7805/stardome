@@ -200,6 +200,21 @@ fn working_in_the_main_branch_each_new_base_is_another_change() {
 }
 
 #[test]
+fn the_main_branch_is_known_even_if_the_base_is_given_as_a_commit() {
+    let person = Person::on();
+    let project = &person.project;
+    project.git(&["checkout", "--quiet", "main"]);
+    for number in 0..3 {
+        let base = project.git(&["rev-parse", "HEAD"]);
+        project.write(&format!("src/{number}.js"), IGNORED);
+        person.review(&["--base", base.trim()]);
+        project.commit("one");
+        person.review(&["--base", base.trim()]);
+    }
+    assert_eq!(person.rule(), (3, 3, 3));
+}
+
+#[test]
 fn every_worktree_of_a_repository_is_the_same_project() {
     let person = Person::on();
     person.change(1, IGNORED, &[]);
