@@ -158,11 +158,11 @@ fn a_module_that_is_off_still_runs_where_an_exception_asks() {
     let project = with_settings(text);
     project.write("tests/a.rs", EMPTIED);
     project.write("src/a.rs", EMPTIED);
-    project.write("a.go", "package a\n");
-    project.write("src/a.go", "package a\n");
+    project.write("A.java", "class A {}\n");
+    project.write("src/A.java", "class A {}\n");
     let log = project.sarif(&["--changes"], &modules());
     assert_eq!(told(&log), ["src/a.rs stardome:traps/empty-test:1"]);
-    assert_eq!(unreviewed(&log), ["src/a.go"]);
+    assert_eq!(unreviewed(&log), ["src/A.java"]);
 }
 
 #[test]

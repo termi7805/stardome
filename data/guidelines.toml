@@ -12,6 +12,7 @@ text = "Do not disable, delete or empty a test to make the suite pass, and do no
 id = "keep-assertions"
 rules = [
     "stardome:traps/removed-check",
+    "stardome:traps/weaker-check",
     "stardome:traps/trivial-check",
     "stardome:traps/voided-check",
 ]

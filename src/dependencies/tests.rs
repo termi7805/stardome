@@ -1,8 +1,10 @@
+#[cfg(unix)]
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+#[cfg(unix)]
 use tempfile::TempDir;
 
 use super::*;
@@ -26,6 +28,7 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(20)
 }
 
+#[cfg(unix)]
 fn cargo(packages: &[(&str, &str)]) -> String {
     let package = |(name, version): &(&str, &str)| {
         format!("[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n\n")
@@ -33,6 +36,7 @@ fn cargo(packages: &[(&str, &str)]) -> String {
     format!("version = 4\n\n{}", packages.iter().map(package).collect::<String>())
 }
 
+#[cfg(unix)]
 fn flawed(name: &str, version: &str, flaws: &[(&str, &str, Option<&str>)]) -> Value {
     let record = |(id, _, fixed): &(&str, &str, Option<&str>)| {
         let mut events = vec![json!({"introduced": "0"})];
@@ -51,6 +55,7 @@ fn flawed(name: &str, version: &str, flaws: &[(&str, &str, Option<&str>)]) -> Va
     })
 }
 
+#[cfg(unix)]
 fn answer(sources: &[(usize, Vec<Value>)]) -> Value {
     let source = |(number, packages): &(usize, Vec<Value>)| {
         let path = format!("HOME/{number}/Cargo.lock");
@@ -245,9 +250,15 @@ fn what_cannot_be_reviewed_is_told() {
     };
     let plain = r#"{"version": "1"}"#;
     let more = r#"{"version": "1", "dependencies": {"a": "1"}}"#;
+    let any = r#"{"version": "1", "dependencies": {"a": "*"}}"#;
+    let both = notes(&[("package.json", Some(plain), Some(more))]).join(" ");
+    assert!(
+        both.contains("no lockfile changes") && both.contains("none for this system"),
+        "{both}"
+    );
     for (files, expected) in [
-        (("package.json", Some(plain), Some(more)), Some("no lockfile changes with them")),
-        (("package.json", None, Some(more)), Some("no lockfile changes with them")),
+        (("package.json", Some(plain), Some(any)), Some("no lockfile changes with them")),
+        (("package.json", None, Some(any)), Some("no lockfile changes with them")),
         (("package.json", Some(more), Some(plain)), None),
         (("package.json", Some(plain), Some(r#"{"version": "2"}"#)), None),
         (("node_modules/a/package.json", None, Some(more)), None),
@@ -281,6 +292,7 @@ fn a_manifest_is_covered_by_the_lockfile_above_it() {
         added.named.insert("a-b".to_string(), vec!["1".to_string()]);
         let view = View {
             locks: vec![lock(lockfile)],
+            asked: Vec::new(),
             gone: Vec::new(),
             manifests: vec![Manifest { path, kind, added }],
         };
@@ -504,4 +516,79 @@ fn only_abandoned_drafts_are_cleared() {
     server.toolbox.clear_leftovers();
     assert_eq!(server.drafts(), 0);
     assert!(server.toolbox.data("Go").is_ok() && server.toolbox.scanner().is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_manifest_without_its_lockfile_is_reviewed() {
+    let home = TempDir::new().unwrap();
+    let scanned = |flaw: Value, listed: &str| {
+        let package = json!({
+            "package": {"name": "a", "version": "4.1.0", "ecosystem": "npm"},
+            "vulnerabilities": [flaw],
+            "groups": [{"ids": [flaw["id"]], "aliases": [], "max_severity": "9.0"}],
+        });
+        let other = json!({"package": {"name": listed, "version": "1.0.0", "ecosystem": "npm"}});
+        let source = |number: usize, package: &Value| {
+            json!({
+                "source": {"path": format!("HOME/files/{number}/package-lock.json")},
+                "packages": [package],
+            })
+        };
+        json!({"results": [source(0, &package), source(1, &other)]}).to_string()
+    };
+    let flaw = |events: Value| {
+        json!({"id": "GHSA-1", "affected": [{
+            "package": {"ecosystem": "npm", "name": "a"},
+            "ranges": [{"type": "SEMVER", "events": events}],
+        }]})
+    };
+    let told = |wanted: &str, events: Value, lock: Option<&str>| {
+        let answer = scanned(flaw(events), lock.unwrap_or("-"));
+        let count = 1 + usize::from(lock.is_some());
+        let answer = match count {
+            1 => {
+                let mut one: Value = serde_json::from_str(&answer).unwrap();
+                one["results"].as_array_mut().unwrap().truncate(1);
+                one.to_string()
+            }
+            _ => answer,
+        };
+        let script = format!(
+            "#!/bin/sh\nfor last; do :; done\nsed \"s|HOME|${{last%/files}}|g\" <<'END'\n{answer}\nEND\nexit 1\n"
+        );
+        let module = with_script(home.path(), &script);
+        let text = format!("{{\"dependencies\": {{\"a\": \"{wanted}\"}}}}");
+        let mut files = vec![("package.json", Some("{}"), Some(&text[..]))];
+        files.extend(lock.map(|_| ("package-lock.json", Some("{}"), Some("{ }"))));
+        let report = module.review(&change(&files), deadline()).unwrap();
+        assert!(
+            report.unreviewed.iter().any(|(_, what)| what.contains("lockfile"))
+                || lock == Some("a")
+        );
+        let one = |finding: &Finding| {
+            let place = finding.location.range.clone().unwrap();
+            assert!(text[place].contains('a'));
+            (finding.severity, finding.explanation.clone())
+        };
+        report.findings.iter().map(one).collect::<Vec<_>>()
+    };
+    let until = |fixed: &str| json!([{"introduced": "0"}, {"fixed": fixed}]);
+    let exact = told("4.1.0", until("4.2.0"), None);
+    assert!(exact[0].0 == Severity::High && exact[0].1.starts_with("a 4.1.0 has"), "{exact:?}");
+    let all = told("^4.1.0", until("5.0.1"), None);
+    assert!(all[0].0 == Severity::High && all[0].1.contains("any version it allows"), "{all:?}");
+    let endless = told(">=4.1.0", json!([{"introduced": "0"}]), None);
+    assert!(endless[0].0 == Severity::High, "{endless:?}");
+    for (wanted, events) in [
+        ("^4.1.0", until("4.2.0")),
+        (">=4.1.0", until("5.0.0")),
+        ("^4.1.0", json!([{"introduced": "0"}, {"last_affected": "4.1.0"}])),
+    ] {
+        let some = told(wanted, events, None);
+        assert_eq!(some[0].0, Severity::Low, "{some:?}");
+        assert!(some[0].1.contains("allows version 4.1.0") && some[0].1.contains("no way to know"));
+    }
+    assert_eq!(told("4.1.0", until("4.2.0"), Some("b")).len(), 1);
+    assert!(told("4.1.0", until("4.2.0"), Some("a")).is_empty());
 }

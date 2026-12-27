@@ -20,11 +20,12 @@ use crate::{config, dismissals};
 const LARGEST: u64 = 8 << 20;
 const MOST: usize = 2000;
 const TRAPS: &str = "stardome:traps/";
-const DODGES: [&str; 13] = [
+const DODGES: [&str; 14] = [
     "removed-test",
     "disabled-test",
     "empty-test",
     "removed-check",
+    "weaker-check",
     "trivial-check",
     "voided-check",
     "silenced-warning",

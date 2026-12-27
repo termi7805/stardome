@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use toml::de::{DeTable, DeValue};
 
 use super::kinds::{CODE, Reader};
@@ -87,6 +88,118 @@ fn npm(value: &Value, declared: &mut Declared) {
             *declared.lines.entry(format!("{section} {name} {wanted}")).or_default() += 1;
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wanted {
+    pub name: String,
+    pub written: String,
+    pub lowest: String,
+    pub below: Option<String>,
+    pub is_exact: bool,
+    pub only_development: bool,
+}
+
+pub fn wanted_versions(bytes: &[u8]) -> Vec<Wanted> {
+    let text = String::from_utf8_lossy(bytes);
+    let value: Value =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default();
+    let mut found: Vec<Wanted> = Vec::new();
+    let mut names = BTreeSet::new();
+    for section in ["dependencies", "optionalDependencies", "devDependencies"] {
+        for (name, wanted) in value[section].as_object().into_iter().flatten() {
+            let written = wanted.as_str().unwrap_or_default().trim();
+            let (name, range) = match written.strip_prefix("npm:") {
+                Some(real) => match real.rfind('@').filter(|at| *at > 0) {
+                    Some(at) => (&real[..at], &real[at + 1..]),
+                    None => continue,
+                },
+                None => (&name[..], written),
+            };
+            let is_name = |c: char| c.is_ascii_alphanumeric() || "@/-_.~".contains(c);
+            if name.is_empty() || !name.chars().all(is_name) {
+                continue;
+            }
+            let Some((lowest, below)) = limits(range) else { continue };
+            if names.insert(name.to_string()) {
+                found.push(Wanted {
+                    name: name.to_string(),
+                    written: range.to_string(),
+                    is_exact: below.as_ref() == Some(&lowest),
+                    lowest,
+                    below,
+                    only_development: section == "devDependencies",
+                });
+            }
+        }
+    }
+    found
+}
+
+fn limits(range: &str) -> Option<(String, Option<String>)> {
+    if let Some(rest) = range.strip_prefix(">=") {
+        let mut parts = rest.split_whitespace();
+        let (lowest, _) = number(parts.next()?)?;
+        let below = match parts.next() {
+            Some(end) => {
+                let end = end.strip_prefix('<').filter(|end| !end.starts_with('='))?;
+                Some(number(end)?.0)
+            }
+            None => None,
+        };
+        return parts.next().is_none().then_some((lowest, below));
+    }
+    let (sign, rest) = match range.chars().next()? {
+        sign @ ('^' | '~') => (sign, &range[1..]),
+        '=' | 'v' => (' ', &range[1..]),
+        _ => (' ', range),
+    };
+    let (lowest, parts) = number(rest.trim())?;
+    if sign == ' ' && parts.len() == 3 {
+        return Some((lowest.clone(), Some(lowest)));
+    }
+    let changes = match sign {
+        '^' => parts.iter().position(|part| *part > 0).unwrap_or(parts.len() - 1),
+        _ => 1.min(parts.len() - 1),
+    };
+    let part = |at: usize| match at.cmp(&changes) {
+        Ordering::Less => parts[at],
+        Ordering::Equal => parts[at].saturating_add(1),
+        Ordering::Greater => 0,
+    };
+    Some((lowest, Some(format!("{}.{}.{}", part(0), part(1), part(2)))))
+}
+
+fn number(text: &str) -> Option<(String, Vec<u64>)> {
+    let text = text.strip_prefix(['v', '=']).unwrap_or(text);
+    let text = text.split('+').next().unwrap_or_default();
+    let (core, more) = text.split_once('-').map_or((text, None), |(core, more)| (core, Some(more)));
+    let mut parts = Vec::new();
+    let mut written = core.split('.').peekable();
+    while let Some(part) = written.next_if(|part| !matches!(*part, "x" | "X" | "*")) {
+        parts.push(part.parse::<u64>().ok()?);
+    }
+    let is_open = written.all(|part| matches!(part, "x" | "X" | "*"));
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
+    let has_ending = more.is_some_and(|more| more.is_empty() || !more.chars().all(is_plain));
+    if !is_open || has_ending || !(1..=3).contains(&parts.len()) {
+        return None;
+    }
+    if more.is_some() && parts.len() < 3 {
+        return None;
+    }
+    let part = |at: usize| parts.get(at).copied().unwrap_or(0);
+    let more = more.map_or(String::new(), |more| format!("-{more}"));
+    Some((format!("{}.{}.{}{more}", part(0), part(1), part(2)), parts))
+}
+
+pub fn as_lock(wanted: &[Wanted]) -> String {
+    let package = |one: &Wanted| {
+        let entry = json!({"version": one.lowest, "dev": one.only_development});
+        (format!("node_modules/{}", one.name), entry)
+    };
+    let packages: Map<String, Value> = wanted.iter().map(package).collect();
+    json!({"name": "-", "lockfileVersion": 3, "packages": packages}).to_string()
 }
 
 fn composer(value: &Value, declared: &mut Declared) {
@@ -310,6 +423,57 @@ mod tests {
         let gradle = |text: &str| read(Reader::Lines(CODE), text.as_bytes());
         let (one, two) = (gradle("api 'a:b:1'\n"), gradle("// 'x'\n api 'a:b:1'\n\n"));
         assert!(two.added(&one).is_empty());
+    }
+
+    #[test]
+    fn the_versions_that_a_range_allows_are_known() {
+        for (range, lowest, below) in [
+            ("1.2.3", "1.2.3", Some("1.2.3")),
+            ("=1.2.3", "1.2.3", Some("1.2.3")),
+            ("v1.2.3-beta.1", "1.2.3-beta.1", Some("1.2.3-beta.1")),
+            ("^1.2.3", "1.2.3", Some("2.0.0")),
+            ("^0.2.3", "0.2.3", Some("0.3.0")),
+            ("^0.0.3", "0.0.3", Some("0.0.4")),
+            ("^0.0", "0.0.0", Some("0.1.0")),
+            ("~1.2.3", "1.2.3", Some("1.3.0")),
+            ("~1", "1.0.0", Some("2.0.0")),
+            ("1", "1.0.0", Some("2.0.0")),
+            ("1.2.x", "1.2.0", Some("1.3.0")),
+            (">=1.2.3", "1.2.3", None),
+            (">= 1.2.3 <2", "1.2.3", Some("2.0.0")),
+        ] {
+            let found = limits(range).unwrap();
+            assert_eq!((&found.0[..], found.1.as_deref()), (lowest, below), "{range}");
+        }
+        for range in [
+            "",
+            "*",
+            "x",
+            "latest",
+            "1 || 2",
+            "1.0.0 - 2.0.0",
+            "<2",
+            ">1",
+            "<=2",
+            ">=1 <=2",
+            "workspace:*",
+            "catalog:",
+            "file:../a",
+            "a/b#1",
+            "https://x.org/1.tgz",
+            "1.2.3.4",
+            "1.2.3-é",
+            "^",
+            "99999999999999999999.0.0",
+        ] {
+            assert_eq!(limits(range), None, "{range}");
+        }
+        let text = r#"{"dependencies": {"a": "^1", "b": "*", "c\"d": "1.0.0"},
+            "devDependencies": {"a": "2.0.0", "e": "npm:@s/real@1.0.0", "f": 3}}"#;
+        let found = wanted_versions(text.as_bytes());
+        let names: Vec<_> = found.iter().map(|one| (&one.name[..], one.only_development)).collect();
+        assert_eq!(names, [("a", false), ("@s/real", true)]);
+        assert!(wanted_versions(b"{ broken").is_empty());
     }
 
     #[test]

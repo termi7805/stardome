@@ -9,8 +9,19 @@ const MENTIONED: usize = 4;
 
 impl Lang {
     pub(super) fn dependency(self, told: &Told) -> (String, String) {
-        let Told { package, flaws, was_there, malicious } = told;
-        let what = format!("{} {}", package.name, package.version);
+        let Told { package, flaws, was_there, malicious, range } = told;
+        let (name, version) = (&package.name, &package.version);
+        let what = match range {
+            None => format!("{name} {version}"),
+            Some((range, true)) => self.pick(
+                format!("{name} {range}, con cualquier versión que admite,"),
+                format!("{name} {range}, with any version it allows,"),
+            ),
+            Some((range, false)) => self.pick(
+                format!("{name} {range} admite la versión {version}, que"),
+                format!("{name} {range} allows version {version}, which"),
+            ),
+        };
         let ids: Vec<_> = flaws.iter().take(MENTIONED).map(|flaw| &flaw.shown[..]).collect();
         let mut ids = ids.join(", ");
         let more = flaws.len().saturating_sub(MENTIONED);
@@ -79,6 +90,13 @@ impl Lang {
             text +=
                 self.pick(" Solo se usa para desarrollar.", " It is only used for development.");
         }
+        let is_unknown = range.is_some_and(|(_, is_sure)| !is_sure);
+        if is_unknown {
+            text += self.pick(
+                " No se sabe qué versión se instala: el archivo de bloqueo no lo dice.",
+                " There is no way to know which version is installed: the lockfile does not say.",
+            );
+        }
         let fixes = flaws.iter().filter_map(|flaw| flaw.fix.as_deref());
         let best = fixes.max_by(|one, other| super::versions::compare(one, other));
         let without = flaws.iter().filter(|flaw| flaw.fix.is_none()).count();
@@ -86,6 +104,10 @@ impl Lang {
             (None, _) => self.pick(
                 "no consta ninguna versión que lo arregle. Comprueba si te afecta o usa otro paquete.".to_string(),
                 "no version is known to fix it. Check whether it affects you or use another package.".to_string(),
+            ),
+            (Some(best), 0) if is_unknown => self.pick(
+                format!("pide la versión {best} como mínimo y actualiza el archivo de bloqueo."),
+                format!("ask for version {best} at least and update the lockfile."),
             ),
             (Some(best), 0) => self.pick(
                 format!("usa la versión {best} o posterior. Si la trae otro paquete, actualiza ese."),

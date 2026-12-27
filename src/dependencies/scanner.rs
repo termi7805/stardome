@@ -60,6 +60,7 @@ pub struct Flaw {
     pub malicious: bool,
     pub notice: bool,
     pub fix: Option<String>,
+    pub never_ends: bool,
 }
 
 pub fn scan(toolbox: &Toolbox, staged: &[Staged], deadline: Instant) -> Result<Answer, Trouble> {
@@ -178,9 +179,19 @@ fn flaw(
         None if notice => Severity::Low,
         None => records.iter().filter_map(worded).max().unwrap_or(Severity::Medium),
     };
+    let endless = records.iter().any(|record| never_ends(record, package));
     let fixes = records.iter().filter_map(|record| fix(record, package));
     let fix = fixes.max_by(|one, other| versions::compare(one, other));
-    Some(Flaw { ids, shown, severity, score: score.map(str::to_string), malicious, notice, fix })
+    Some(Flaw {
+        ids,
+        shown,
+        severity,
+        score: score.map(str::to_string),
+        malicious,
+        notice,
+        never_ends: endless && fix.is_none(),
+        fix,
+    })
 }
 
 fn is_notice(record: &&Value) -> bool {
@@ -199,17 +210,36 @@ fn worded(record: &&Value) -> Option<Severity> {
     })
 }
 
-fn fix(record: &Value, (ecosystem, name, version): (&str, &str, &str)) -> Option<String> {
-    let is_it = |one: &&Value| {
+fn ranges<'a>(
+    record: &'a Value,
+    (ecosystem, name): (&'a str, &'a str),
+) -> impl Iterator<Item = &'a Value> {
+    let is_it = move |one: &&Value| {
         let place = one["package"]["ecosystem"].as_str().unwrap_or_default();
         let other = one["package"]["name"].as_str().unwrap_or_default();
         place.split(':').next() == Some(ecosystem) && same_name(ecosystem, other, name)
     };
-    let ranges = record["affected"].as_array()?.iter().filter(is_it);
-    let ranges = ranges.filter_map(|one| one["ranges"].as_array()).flatten();
-    let ranges = ranges.filter(|range| range["type"].as_str() != Some("GIT"));
+    let affected = record["affected"].as_array().into_iter().flatten().filter(is_it);
+    let ranges = affected.filter_map(|one| one["ranges"].as_array()).flatten();
+    ranges.filter(|range| range["type"].as_str() != Some("GIT"))
+}
+
+fn never_ends(record: &Value, (ecosystem, name, version): (&str, &str, &str)) -> bool {
+    ranges(record, (ecosystem, name)).any(|range| {
+        let mut inside = false;
+        for event in range["events"].as_array().into_iter().flatten() {
+            inside = match event["introduced"].as_str() {
+                Some(from) => from == "0" || versions::compare(from, version) != Ordering::Greater,
+                None => false,
+            };
+        }
+        inside
+    })
+}
+
+fn fix(record: &Value, (ecosystem, name, version): (&str, &str, &str)) -> Option<String> {
     let mut found: Vec<&str> = Vec::new();
-    for range in ranges {
+    for range in ranges(record, (ecosystem, name)) {
         let mut inside = false;
         for event in range["events"].as_array()? {
             if let Some(from) = event["introduced"].as_str() {

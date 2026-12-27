@@ -8,11 +8,20 @@ pub struct Rule {
     pub bad: Pattern,
     pub good: Option<Pattern>,
     pub needs: Option<Pattern>,
+    pub by_default: bool,
     pub only_changed: bool,
 }
 
 const fn rule(weak: Weak, languages: &'static [Language], bad: &'static str) -> Rule {
-    Rule { weak, languages, bad: Pattern::new(bad), good: None, needs: None, only_changed: false }
+    Rule {
+        weak,
+        languages,
+        bad: Pattern::new(bad),
+        good: None,
+        needs: None,
+        by_default: false,
+        only_changed: false,
+    }
 }
 
 const fn changed(
@@ -27,14 +36,20 @@ const fn changed(
         None => None,
     };
     let good = Some(Pattern::new(good));
-    Rule { weak, languages, bad: Pattern::new(bad), good, needs, only_changed }
+    Rule { weak, languages, bad: Pattern::new(bad), good, needs, by_default: false, only_changed }
+}
+
+const fn by_default(bad: &'static str, good: &'static str, needs: Option<&'static str>) -> Rule {
+    let mut rule = changed(Weak::Origin, &[Script], [bad, good], needs, false);
+    rule.by_default = true;
+    rule
 }
 
 const WEB: &str = r"\b(requests|httpx|aiohttp|urllib3|niquests|curl_cffi|boto3|hvac|kubernetes)\b";
 const ACROSS: &str = r"(?i)\b(cors|Access-Control|enableCors)";
 const DEFAULT_ORIGIN: &str = r"(?i)(allow_?origins?|allowed_?origins?|origins?|origin_patterns?)['\x22]?\s*(:|=>|=|\()\s*[^\n]{0,60}";
 
-pub static RULES: [Rule; 64] = [
+pub static RULES: [Rule; 67] = [
     changed(
         Weak::Certificate,
         &[Script],
@@ -220,12 +235,25 @@ pub static RULES: [Rule; 64] = [
         Some(ACROSS),
         false,
     ),
-    changed(
-        Weak::Origin,
-        &[Script],
-        [r"\bcors\(\s*\)", r"\bcors\(\s*[^\s)][^\n]{0,60}"],
-        Some(r"(require\(|from\s+)['\x22]cors['\x22]"),
-        false,
+    by_default(
+        r"\bcors\(\s*(\{[^{}]{0,400}\}\s*)?\)|\brequire\(\s*['\x22](@koa/)?cors['\x22]\s*\)\(\s*\)",
+        r"\bcors\(\s*[^\s)][^\n]{0,60}",
+        Some(r"(require\(|from\s+)['\x22](@?[a-z][\w.-]*/)?cors['\x22]"),
+    ),
+    by_default(
+        r"\.register\(\s*(cors|fastifyCors|require\(\s*['\x22]@fastify/cors['\x22]\s*\))\s*(,\s*\{[^{}]{0,400}\}\s*)?\)",
+        r"\.register\(\s*(cors|fastifyCors)\s*,[^\n]{0,60}",
+        Some(r"['\x22](@fastify/cors|fastify-cors)['\x22]"),
+    ),
+    by_default(
+        r"\.enableCors\(\s*(\{[^{}]{0,400}\}\s*)?\)",
+        r"\.enableCors\(\s*[^\s)][^\n]{0,60}",
+        None,
+    ),
+    by_default(
+        r"\bNestFactory\.create\b[^;{}]{0,200}\{[^;{}]{0,200}\bcors\s*:\s*true\b",
+        r"\bcors\s*:\s*[^\n]{1,60}",
+        None,
     ),
     changed(
         Weak::Origin,
@@ -351,7 +379,10 @@ pub static RULES: [Rule; 64] = [
     changed(
         Weak::Origin,
         &[Ruby],
-        [r"\borigins\s*\(?\s*['\x22]\*['\x22]", r"\borigins\s[^\n]{0,60}"],
+        [
+            r"\borigins\s*\(?\s*(\[?\s*['\x22]\*['\x22]|%w[\[(]\s*\*|(/|%r\{)(\\A|\^)?\.\*(\\z|\$)?(/|\}))|\borigins\s*(do\b|\{)\s*(\|[^|\n]*\|)?\s*true\b",
+            r"\borigins\b[^\n]{0,60}",
+        ],
         Some(r"\bRack::Cors\b"),
         false,
     ),

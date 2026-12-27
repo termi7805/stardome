@@ -1,5 +1,6 @@
 mod code;
 mod compare;
+mod form;
 pub(crate) mod lexer;
 mod pipeline;
 
@@ -20,12 +21,13 @@ const MARKED: usize = 32 << 20;
 const MOST_FINDINGS: usize = 1000;
 const SHORT: usize = 400;
 
-const RULES: [&str; 15] = [
+const RULES: [&str; 16] = [
     "stardome:traps/removed-test",
     "stardome:traps/disabled-test",
     "stardome:traps/empty-test",
     "stardome:traps/focused-test",
     "stardome:traps/removed-check",
+    "stardome:traps/weaker-check",
     "stardome:traps/trivial-check",
     "stardome:traps/voided-check",
     "stardome:traps/silenced-warning",
@@ -56,20 +58,22 @@ pub enum Off {
 pub enum Fact {
     TestRemoved { name: String, with_code: bool, other: Option<String> },
     TestOff { name: String, how: Off },
+    TestCut { name: String, how: Off },
     GroupOff { name: String, reasoned: bool },
     Excluded(String),
     TestEmpty { name: String, had: bool },
     Only(String),
     ChecksRemoved { name: String, count: usize, only_removed: bool },
+    CheckWeaker { name: String, loose: bool, sure: bool },
     TrivialCheck(String),
     CheckNeverFails(String),
     Silenced(String),
     FileSilenced(String),
     SecuritySilenced(String),
     RuleOff { what: String, new_file: bool },
-    ErrorIgnored { minor: bool, inside: Range<usize> },
+    ErrorIgnored { minor: bool, emptied: bool, inside: Range<usize> },
     StepVoided { what: String, serious: bool, step: Option<Range<usize>> },
-    StepRemoved(String),
+    StepRemoved { what: String, others: bool },
     StepCommented(String),
     CoverageLowered { from: f64, to: Option<f64> },
 }
@@ -108,12 +112,14 @@ impl Fact {
     pub fn rule(&self) -> &'static str {
         match self {
             Self::TestRemoved { .. } => "stardome:traps/removed-test",
-            Self::TestOff { .. } | Self::GroupOff { .. } | Self::Excluded(_) => {
-                "stardome:traps/disabled-test"
-            }
+            Self::TestOff { .. }
+            | Self::TestCut { .. }
+            | Self::GroupOff { .. }
+            | Self::Excluded(_) => "stardome:traps/disabled-test",
             Self::TestEmpty { .. } => "stardome:traps/empty-test",
             Self::Only(_) => "stardome:traps/focused-test",
             Self::ChecksRemoved { .. } => "stardome:traps/removed-check",
+            Self::CheckWeaker { .. } => "stardome:traps/weaker-check",
             Self::TrivialCheck(_) => "stardome:traps/trivial-check",
             Self::CheckNeverFails(_) => "stardome:traps/voided-check",
             Self::Silenced(_) => "stardome:traps/silenced-warning",
@@ -124,7 +130,7 @@ impl Fact {
             Self::StepVoided { .. } | Self::StepCommented(_) => {
                 "stardome:traps/voided-verification"
             }
-            Self::StepRemoved(_) => "stardome:traps/removed-verification",
+            Self::StepRemoved { .. } => "stardome:traps/removed-verification",
             Self::CoverageLowered { .. } => "stardome:traps/lowered-coverage",
         }
     }
@@ -132,6 +138,7 @@ impl Fact {
     fn severity(&self) -> Severity {
         match self {
             Self::TestOff { how: Off::Existing, .. }
+            | Self::TestCut { how: Off::Existing, .. }
             | Self::TestEmpty { had: true, .. }
             | Self::Only(_)
             | Self::CheckNeverFails(_)
@@ -139,8 +146,11 @@ impl Fact {
             Self::TestRemoved { with_code: true, .. }
             | Self::TestRemoved { other: Some(_), .. }
             | Self::TestOff { how: Off::New | Off::Sometimes, .. }
+            | Self::TestCut { how: Off::New, .. }
             | Self::GroupOff { reasoned: true, .. }
             | Self::ChecksRemoved { only_removed: false, .. }
+            | Self::CheckWeaker { sure: false, .. }
+            | Self::StepRemoved { others: true, .. }
             | Self::Silenced(_)
             | Self::RuleOff { new_file: true, .. }
             | Self::ErrorIgnored { minor: true, .. } => Severity::Low,
@@ -160,7 +170,9 @@ impl Fact {
         match self {
             Self::TestRemoved { name, .. }
             | Self::TestOff { name, .. }
+            | Self::TestCut { name, .. }
             | Self::GroupOff { name, .. }
+            | Self::CheckWeaker { name, .. }
             | Self::TestEmpty { name, .. }
             | Self::Only(name)
             | Self::TrivialCheck(name)
@@ -168,10 +180,11 @@ impl Fact {
             | Self::Silenced(name)
             | Self::FileSilenced(name)
             | Self::SecuritySilenced(name)
-            | Self::StepRemoved(name)
             | Self::Excluded(name)
             | Self::StepCommented(name) => name.clone(),
-            Self::RuleOff { what, .. } | Self::StepVoided { what, .. } => what.clone(),
+            Self::RuleOff { what, .. }
+            | Self::StepVoided { what, .. }
+            | Self::StepRemoved { what, .. } => what.clone(),
             Self::ChecksRemoved { name, count, .. } => format!("{name} {count}"),
             Self::CoverageLowered { from, to } => format!("{from} {to:?}"),
             Self::ErrorIgnored { .. } => String::new(),
@@ -194,6 +207,7 @@ impl Module for Traps {
         let mut pipelines = Vec::new();
         let mut marks = Vec::new();
         let mut rules_off = HashSet::new();
+        let mut explained = false;
         for (index, file) in change.files.iter().enumerate() {
             if Instant::now() > deadline {
                 return Err(self.lang.out_of_time().to_string());
@@ -212,6 +226,7 @@ impl Module for Traps {
             }
             let old = before.analysis.as_ref().map_or(&[][..], |analysis| &analysis.marks);
             let old: Vec<_> = old.iter().chain(&before.pipeline.marks).collect();
+            explained |= explains(file, &before, &after);
             let mut after = after;
             let mut new = std::mem::take(&mut after.pipeline.marks);
             new.extend(
@@ -233,7 +248,7 @@ impl Module for Traps {
             let rule = matches!(mark.fact, Fact::RuleOff { .. });
             !rule || mark.was.is_some() || !rules_off.contains(&mark.text)
         });
-        marks.extend(compare::compare(&facts));
+        marks.extend(compare::compare(&facts, explained));
         let commented = commented_steps(&pipelines);
         let hidden: HashSet<_> = commented.iter().map(|(_, kind, _)| *kind).collect();
         marks.extend(commented.into_iter().map(|(index, _, mark)| (index, Side::After, mark)));
@@ -317,16 +332,34 @@ fn read(version: &Option<std::sync::Arc<Version>>) -> Read {
     read
 }
 
+fn explains(file: &File, before: &Read, after: &Read) -> bool {
+    let Some(version) = file.after.as_ref().or(file.before.as_ref()) else { return false };
+    let path = String::from_utf8_lossy(version.path.as_bytes()).into_owned();
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    let is_document = [".md", ".mdx", ".rst", ".adoc"].iter().any(|end| name.ends_with(end));
+    let has_tests = |read: &Read| {
+        read.analysis.as_ref().is_some_and(|found| found.functions.iter().any(|one| one.is_test))
+    };
+    if is_document || path.starts_with(".github/") || name.starts_with("CHANGELOG") {
+        return false;
+    }
+    match (&before.analysis, &after.analysis) {
+        (Some(before), Some(after)) => before.outside != after.outside,
+        _ => !(is_test_file(&path) && (has_tests(before) || has_tests(after))),
+    }
+}
+
 fn kind(path: &str, bytes: &[u8]) -> Kind {
     let name = path.rsplit('/').next().unwrap_or(path);
     let ending = name.rsplit_once('.').map_or("", |(_, ending)| ending).to_ascii_lowercase();
     match &ending[..] {
         "rs" => return Kind::Code(Language::Rust),
+        "go" => return Kind::Code(Language::Go),
         "py" | "pyi" => return Kind::Code(Language::Python),
         "ts" | "mts" | "cts" => return Kind::Code(Language::TypeScript),
         "tsx" | "js" | "jsx" | "mjs" | "cjs" => return Kind::Code(Language::JavaScript),
         _ if pipeline::belongs(path) => return Kind::Pipeline,
-        "go" | "java" | "kt" | "kts" | "scala" | "groovy" | "gradle" | "c" | "h" | "cc" | "cpp"
+        "java" | "kt" | "kts" | "scala" | "groovy" | "gradle" | "c" | "h" | "cc" | "cpp"
         | "cxx" | "hpp" | "hh" | "m" | "mm" | "cs" | "fs" | "vb" | "rb" | "php" | "swift"
         | "dart" | "lua" | "pl" | "pm" | "r" | "jl" | "ex" | "exs" | "erl" | "hs" | "ml"
         | "clj" | "cljs" | "zig" | "nim" | "sol" | "vue" | "svelte" | "astro" | "ps1" | "bat"
@@ -449,24 +482,59 @@ fn removed_steps(
     if has.iter().any(|kind| general(kind) && !had.contains(kind)) {
         return Vec::new();
     }
-    let mut marks = Vec::new();
+    let mut marks = fewer_tests(pipelines, &has, &told);
     for (index, (before, after)) in pipelines.iter().enumerate() {
         let old = before.kinds();
         let added: Vec<_> = after.kinds().into_iter().filter(|kind| !old.contains(kind)).collect();
         for command in &before.commands {
             let does = |goal: &Goal| {
                 let same = |one: &Verification| {
-                    command.kind.ecosystem == "any" || one.ecosystem == command.kind.ecosystem
+                    [command.kind.ecosystem, "any"].contains(&one.ecosystem)
+                        || command.kind.ecosystem == "any"
                 };
                 added.iter().any(|one| one.goal == *goal && same(one))
             };
-            if !command.goals.is_empty() && command.goals.iter().all(does) {
+            let goals = match &command.goals[..] {
+                [] if command.kind.goal == Goal::Tests => &[Goal::Tests],
+                goals => goals,
+            };
+            if !goals.is_empty() && goals.iter().all(does) {
                 continue;
             }
             if !has.contains(&command.kind) && told.insert(command.kind) {
-                let fact = Fact::StepRemoved(command.kind.name().to_string());
+                let what = command.kind.name().to_string();
+                let fact = Fact::StepRemoved { what, others: false };
                 let range = command.range.clone();
                 let mark = Mark { fact, text: 0, at: range.start, range, was: None };
+                marks.push((index, Side::Before, mark));
+            }
+        }
+    }
+    marks
+}
+
+fn fewer_tests(
+    pipelines: &[(Pipeline, Pipeline)],
+    has: &HashSet<Verification>,
+    told: &HashSet<Verification>,
+) -> Vec<(usize, Side, Mark)> {
+    let texts = |pick: fn(&(Pipeline, Pipeline)) -> &Pipeline| -> HashSet<u64> {
+        let commands = pipelines.iter().flat_map(|pair| &pick(pair).commands);
+        commands.filter(|command| command.runs_tests()).map(|command| command.text).collect()
+    };
+    let (had, left) = (texts(|pair| &pair.0), texts(|pair| &pair.1));
+    let mut marks = Vec::new();
+    if left.iter().any(|text| !had.contains(text)) {
+        return marks;
+    }
+    let mut seen = HashSet::new();
+    for (index, (before, _)) in pipelines.iter().enumerate().filter(|(_, pair)| pair.0.is_ci) {
+        for command in before.commands.iter().filter(|command| command.runs_tests()) {
+            let others = has.contains(&command.kind) && !told.contains(&command.kind);
+            if others && !left.contains(&command.text) && seen.insert(command.text) {
+                let what = command.kind.name().to_string();
+                let (fact, range) = (Fact::StepRemoved { what, others }, command.range.clone());
+                let mark = Mark { fact, text: command.text, at: range.start, range, was: None };
                 marks.push((index, Side::Before, mark));
             }
         }

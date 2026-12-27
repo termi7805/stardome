@@ -15,10 +15,11 @@ impl Temporary {
         let turn = WRITTEN.fetch_add(1, Ordering::Relaxed);
         let name = format!("stardome-{}-{}-{turn}", process::id(), now.as_nanos());
         let folder = path::absolute(env::temp_dir())?.join(name);
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&folder)?;
+        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700)
+            .create(&folder)?;
+        #[cfg(not(unix))]
+        fs::create_dir(&folder)?;
         let new = Self(folder);
         for (path, text) in files {
             let Some(path) = path.inside().map(|path| new.0.join(path)) else { continue };

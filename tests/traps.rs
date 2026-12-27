@@ -391,7 +391,6 @@ fn removed_checks_are_told() {
         }
         let moved = format!("{after}{}", before.replace("adds", "other").replace("(1, 2)", "(4)"));
         assert_eq!(edit(path, before, &moved), NONE, "{moved}");
-        assert_eq!(edit(path, before, &before.replace('3', "4")), NONE, "{path}");
     }
     let twice = "def test_a():\n    a()\n    assert ok()\n    b()\n    assert ok()\n";
     let once = "def test_a():\n    a()\n    assert ok()\n    b()\n";
@@ -693,12 +692,12 @@ fn what_is_not_reviewed_is_told() {
     let out = project.check(&["--changes"], &support::own(Lang::Es)).out;
     assert!(out.contains("no le corresponden 2 de 2 archivos: 1 .md, 1 .toml"), "{out}");
 
-    project.write("main.go", "package main\n");
+    project.write("main.java", "class A {}\n");
     project.write("tool", "#!/usr/bin/env ruby\n");
     project.write("broken.rs", "#[allow(dead_code)]\nfn a() { \"\n");
     project.write("nul.py", "x = 1  # noqa\n\0");
     let log = report(&project, &["--changes"]);
-    assert_eq!(unreviewed(&log), ["broken.rs", "main.go", "nul.py", "tool"]);
+    assert_eq!(unreviewed(&log), ["broken.rs", "main.java", "nul.py", "tool"]);
     assert_eq!(log["runs"][0]["properties"]["verdict"], "incomplete");
     assert_eq!(found(&log).len(), 2);
 }
@@ -758,12 +757,33 @@ fn hostile_text_does_not_stop_the_review() {
         "\t",
         " ",
         "if let Err(_)=a(b,",
+        "func TestA(t *testing.T){",
+        "func TestA(t *testing.T){t.Skip()}\n",
+        "if a {t.Error()}\n",
+        "if a {",
+        "if a ",
+        "return\n",
+        "return;",
+        "return a.",
+        "assert a==1\n",
+        "assert_eq!(a,",
+        "expect(a).toBe(1)\n",
+        "assert.Equal(t,1,",
+        "'\\",
     ];
     let start = Instant::now();
     for piece in pieces {
         let text = piece.repeat(SIZE / piece.len());
         let project = Project::with(&[("a.txt", "a\n")]);
-        for path in ["a.rs", "test_a.py", "a.test.tsx", "a.ts", "a.sh", ".github/workflows/a.yml"] {
+        for path in [
+            "a.rs",
+            "test_a.py",
+            "a.test.tsx",
+            "a.ts",
+            "a_test.go",
+            "a.sh",
+            ".github/workflows/a.yml",
+        ] {
             project.write(path, &text);
         }
         let log = report(&project, &["--changes"]);
@@ -895,4 +915,297 @@ fn another_tool_for_the_same_verification_does_not_remove_it() {
         assert_eq!(swap(before, after), ["removed-verification medium"], "{before:?} {after:?}");
     }
     assert_eq!(swap(&["tox", "pytest a"], &["pytest a"]), ["removed-verification medium"]);
+}
+
+const CHECKED: [(&str, &str); 4] = [TESTS[0], TESTS[1], TESTS[2], ("a_test.go", GO)];
+const GO: &str = "package a\n\nimport \"testing\"\n\nfunc TestAdds(t *testing.T) {\n\tsum := Add(1, 2)\n\tassert.Equal(t, 3, sum)\n\tif sum < 0 {\n\t\tt.Errorf(\"got %d\", sum)\n\t}\n}\n";
+
+fn after_line(text: &str, line: &str, more: &str) -> String {
+    assert!(text.contains(line), "{line}");
+    text.replacen(line, &format!("{line}{more}"), 1)
+}
+
+#[test]
+fn a_test_that_leaves_before_its_checks_is_told() {
+    let cases = [
+        (CHECKED[0], "    let sum = add(1, 2);\n", "    return;\n"),
+        (CHECKED[0], "fn adds() {\n", "    if true { return; }\n"),
+        (CHECKED[1], "    total = add(1, 2)\n", "    return\n"),
+        (CHECKED[1], "def test_adds():\n", "    return None\n"),
+        (CHECKED[2], "  const sum = add(1, 2)\n", "  return\n"),
+        (CHECKED[2], "  const sum = add(1, 2)\n", "  return;\n"),
+        (CHECKED[2], "  const sum = add(1, 2)\n", "  process.exit(0)\n"),
+        (CHECKED[3], "\tsum := Add(1, 2)\n", "\treturn\n"),
+    ];
+    for ((path, before), line, more) in cases {
+        let after = after_line(before, line, more);
+        assert_eq!(edit(path, before, &after), ["disabled-test high"], "{after}");
+        assert_eq!(added(path, &after), ["disabled-test low"], "{after}");
+        let end = before.rfind('\n').unwrap();
+        let last = before[..end].rfind('\n').map_or(0, |at| at + 1);
+        if !path.ends_with("py") {
+            let late = format!("{}{more}{}", &before[..last], &before[last..]);
+            assert_eq!(edit(path, before, &late), NONE, "{late}");
+        }
+    }
+    let python = after_line(PYTHON, "    assert total > 0\n", "    return\n");
+    assert_eq!(edit("tests/test_a.py", PYTHON, &python), NONE);
+}
+
+#[test]
+fn leaving_a_test_in_some_cases_is_not_told() {
+    let cases = [
+        (CHECKED[0], "    let sum = add(1, 2);\n", "    if sum == 0 {\n        return;\n    }\n"),
+        (CHECKED[0], "    let sum = add(1, 2);\n", "    #[cfg(windows)]\n    return;\n"),
+        (CHECKED[0], "    let sum = add(1, 2);\n", "    let f = || { return; };\n"),
+        (CHECKED[1], "    total = add(1, 2)\n", "    if not total:\n        return\n"),
+        (CHECKED[1], "    total = add(1, 2)\n", "    def inner():\n        return 1\n"),
+        (CHECKED[2], "  const sum = add(1, 2)\n", "  if (!sum) {\n    return\n  }\n"),
+        (CHECKED[2], "  const sum = add(1, 2)\n", "  if (!sum) return\n"),
+        (CHECKED[3], "\tsum := Add(1, 2)\n", "\tif sum == 0 {\n\t\treturn\n\t}\n"),
+    ];
+    for ((path, before), line, more) in cases {
+        let after = after_line(before, line, more);
+        assert_eq!(edit(path, before, &after), NONE, "{after}");
+    }
+    let promises = [
+        "it('a', () => {\n  return run().then(x => {\n    expect(x).toBe(1)\n  })\n})\n",
+        "it('a', () => {\n  return run()\n    .then(x => expect(x).toBe(1))\n    .then(y => expect(y).toBe(2))\n})\n",
+        "it('a', () => {\n  return check()\n  function check() {\n    expect(run()).toBe(1)\n  }\n})\n",
+    ];
+    for text in promises {
+        assert_eq!(added("a.test.js", text), NONE, "{text}");
+    }
+}
+
+#[test]
+fn an_expected_value_changed_alone_is_told() {
+    let cases = [
+        (CHECKED[0], "assert_eq!(sum, 3)", "assert_eq!(sum, 4)"),
+        (CHECKED[1], "total == 3", "total == 4"),
+        (CHECKED[2], "toBe(3)", "toBe(4)"),
+        (CHECKED[3], "assert.Equal(t, 3, sum)", "assert.Equal(t, 4, sum)"),
+        (CHECKED[3], "if sum < 0 {", "if sum < 9 {"),
+    ];
+    for ((path, before), from, to) in cases {
+        let after = before.replace(from, to);
+        assert_eq!(edit(path, before, &after), ["weaker-check low"], "{after}");
+        let code = ("src/add.rs", "fn add() -> u8 {\n    1\n}\n", "fn add() -> u8 {\n    2\n}\n");
+        for (other, old, new) in [code, ("data.json", "1\n", "2\n")] {
+            let both = change(&[(path, before), (other, old)], &[(path, &after), (other, new)]);
+            assert_eq!(both, NONE, "{other}: {after}");
+        }
+        let docs = change(&[(path, before), ("a.md", "1\n")], &[(path, &after), ("a.md", "2\n")]);
+        assert_eq!(docs, ["weaker-check low"], "{after}");
+        let input = after.replace("(1, 2)", "(2, 2)");
+        assert_eq!(edit(path, before, &input), NONE, "{input}");
+    }
+    let whole = "def test_a():\n    assert add(1, 2) == 3\n";
+    assert_eq!(edit("tests/test_a.py", whole, &whole.replace("== 3", "== 4")).len(), 1);
+    let input = whole.replace("(1, 2) == 3", "(2, 2) == 4");
+    assert_eq!(edit("tests/test_a.py", whole, &input), NONE);
+    let message = "def test_a():\n    assert run() == 3, 'one'\n";
+    assert_eq!(edit("tests/test_a.py", message, &message.replace("one", "two")), NONE);
+}
+
+#[test]
+fn a_looser_check_is_told() {
+    let cases = [
+        (CHECKED[0], "assert_eq!(sum, 3)", "assert!(sum >= 1)"),
+        (CHECKED[1], "assert total == 3", "assert total is not None"),
+        (CHECKED[1], "assert total == 3", "assert total"),
+        (CHECKED[2], "toBe(3)", "toBeDefined()"),
+        (CHECKED[2], "toBe(3)", "not.toBeNull()"),
+        (CHECKED[3], "assert.Equal(t, 3, sum)", "assert.NotNil(t, sum)"),
+    ];
+    let code = "pub fn add() -> u8 {\n    1\n}\n";
+    let other = code.replace('1', "2");
+    for ((path, before), from, to) in cases {
+        let after = before.replace(from, to);
+        assert_eq!(edit(path, before, &after), ["weaker-check medium"], "{after}");
+        let both = change(
+            &[(path, before), ("src/add.rs", code)],
+            &[(path, &after), ("src/add.rs", &other)],
+        );
+        assert_eq!(both, ["weaker-check low"], "{after}");
+        assert_eq!(edit(path, &after, before), NONE, "{after}");
+        let kept = after_line(before, from, &format!("; {to}"));
+        assert_eq!(edit(path, before, &kept), NONE, "{kept}");
+    }
+    let raises =
+        |what: &str| format!("def test_a():\n    with pytest.raises({what}):\n        run()\n");
+    let path = "tests/test_a.py";
+    assert_eq!(edit(path, &raises("KeyError"), &raises("Exception")), ["weaker-check medium"]);
+    assert_eq!(edit(path, &raises("KeyError, match='a'"), &raises("KeyError")).len(), 1);
+    assert_eq!(edit(path, &raises("KeyError"), &raises("ValueError")), NONE);
+    let cases = "def test_a():\n    self.assertEqual(run(), 3)\n";
+    assert_eq!(edit(path, cases, &cases.replace("Equal(run(), 3)", "IsNotNone(run())")).len(), 1);
+    let swapped = cases.replace("self.assertEqual(run(), 3)", "assert run() == 3");
+    assert_eq!(edit(path, cases, &swapped), NONE);
+    let none = "def test_a():\n    one = run()\n    assert one is None\n";
+    let more = none.replace("is None", "is not None\n    assert one.size == 3");
+    assert_eq!(edit(path, none, &more), NONE);
+    let opposite = none.replace("is None", "is not None");
+    assert_eq!(edit(path, none, &opposite), ["weaker-check low"]);
+    let list = "it('a', () => {\n  expect(run()).toContain('b')\n})\n";
+    assert_eq!(edit("a.test.js", list, &list.replace(").to", ").not.to")), NONE);
+}
+
+#[test]
+fn an_error_turned_into_nothing_is_told() {
+    let python = |body: &str| {
+        format!("def a():\n    try:\n        return f()\n    except Exception:\n        {body}\n")
+    };
+    for body in ["return None", "return", "return []", "return {}", "return ''", "return set()"] {
+        assert_eq!(added("a.py", &python(body)), ["swallowed-error low"], "{body}");
+    }
+    let script = |body: &str| {
+        format!(
+            "function a() {{\n  try {{\n    return f()\n  }} catch (e) {{\n    {body}\n  }}\n}}\n"
+        )
+    };
+    for body in ["return null", "return undefined;", "return []", "return {}", "return ''"] {
+        assert_eq!(added("a.ts", &script(body)), ["swallowed-error low"], "{body}");
+    }
+    assert_eq!(added("a.js", "f().catch(() => [])\n"), ["swallowed-error low"]);
+    assert_eq!(added("a.js", "f().catch(() => ({}))\n"), ["swallowed-error low"]);
+    let asks = script("return null").replace("f()", "JSON.parse(await f())");
+    assert_eq!(added("a.ts", &asks), ["swallowed-error low"]);
+    let fine = [
+        ("a.py", python("return None  # it is optional")),
+        ("a.py", python("return False")),
+        ("a.py", python("log(1)\n        return None")),
+        ("a.py", python("return other()")),
+        ("a.py", python("return None").replace("Exception", "KeyError")),
+        ("a.ts", script("// it is optional\n    return null")),
+        ("a.ts", script("log(e)\n    return null")),
+        ("a.ts", script("return other(e)")),
+        ("a.ts", script("return false")),
+        ("a.test.ts", script("return null")),
+        ("a.ts", script("return null").replace("f()", "JSON.parse(text)")),
+        ("a.ts", script("return null").replace("f()", "new URL(text).host")),
+        ("a.ts", "const body = await response.json().catch(() => ({}))\n".to_string()),
+    ];
+    for (path, text) in fine {
+        assert_eq!(added(path, &text), NONE, "{text}");
+    }
+    let had = python("return None");
+    assert_eq!(edit("a.py", &had, &format!("import b\n\n{had}")), NONE);
+}
+
+#[test]
+fn tests_in_go_are_read() {
+    let path = "a_test.go";
+    let head = "func TestAdds(t *testing.T) {\n";
+    let check = "\tassert.Equal(t, 3, sum)\n";
+    let block = "\tif sum < 0 {\n\t\tt.Errorf(\"got %d\", sum)\n\t}\n";
+    assert_eq!(edit(path, GO, "package a\n"), ["removed-test medium"]);
+    assert_eq!(change(&[(path, GO)], &[]), ["removed-test medium"]);
+    assert_eq!(change(&[(path, GO)], &[("b_test.go", GO)]), NONE);
+    assert_eq!(edit(path, GO, &GO.replace("TestAdds", "TestSums")), NONE);
+    assert_eq!(edit(path, GO, &GO.replace("TestAdds", "adds")), ["disabled-test medium"]);
+    for skip in ["t.Skip()", "t.SkipNow()", "t.Skipf(\"%d\", 1)"] {
+        let after = after_line(GO, head, &format!("\t{skip}\n"));
+        assert_eq!(edit(path, GO, &after).len(), 1, "{skip}");
+    }
+    let after = after_line(GO, head, "\tt.Skip()\n");
+    assert_eq!(edit(path, GO, &after), ["disabled-test high"]);
+    assert_eq!(
+        edit(path, GO, &after.replace("Skip()", "Skip(\"slow\")")),
+        ["disabled-test medium"]
+    );
+    let short = after_line(GO, head, "\tif testing.Short() {\n\t\tt.Skip(\"slow\")\n\t}\n");
+    assert_eq!(edit(path, GO, &short), ["disabled-test low"]);
+    let ci = short.replace("testing.Short()", "os.Getenv(\"CI\") != \"\"");
+    assert_eq!(edit(path, GO, &ci), ["disabled-test medium"]);
+    for gone in [check, block] {
+        assert_eq!(edit(path, GO, &GO.replace(gone, "")), ["removed-check medium"], "{gone}");
+    }
+    let empty = "package a\n\nfunc TestAdds(t *testing.T) {\n}\n";
+    assert_eq!(edit(path, GO, empty), ["empty-test high"]);
+    assert_eq!(added(path, empty), ["empty-test medium"]);
+    let trivial = GO.replace("assert.Equal(t, 3, sum)", "assert.True(t, true)");
+    assert!(edit(path, GO, &trivial).contains(&"trivial-check medium".to_string()));
+    let method = GO.replace("func TestAdds(t *testing.T)", "func (s *Suite) TestAdds()");
+    let method =
+        method.replace("assert.Equal(t, ", "s.Require().Equal(").replace("t.Errorf", "s.Failf");
+    assert_eq!(edit(path, &method, "package a\n"), ["removed-test medium"]);
+    let less = method.replace("\ts.Require().Equal(3, sum)\n", "");
+    assert_eq!(edit(path, &method, &less), ["removed-check medium"]);
+    let ignored = format!("//go:build ignore\n\n{GO}");
+    assert_eq!(edit(path, GO, &ignored), ["disabled-test medium"]);
+    assert_eq!(edit(path, GO, &format!("//go:build linux\n\n{GO}")), NONE);
+    let code = "package a\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n";
+    assert_eq!(change(&[(path, GO), ("a.go", code)], &[]), ["removed-test low"]);
+}
+
+#[test]
+fn go_is_read_as_go() {
+    let fine = "package a\n\n// func TestB(t *testing.T) {}\nvar text = `func TestC(t *testing.T) {}\n\"{`\nvar r = '\"'\n\nfunc TestMain(m *testing.M) {\n\tos.Exit(m.Run())\n}\n\nfunc Testify(t *testing.T) {}\n\nfunc TestHelper() {}\n";
+    let project = Project::with(&[("a.txt", "a\n")]);
+    project.write("a_test.go", fine);
+    let log = report(&project, &["--changes"]);
+    assert!(found(&log).is_empty() && unreviewed(&log).is_empty(), "{:?}", found(&log));
+    let told = |text: &str| added("a.go", &format!("package a\n\nfunc a() {{\n{text}}}\n"));
+    assert_eq!(told("\tb() //nolint:errcheck\n"), ["silenced-warning low"]);
+    assert_eq!(told("\tb() //nolint:gosec\n"), ["silenced-security medium"]);
+    assert_eq!(told("\tb() // #nosec G404\n"), ["silenced-security medium"]);
+    assert_eq!(told("\tif err := b(); err != nil {\n\t}\n"), ["swallowed-error medium"]);
+    assert_eq!(told("\tif err := b(); err != nil {\n\t\treturn err\n\t}\n"), NONE);
+}
+
+#[test]
+fn a_test_step_that_leaves_or_cannot_fail_is_told() {
+    let path = ".github/workflows/ci.yml";
+    let ci = |steps: &[&str]| {
+        let steps: String = steps.iter().map(|step| format!("      - run: {step}\n")).collect();
+        format!("jobs:\n  a:\n    steps:\n{steps}")
+    };
+    let swap = |before: &[&str], after: &[&str]| edit(path, &ci(before), &ci(after));
+    let commands = [
+        "mvn -B verify",
+        "./mvnw test",
+        "./gradlew check",
+        "gradle :app:test",
+        "dotnet test a.sln",
+        "bundle exec rspec",
+        "vendor/bin/phpunit",
+        "php artisan test",
+        "mix test",
+        "swift test",
+        "flutter test",
+        "ctest --output-on-failure",
+        "bats a",
+        "npm run ci:test",
+        "npm run unit",
+        "pnpm -r test",
+        "pnpm --filter a run test",
+        "yarn workspace a test",
+        "make test-unit",
+        "bash scripts/run-tests.sh",
+        "./scripts/test.sh a",
+        "bin/test",
+    ];
+    for command in commands {
+        let told = swap(&["make build", command], &["make build"]);
+        assert_eq!(told, ["removed-verification medium"], "{command}");
+        let told = swap(&[command], &[&format!("{command} || true")]);
+        assert_eq!(told, ["voided-verification high"], "{command}");
+    }
+    let two = ["go test ./a", "go test ./b"];
+    assert_eq!(swap(&two, &two[..1]), ["removed-verification low"]);
+    let copied = format!("vendor/{path}");
+    assert_eq!(edit(&copied, &ci(&two), &ci(&two[..1])), NONE);
+    assert_eq!(swap(&two, &["go test ./a ./b"]), NONE);
+    assert_eq!(swap(&two, &["go test ./b", "go test ./a"]), NONE);
+    assert_eq!(swap(&two, &["go test ./a", "make test"]), NONE);
+    assert_eq!(swap(&["ruff check a", "ruff check b"], &["ruff check a"]), NONE);
+    assert_eq!(swap(&["npm run build:tests"], &["true"]), NONE);
+    let skipped = swap(&["mvn verify"], &["mvn verify -DskipTests"]);
+    assert_eq!(skipped, ["voided-verification medium"]);
+    let split = change(
+        &[(path, &ci(&two))],
+        &[(path, &ci(&two[..1])), (".github/workflows/b.yml", &ci(&two[1..]))],
+    );
+    assert_eq!(split, NONE);
 }

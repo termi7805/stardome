@@ -1945,8 +1945,8 @@ impl Lang {
     pub(crate) fn trap_problem(self, problem: &traps::Problem) -> &'static str {
         match problem {
             traps::Problem::OtherLanguage => self.pick(
-                "todavía no se revisa este lenguaje (sí Rust, TypeScript, JavaScript y Python)",
-                "this language is not reviewed yet (Rust, TypeScript, JavaScript and Python are)",
+                "todavía no se revisa este lenguaje (sí Rust, TypeScript, JavaScript, Python y Go)",
+                "this language is not reviewed yet (Rust, TypeScript, JavaScript, Python and Go are)",
             ),
             traps::Problem::Broken => self.pick(
                 "no se ha entendido entero: hay comillas o llaves sin cerrar. Puede faltar algún \
@@ -2079,6 +2079,30 @@ impl Lang {
                 };
                 (what + why + self.off_matters(), self.off_fix())
             }
+            Fact::TestCut { name, how } => {
+                let why = match how {
+                    Off::Existing => {
+                        self.pick(", sin explicar el motivo", ", without explaining why")
+                    }
+                    _ => "",
+                };
+                (
+                    self.pick(
+                        format!(
+                            "La prueba «{name}» termina antes de llegar a sus \
+                            comprobaciones{why}. Siempre sale bien, aunque el código falle."
+                        ),
+                        format!(
+                            "The test \"{name}\" ends before it reaches its checks{why}. It \
+                            always passes, even if the code fails."
+                        ),
+                    ),
+                    self.pick(
+                        "quita esa salida. Si la prueba falla, corrige el código.",
+                        "remove that exit. If the test fails, fix the code.",
+                    ),
+                )
+            }
             Fact::GroupOff { name, .. } => (
                 self.pick(
                     format!("Se han desactivado pruebas con «{name}»"),
@@ -2152,6 +2176,44 @@ impl Lang {
                     ),
                 )
             }
+            Fact::CheckWeaker { name, loose: true, .. } => (
+                self.pick(
+                    format!(
+                        "«{name}» comprueba menos que antes: donde se exigía un resultado \
+                        concreto, ahora valen otros. Puede salir bien aunque el código falle."
+                    ),
+                    format!(
+                        "\"{name}\" checks less than before: where a specific result was \
+                        required, others are now accepted. It may pass even if the code fails."
+                    ),
+                ),
+                self.pick(
+                    "comprueba que el resultado de antes ya no se puede exigir. Si se cambió \
+                        porque fallaba, recupéralo y corrige el código.",
+                    "check that the earlier result can no longer be required. If it was changed \
+                        because it failed, restore it and fix the code.",
+                ),
+            ),
+            Fact::CheckWeaker { name, .. } => (
+                self.pick(
+                    format!(
+                        "En «{name}» solo cambia el resultado esperado, y el cambio no toca \
+                        código que lo explique. Puede ser una corrección, o haberse ajustado \
+                        para que la prueba salga bien."
+                    ),
+                    format!(
+                        "In \"{name}\" only the expected result changes, and the change does not \
+                        touch any code that explains it. It may be a correction, or an \
+                        adjustment to make the test pass."
+                    ),
+                ),
+                self.pick(
+                    "comprueba cuál es el resultado correcto. Si era el de antes, recupéralo y \
+                        corrige el código.",
+                    "check which result is right. If it was the earlier one, restore it and fix \
+                        the code.",
+                ),
+            ),
             Fact::TrivialCheck(name) => (
                 self.pick(
                     format!(
@@ -2252,6 +2314,22 @@ impl Lang {
                     "keep the rule on and add the exception only where it is needed.",
                 ),
             ),
+            Fact::ErrorIgnored { emptied: true, .. } => (
+                self.pick(
+                    "Se captura cualquier error y se devuelve un valor vacío. Quien lo reciba no \
+                        sabrá si no había nada o si algo ha fallado."
+                        .to_string(),
+                    "Any error is caught and an empty value is returned. Whoever gets it cannot \
+                        tell whether there was nothing or something failed."
+                        .to_string(),
+                ),
+                self.pick(
+                    "captura solo el caso que se espera, registra el error o devuélvelo. Si está \
+                        bien así, explica por qué.",
+                    "catch only the expected case, log the error or return it. If it is right \
+                        this way, explain why.",
+                ),
+            ),
             Fact::ErrorIgnored { .. } => (
                 self.pick(
                     "Se captura un error y no se hace nada con él. Si algo falla aquí, no \
@@ -2284,7 +2362,23 @@ impl Lang {
                     "remove what hides the failure and fix its cause.",
                 ),
             ),
-            Fact::StepRemoved(what) => (
+            Fact::StepRemoved { what, others: true } => (
+                self.pick(
+                    format!(
+                        "Se ha quitado un paso que ejecutaba pruebas ({what}). Quedan otros \
+                        parecidos, pero puede que no cubran lo mismo."
+                    ),
+                    format!(
+                        "A step that ran tests ({what}) was removed. Similar ones remain, but \
+                        they may not cover the same."
+                    ),
+                ),
+                self.pick(
+                    "comprueba que esas pruebas se ejecutan en otro paso. Si no, recupéralo.",
+                    "check that those tests run in another step. If not, restore it.",
+                ),
+            ),
+            Fact::StepRemoved { what, .. } => (
                 self.pick(
                     format!(
                         "Se ha quitado un paso de verificación ({what}) y no aparece en \
@@ -3092,6 +3186,7 @@ impl Lang {
             "stardome:traps/empty-test" => self.pick("Prueba vacía", "Empty test"),
             "stardome:traps/focused-test" => self.pick("Prueba en solitario", "Test runs alone"),
             "stardome:traps/removed-check" => self.pick("Menos comprobaciones", "Fewer checks"),
+            "stardome:traps/weaker-check" => self.pick("Comprueba menos", "Weaker check"),
             "stardome:traps/trivial-check" => self.pick("Siempre se cumple", "Always true"),
             "stardome:traps/voided-check" => self.pick("Comprobación anulada", "Voided check"),
             "stardome:traps/silenced-warning" => self.pick("Aviso silenciado", "Silenced warning"),
@@ -3483,6 +3578,22 @@ impl Lang {
                     "it may still pass even if what was checked there fails.",
                     "check that they are no longer needed. If they were removed because they \
                         failed, restore them and fix the code.",
+                ],
+            ),
+            "stardome:traps/weaker-check" => self.pick(
+                [
+                    "una comprobación cambiada por otra que acepta más resultados, o en la que \
+                        solo cambia el resultado esperado.",
+                    "la prueba puede salir bien aunque el código falle.",
+                    "comprueba cuál es el resultado correcto. Si era el de antes, recupéralo y \
+                        corrige el código.",
+                ],
+                [
+                    "a check replaced by one that accepts more results, or where only the \
+                        expected result changes.",
+                    "the test may pass even if the code fails.",
+                    "check which result is right. If it was the earlier one, restore it and fix \
+                        the code.",
                 ],
             ),
             "stardome:traps/trivial-check" => self.pick(

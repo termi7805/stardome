@@ -29,7 +29,7 @@ struct Pairs<'a> {
     taken: Vec<bool>,
 }
 
-pub fn compare(files: &[Facts]) -> Vec<(usize, Side, Mark)> {
+pub fn compare(files: &[Facts], explained: bool) -> Vec<(usize, Side, Mark)> {
     let analyses = |side: Side| {
         files.iter().enumerate().filter_map(move |(file, facts)| {
             let analysis = if side == Side::Before { &facts.before } else { &facts.after };
@@ -133,6 +133,19 @@ pub fn compare(files: &[Facts]) -> Vec<(usize, Side, Mark)> {
             let range = before.start..end;
             let mark = Mark { fact, text: before.body, at: range.start, range, was: None };
             marks.push((one.file, Side::Before, mark));
+        } else if before.is_test && before.off.is_none() && after.off.is_none() {
+            let gained = |check: &&Check| check.is_real() && !had_texts(before, check.text);
+            let gained: Vec<_> = after.checks.iter().filter(gained).collect();
+            if let Some((check, loose)) = weaker(one.function, after, &lost, &gained)
+                && (loose || !explained)
+            {
+                let name = after.name.clone();
+                let text = digest((&name, check.text));
+                let fact = Fact::CheckWeaker { name, loose, sure: loose && !explained };
+                let (at, range) = (check.range.start, after.start..check.range.end);
+                let mark = Mark { fact, text, at, range, was: None };
+                marks.push((other.file, Side::After, mark));
+            }
         }
     }
     let mut origin: Vec<Option<&Function>> = vec![None; tests.after.len()];
@@ -172,8 +185,13 @@ pub fn compare(files: &[Facts]) -> Vec<(usize, Side, Mark)> {
             };
             if !off.pending || how != Off::New {
                 let was = was.map(|off| off.range.start);
-                let fact = Fact::TestOff { name: name.clone(), how };
-                add(fact, digest(name), off.range.start, off.range.clone(), was);
+                let name = name.clone();
+                let text = digest(&name);
+                let fact = match off.cut {
+                    true => Fact::TestCut { name, how },
+                    false => Fact::TestOff { name, how },
+                };
+                add(fact, text, off.range.start, off.range.clone(), was);
             }
         } else if function.empty {
             let had = before.is_some_and(|before| !before.empty);
@@ -205,6 +223,43 @@ pub fn compare(files: &[Facts]) -> Vec<(usize, Side, Mark)> {
         }
     }
     marks
+}
+
+fn had_texts(function: &Function, text: u64) -> bool {
+    function.checks.iter().any(|check| check.text == text)
+}
+
+fn weaker<'a>(
+    before: &Function,
+    after: &Function,
+    lost: &[&Check],
+    gained: &[&'a Check],
+) -> Option<(&'a Check, bool)> {
+    if lost.len() > MOST_ALIKE || gained.len() > MOST_ALIKE {
+        return None;
+    }
+    let mut left: Vec<_> = lost.iter().filter_map(|check| check.form.as_ref()).collect();
+    let mut looser = Vec::new();
+    for check in gained {
+        let Some(form) = &check.form else { continue };
+        let replaced = left.iter().position(|old| form.is_looser_than(old));
+        if let Some(place) = replaced {
+            left.remove(place);
+            looser.push(*check);
+        }
+    }
+    let grown = after.checks.len() > before.checks.len();
+    if let Some(check) = looser.first().filter(|_| !grown) {
+        return Some((check, true));
+    }
+    let only_values = before.frame == after.frame
+        && before.checks.len() == after.checks.len()
+        && lost.len() == gained.len()
+        && lost.iter().zip(gained).all(|(old, new)| match (&old.form, &new.form) {
+            (Some(old), Some(new)) => new.expects_other_than(old),
+            _ => false,
+        });
+    only_values.then(|| gained.first().map(|check| (*check, false)))?
 }
 
 impl<'a> Pairs<'a> {

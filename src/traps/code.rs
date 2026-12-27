@@ -1,11 +1,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
+use super::form::{self, Form};
 use super::lexer::{Kind, Language, Source, digest};
 use super::{Fact, Mark};
 
 const LONGEST_NAME: usize = 80;
 const NEAR: usize = 200;
+const SMALL: usize = 80;
+const FAR: usize = 5000;
 
 #[derive(Default)]
 pub struct Analysis {
@@ -14,6 +17,7 @@ pub struct Analysis {
     pub defined: HashSet<u64>,
     pub loaded: HashSet<u64>,
     pub unloaded: Vec<(String, Range<usize>)>,
+    pub outside: u64,
 }
 
 pub struct Function {
@@ -30,6 +34,7 @@ pub struct Function {
     pub checks: Vec<Check>,
     pub words: Vec<u64>,
     pub shape: u64,
+    pub frame: u64,
     pub end: usize,
     content: Range<usize>,
     can_be_empty: bool,
@@ -40,6 +45,7 @@ pub struct Off {
     pub range: Range<usize>,
     pub reasoned: bool,
     pub pending: bool,
+    pub cut: bool,
 }
 
 #[derive(Clone)]
@@ -55,6 +61,7 @@ pub struct Check {
     pub trivial: bool,
     pub idle: bool,
     pub exact: bool,
+    pub form: Option<Form>,
 }
 
 impl Check {
@@ -74,6 +81,7 @@ struct Swallowed {
     range: Range<usize>,
     protected: Range<usize>,
     broad: bool,
+    emptied: bool,
     chain: usize,
 }
 
@@ -99,10 +107,13 @@ pub fn analyse(source: &Source, language: Language, test_file: bool) -> Analysis
     };
     match language {
         Language::Rust => reader.rust(),
+        Language::Go => reader.go(),
         Language::Python => reader.python(),
         Language::TypeScript | Language::JavaScript => reader.javascript(),
     }
     reader.measure();
+    reader.leaves();
+    reader.look_outside();
     reader.inner_conditions();
     reader.errors();
     reader.silences();
@@ -126,6 +137,7 @@ impl Reader<'_> {
             checks: Vec::new(),
             words: Vec::new(),
             shape: 0,
+            frame: 0,
             end: self.source.range(content.end.saturating_sub(1)).end,
             content,
             can_be_empty: true,
@@ -247,7 +259,7 @@ impl Reader<'_> {
             {
                 let range = source.range(start.saturating_sub(2)).start..function.head;
                 let reasoned = source.is(start + 1, b'=') || self.has_reason(range.start);
-                function.off = Some(Off { range, reasoned, pending: false });
+                function.off = Some(Off { range, reasoned, pending: false, cut: false });
             }
             if source.is_word(start, "cfg_attr") {
                 let ignored = (start..attribute.end.min(start + NEAR))
@@ -265,6 +277,7 @@ impl Reader<'_> {
                     trivial: false,
                     idle: false,
                     exact: false,
+                    form: None,
                 });
             }
         }
@@ -272,6 +285,367 @@ impl Reader<'_> {
             self.define(at + 1);
         }
         self.analysis.functions.push(function);
+    }
+
+    fn go(&mut self) {
+        let source = self.source;
+        for at in 0..source.len() {
+            match source.word(at) {
+                Some(b"func") if self.is_top_level(at) => self.go_function(at),
+                Some(b"type" | b"var" | b"const")
+                    if source.word(at + 1).is_some() && self.is_top_level(at) =>
+                {
+                    self.define(at + 1);
+                }
+                Some(b"if") => self.go_condition(at),
+                _ => {}
+            }
+        }
+    }
+
+    fn go_function(&mut self, at: usize) {
+        let source = self.source;
+        let method = source.is(at + 1, b'(');
+        let name = if method { source.close(at + 1) + 1 } else { at + 1 };
+        let Some(word) = source.word(name) else { return };
+        let mut open = name + 1;
+        if source.is(open, b'[') {
+            open = source.close(open) + 1;
+        }
+        let parameters = open;
+        loop {
+            match source.kind(open) {
+                Some(Kind::Sign(b'(' | b'[')) => open = source.close(open) + 1,
+                Some(Kind::Sign(b'{')) => {
+                    let of_type = matches!(source.text(open - 1), b"interface" | b"struct")
+                        && open > name + 1;
+                    if !of_type {
+                        break;
+                    }
+                    open = source.close(open) + 1;
+                }
+                None => return,
+                _ if self.is_top_level(open) => return,
+                _ => open += 1,
+            }
+        }
+        let content = open + 1..source.close(open);
+        let start = source.range(at).start;
+        let mut function = self.function(source.range(name), start, content);
+        function.head = source.range(name).end;
+        let named = |start: &str| {
+            let rest = word.strip_prefix(start.as_bytes());
+            rest.is_some_and(|rest| !rest.first().is_some_and(u8::is_ascii_lowercase))
+        };
+        let takes = |kind: &str| source.follows(parameters + 2, kind);
+        function.is_test = self.test_file
+            && match method {
+                true => named("Test") && source.is(parameters + 1, b')'),
+                false => {
+                    (named("Test") && takes("* testing . T"))
+                        || (named("Fuzz") && takes("* testing . F"))
+                }
+            };
+        if !function.is_test {
+            self.define(name);
+        }
+        self.analysis.functions.push(function);
+    }
+
+    fn go_block(&self, at: usize) -> Option<usize> {
+        let source = self.source;
+        let mut open = at + 1;
+        while open < at + NEAR {
+            match source.kind(open)? {
+                Kind::Sign(b'{') => return Some(open),
+                Kind::Sign(b'(' | b'[') => open = source.close(open) + 1,
+                Kind::Sign(b'}') => return None,
+                _ => open += 1,
+            }
+        }
+        None
+    }
+
+    fn go_condition(&mut self, at: usize) {
+        let source = self.source;
+        let Some(open) = self.go_block(at) else { return };
+        let close = source.close(open);
+        let is_error = self.preceded(open, "! = nil")
+            && source
+                .word(open.wrapping_sub(4))
+                .is_some_and(|word| word.to_ascii_lowercase().ends_with(b"err"));
+        if close == open + 1 && is_error && !source.is_word(close + 1, "else") {
+            let start = source.range(at).start;
+            self.swallow(at, start..source.range(close).end, start..start, [true, false]);
+        }
+        if !self.test_file {
+            return;
+        }
+        let skip = (open + 1..close.min(open + SMALL)).find(|at| self.go_skips(*at));
+        if let Some(skip) = skip {
+            let range = source.range(at).start..source.range(source.close(skip + 1)).end;
+            self.inner.push((skip, self.condition(at + 1..open, range)));
+        }
+    }
+
+    fn preceded(&self, at: usize, pattern: &str) -> bool {
+        let first = at.checked_sub(pattern.split(' ').count());
+        first.is_some_and(|first| self.source.follows(first, pattern))
+    }
+
+    fn go_calls(&self, at: usize, names: &[&str]) -> bool {
+        let source = self.source;
+        let near = |word: &[u8]| word.len() <= 2 || matches!(word, b"suite" | b"tst");
+        source.is(at + 1, b'(')
+            && source.word(at).is_some_and(|word| names.iter().any(|name| word == name.as_bytes()))
+            && source.is(at.wrapping_sub(1), b'.')
+            && (source.word(at.wrapping_sub(2)).is_some_and(near) || self.preceded(at, "T ( ) ."))
+    }
+
+    fn go_skips(&self, at: usize) -> bool {
+        self.go_calls(at, &["Skip", "Skipf", "SkipNow"])
+    }
+
+    fn go_fails(&self, at: usize) -> bool {
+        let ways = ["Error", "Errorf", "Fatal", "Fatalf", "Fail", "FailNow", "Failf", "FailNowf"];
+        self.go_calls(at, &ways)
+    }
+
+    fn go_check(&self, at: usize) -> Option<usize> {
+        let source = self.source;
+        let word = source.text(at);
+        if word == b"if" {
+            let open = self.go_block(at)?;
+            let close = source.close(open);
+            let small = close - open <= SMALL && !source.is_word(close + 1, "else");
+            return (small && (open + 1..close).any(|at| self.go_fails(at))).then_some(close + 1);
+        }
+        if source.is(at.wrapping_sub(1), b'.') {
+            let known = [
+                "Contains",
+                "ElementsMatch",
+                "Empty",
+                "Equal",
+                "EqualError",
+                "EqualValues",
+                "ErrorAs",
+                "ErrorContains",
+                "ErrorIs",
+                "False",
+                "Greater",
+                "GreaterOrEqual",
+                "InDelta",
+                "JSONEq",
+                "Len",
+                "Less",
+                "LessOrEqual",
+                "Nil",
+                "NoError",
+                "NotContains",
+                "NotEmpty",
+                "NotEqual",
+                "NotNil",
+                "NotPanics",
+                "NotZero",
+                "Panics",
+                "Regexp",
+                "Subset",
+                "True",
+                "WithinDuration",
+                "Zero",
+            ];
+            let of_suite = self.preceded(at, "Require ( ) .")
+                || self.preceded(at, "Assert ( ) .")
+                || matches!(source.text(at.wrapping_sub(2)), b"s" | b"suite" | b"ts" | b"is");
+            let named = known.iter().any(|name| word == name.as_bytes());
+            let found = self.go_fails(at) || (of_suite && named);
+            return self.call_end(at, found && source.is(at + 1, b'('));
+        }
+        if matches!(word, b"assert" | b"require") && source.is(at + 1, b'.') {
+            let checks = source.is(at + 3, b'(') && !source.is_word(at + 2, "New");
+            return self.call_end(at + 2, checks);
+        }
+        let chained = matches!(word, b"Expect" | b"Eventually" | b"Consistently");
+        if chained && source.is(at + 1, b'(') {
+            let mut end = source.close(at + 1) + 1;
+            while source.is(end, b'.') && source.word(end + 1).is_some() && source.is(end + 2, b'(')
+            {
+                end = source.close(end + 2) + 1;
+            }
+            return (end <= source.len()).then_some(end);
+        }
+        let ways = ["assert", "check", "verify", "expect", "require"];
+        let helper = ways.iter().any(|way| {
+            word.len() >= way.len() && word[..way.len()].eq_ignore_ascii_case(way.as_bytes())
+        });
+        self.call_end(at, helper && source.is(at + 1, b'('))
+    }
+
+    fn leaves(&mut self) {
+        let mut functions = std::mem::take(&mut self.analysis.functions);
+        for function in &mut functions {
+            let checked = function.checks.iter().any(Check::is_real);
+            if !function.is_test || function.off.is_some() || !checked {
+                continue;
+            }
+            let Some((at, past, cut)) = self.leave(function.content.clone()) else { continue };
+            let (from, past) = (self.source.range(at).start, self.source.range(past).start);
+            let mut left = 0;
+            for check in function.checks.iter_mut().filter(|check| check.is_real()) {
+                if check.range.start >= past {
+                    check.idle = true;
+                    left += 1;
+                }
+            }
+            if left > 0 && !function.checks.iter().any(Check::is_real) {
+                let end = self.line_end(from).max(from);
+                let text = !cut && (at..at + 8).any(|at| self.source.kind(at) == Some(Kind::Text));
+                let reasoned = text || self.has_reason(from);
+                function.off =
+                    Some(Off { range: function.start..end, reasoned, pending: false, cut });
+            }
+        }
+        self.analysis.functions = functions;
+    }
+
+    fn leave(&self, content: Range<usize>) -> Option<(usize, usize, bool)> {
+        let source = self.source;
+        if self.language == Language::Python {
+            let Some(Kind::Line(body)) = source.kind(content.start) else { return None };
+            let line = |at: &usize| matches!(source.kind(*at), Some(Kind::Line(_)));
+            let own = |at: &usize| matches!(source.kind(*at), Some(Kind::Line(in_)) if in_ <= body);
+            for start in content.clone().filter(own) {
+                let mut at = start + 1;
+                if source.follows(at, "if True :") || source.follows(at, "if 1 :") {
+                    at += 3 + usize::from(line(&(at + 3)));
+                }
+                let cut = source.is_word(at, "return") || source.follows(at, "os . _exit ( 0 )");
+                let ways = [
+                    "pytest . skip (",
+                    "self . skipTest (",
+                    "raise unittest . SkipTest",
+                    "raise SkipTest",
+                ];
+                if cut || ways.iter().any(|way| source.follows(at, way)) {
+                    let past = (at..content.end).find(own).unwrap_or(content.end);
+                    return Some((at, past, cut));
+                }
+            }
+            return None;
+        }
+        let breaks = |at: usize| {
+            let (before, after) = (source.range(at - 1).end, source.range(at).start);
+            self.language != Language::Rust && source.bytes[before..after].contains(&b'\n')
+        };
+        let mut at = content.start;
+        while at < content.end {
+            let starts = at == content.start
+                || source.is(at - 1, b';')
+                || (source.is(at - 1, b'}') && self.language != Language::JavaScript)
+                || (breaks(at) && !self.goes_on(at - 1));
+            if starts && let Some((past, cut)) = self.leaving(at, content.end, &breaks) {
+                let hoisted =
+                    |at: usize| source.is_word(at, "function") && source.word(at + 1).is_some();
+                return (!(past..content.end.min(past + FAR)).any(hoisted))
+                    .then_some((at, past, cut));
+            }
+            at = self.next(at);
+        }
+        None
+    }
+
+    fn next(&self, at: usize) -> usize {
+        match self.source.kind(at) {
+            Some(Kind::Sign(b'(' | b'[' | b'{')) => self.source.close(at) + 1,
+            _ => at + 1,
+        }
+    }
+
+    fn goes_on(&self, last: usize) -> bool {
+        let source = self.source;
+        match source.kind(last) {
+            Some(Kind::Sign(b')')) => source.open(last).is_some_and(|open| {
+                matches!(source.text(open.wrapping_sub(1)), b"if" | b"while" | b"for")
+            }),
+            Some(Kind::Sign(sign)) => !matches!(sign, b']' | b'}' | b';'),
+            _ => source.is_word(last, "else"),
+        }
+    }
+
+    fn leaving(
+        &self,
+        at: usize,
+        end: usize,
+        breaks: &dyn Fn(usize) -> bool,
+    ) -> Option<(usize, bool)> {
+        let source = self.source;
+        let always = [("if true {", 2), ("if ( true ) {", 4), ("if ( true ) return", 3)];
+        for (way, last) in always {
+            if source.follows(at, way) {
+                let block = source.is(at + last, b'{');
+                let returns = !block || source.is_word(at + last + 1, "return");
+                let past = if block { source.close(at + last) + 1 } else { at + last + 2 };
+                return returns.then_some((past.min(end), true));
+            }
+        }
+        let exits = [
+            "process . exit ( 0 )",
+            "std : : process : : exit ( 0 )",
+            "process : : exit ( 0 )",
+            "os . Exit ( 0 )",
+        ];
+        if let Some(way) = exits.iter().find(|way| source.follows(at, way)) {
+            return Some((at + way.split(' ').count(), true));
+        }
+        let ways = ["this . skip (", "t . skip (", "ctx . skip (", "context . skip ("];
+        let skips = match self.language {
+            Language::Go => [at + 2, at + 5].into_iter().find(|call| {
+                self.go_skips(*call) && (*call == at + 2 || source.follows(at + 1, ". T ( ) ."))
+            }),
+            _ => ways.iter().any(|way| source.follows(at, way)).then_some(at + 2),
+        };
+        if let Some(call) = skips {
+            return Some(((source.close(call + 1) + 1).min(end), false));
+        }
+        if !source.is_word(at, "return") {
+            return None;
+        }
+        let mut past = at + 1;
+        while past < end {
+            if source.is(past, b';') {
+                return Some((past + 1, true));
+            }
+            let joined = source.kind(past).is_some_and(
+                |kind| matches!(kind, Kind::Sign(sign) if b".?:+-*/&|,=<>".contains(&sign)),
+            );
+            let last = past - 1;
+            let open = last > at && self.goes_on(last);
+            if breaks(past) && !joined && !open {
+                return Some((past, true));
+            }
+            past = self.next(past);
+        }
+        Some((end, true))
+    }
+
+    fn look_outside(&mut self) {
+        let source = self.source;
+        let tests = self.analysis.functions.iter().filter(|function| function.is_test);
+        let mut tests: Vec<_> = tests.map(|test| test.start..test.end).collect();
+        tests.sort_unstable_by_key(|test| test.start);
+        let (mut next, mut past, mut outside) = (0, 0, 0);
+        for at in 0..source.len() {
+            let start = source.range(at).start;
+            while let Some(test) = tests.get(next).filter(|test| test.start <= start) {
+                past = past.max(test.end);
+                next += 1;
+            }
+            let counts = matches!(source.kind(at), Some(Kind::Word | Kind::Number | Kind::Text));
+            if start >= past && counts {
+                outside = digest((outside, source.text(at)));
+            }
+        }
+        self.analysis.outside = outside;
     }
 
     fn inner_conditions(&mut self) {
@@ -337,8 +711,13 @@ impl Reader<'_> {
             ];
             ways.iter().any(|way| inner == way.as_bytes())
         };
-        let inverted = near.clone().any(|at| {
-            matches!(self.source.text(at), b"not" | b"!" | b"None" | b"undefined" | b"null")
+        let unset = |at: usize| self.source.is(at + 1, b'=') && self.source.text(at + 2) == b"\"\"";
+        let inverted = near.clone().any(|at| match self.source.text(at) {
+            b"!" if self.language == Language::Go => !unset(at),
+            b"=" if self.language == Language::Go => {
+                !self.source.is(at.wrapping_sub(1), b'!') && unset(at)
+            }
+            word => matches!(word, b"not" | b"!" | b"None" | b"undefined" | b"null"),
         });
         let in_ci = !inverted && near.clone().any(is_ci);
         Condition { text: self.hash(near), range, in_ci }
@@ -508,7 +887,7 @@ impl Reader<'_> {
                         (at..place.end).take(NEAR).any(|at| source.kind(at) == Some(Kind::Text));
                     let reasoned = text || self.has_reason(range.start);
                     let range = range.start.min(range.end)..range.end.max(source.range(at).end);
-                    return Some(Off { range, reasoned, pending: false });
+                    return Some(Off { range, reasoned, pending: false, cut: false });
                 }
             }
             None
@@ -542,7 +921,7 @@ impl Reader<'_> {
         if function.off.is_none() && ways.iter().any(|way| source.follows(first, way)) {
             let end = self.line_end(source.range(first).end);
             let reasoned = (first..first + 6).any(|at| source.kind(at) == Some(Kind::Text));
-            let off = Off { range: function.start..end, reasoned, pending: false };
+            let off = Off { range: function.start..end, reasoned, pending: false, cut: false };
             self.analysis.functions[index].off = Some(off);
         }
     }
@@ -579,7 +958,8 @@ impl Reader<'_> {
         };
         let nothing = (body + 1 == end && source.is_word(body, "pass"))
             || (body + 3 == end && source.follows(body, ". . ."));
-        if !(alone && nothing) {
+        let emptied = source.is_word(body, "return") && self.is_nothing(body + 1..end);
+        if !(alone && (nothing || emptied)) {
             return;
         }
         let words: Vec<_> = (except + 1..colon).filter_map(|at| source.word(at)).collect();
@@ -587,12 +967,52 @@ impl Reader<'_> {
             || words.iter().any(|word| matches!(*word, b"Exception" | b"BaseException"));
         let mark = source.range(except).start;
         let protected = start.copied().unwrap_or(mark)..mark;
-        self.swallow(except, mark..source.range(end - 1).end, protected, broad);
+        self.swallow(except, mark..source.range(end - 1).end, protected, [broad, emptied]);
     }
 
-    fn swallow(&mut self, at: usize, range: Range<usize>, protected: Range<usize>, broad: bool) {
+    fn swallow(
+        &mut self,
+        at: usize,
+        range: Range<usize>,
+        protected: Range<usize>,
+        [broad, emptied]: [bool; 2],
+    ) {
         let chain = self.chain_start(at);
-        self.swallowed.push(Swallowed { mark: at, range, protected, broad, chain });
+        self.swallowed.push(Swallowed { mark: at, range, protected, broad, emptied, chain });
+    }
+
+    fn is_nothing(&self, value: Range<usize>) -> bool {
+        const EMPTY: [&str; 21] = [
+            "",
+            "None",
+            "null",
+            "undefined",
+            "[ ]",
+            "{ }",
+            "( )",
+            "''",
+            "\"\"",
+            "set ( )",
+            "dict ( )",
+            "list ( )",
+            "tuple ( )",
+            "( { } )",
+            "( [ ] )",
+            "void 0",
+            "vec ! [ ]",
+            "Vec : : new ( )",
+            "String : : new ( )",
+            "Default : : default ( )",
+            "HashMap : : new ( )",
+        ];
+        let end = value.end - usize::from(!value.is_empty() && self.source.is(value.end - 1, b';'));
+        let words = value.start..end;
+        words.len() <= 7
+            && EMPTY.contains(
+                &&String::from_utf8_lossy(
+                    &words.map(|at| self.source.text(at)).collect::<Vec<_>>().join(&b' '),
+                )[..],
+            )
     }
 
     fn chain_start(&self, at: usize) -> usize {
@@ -732,7 +1152,7 @@ impl Reader<'_> {
                 test.is_test = true;
                 test.can_be_empty = false;
                 test.head = end;
-                test.off = Some(Off { range: start..end, reasoned: true, pending });
+                test.off = Some(Off { range: start..end, reasoned: true, pending, cut: false });
                 self.analysis.functions.push(test);
             }
             return;
@@ -763,7 +1183,7 @@ impl Reader<'_> {
             }
         }
         let reasoned = explained || self.has_reason(start);
-        let named = Off { range: start..head, reasoned, pending };
+        let named = Off { range: start..head, reasoned, pending, cut: false };
         if only {
             let text = digest(("only", &source.bytes[name.clone()]));
             self.mark(Fact::Only(shorten(&source.bytes[name.clone()])), text, start, start..head);
@@ -861,19 +1281,53 @@ impl Reader<'_> {
             let nothing = [&b"{}"[..], b"undefined", b"null", b"void0"];
             let ignored = body.is_some_and(|body| nothing.contains(&body))
                 || matches!(&inside[..], b"noop" | b"_.noop" | b"function(){}");
-            if ignored && close < source.len() {
+            let empty = [&b"[]"[..], b"({})", b"([])", b"''", b"\"\""];
+            let emptied = body.is_some_and(|body| empty.contains(&body));
+            let call = at.checked_sub(2).and_then(|end| source.open(end)).unwrap_or(0);
+            let reads = call > 0 && matches!(source.text(call - 1), b"json" | b"text");
+            if emptied && reads {
+                return;
+            }
+            if (ignored || emptied) && close < source.len() {
                 let start = source.range(at).start;
-                self.swallow(at, start..source.range(close).end, start..start, true);
+                self.swallow(at, start..source.range(close).end, start..start, [true, emptied]);
             }
             return;
         }
         let open = if source.is(at + 1, b'(') { source.close(at + 1) + 1 } else { at + 1 };
-        if source.is(open, b'{') && source.close(open) == open + 1 {
+        let close = source.close(open);
+        let emptied = source.is_word(open + 1, "return") && close < source.len();
+        let emptied = emptied && self.is_nothing(open + 2..close);
+        if source.is(open, b'{') && (close == open + 1 || emptied) {
             let start = source.range(at).start;
-            let protected = at.checked_sub(1).and_then(|end| source.open(end));
-            let protected = protected.map_or(start, |open| source.range(open).start)..start;
-            self.swallow(at, start..source.range(open + 1).end, protected, true);
+            let block = at.checked_sub(1).and_then(|end| source.open(end));
+            if emptied && block.is_some_and(|open| self.only_reads(open..at)) {
+                return;
+            }
+            let protected = block.map_or(start, |open| source.range(open).start)..start;
+            self.swallow(at, start..source.range(close).end, protected, [true, emptied]);
         }
+    }
+
+    fn only_reads(&self, block: Range<usize>) -> bool {
+        let source = self.source;
+        let reads = |at: usize| {
+            source.is(at + 1, b'(')
+                && matches!(
+                    source.text(at),
+                    b"parse"
+                        | b"URL"
+                        | b"RegExp"
+                        | b"BigInt"
+                        | b"atob"
+                        | b"decodeURI"
+                        | b"decodeURIComponent"
+                        | b"resolve"
+                )
+        };
+        block.len() <= SMALL
+            && block.clone().any(reads)
+            && !block.clone().any(|at| source.is_word(at, "await"))
     }
 
     fn cleans_up(&self, dot: usize) -> bool {
@@ -908,11 +1362,23 @@ impl Reader<'_> {
             } else {
                 continue;
             };
+            let ends = |at: &usize| source.is(*at, b',') || source.is(*at, b'}');
+            let end = (block..block + 8).find(ends).unwrap_or(block);
+            let value = block + usize::from(source.is_word(block, "return"));
+            if source.follows(after, "= >")
+                && value < end
+                && !source.is(value, b'(')
+                && self.is_nothing(value..end)
+            {
+                let start = source.range(at).start;
+                self.swallow(at, start..source.range(end - 1).end, start..start, [true, true]);
+                continue;
+            }
             let empty = (source.is(block, b'{') || source.is(block, b'('))
                 && source.close(block) == block + 1;
             if empty && !source.is_word(block + 2, "else") {
                 let start = source.range(at).start;
-                self.swallow(at, start..source.range(block + 1).end, start..start, true);
+                self.swallow(at, start..source.range(block + 1).end, start..start, [true, false]);
             }
         }
     }
@@ -927,7 +1393,7 @@ impl Reader<'_> {
         let mut functions: Vec<_> = self.analysis.functions.iter().collect();
         functions.sort_by_key(|function| function.start);
         let mut marks = Vec::new();
-        for Swallowed { mark, range, protected, broad, chain } in
+        for Swallowed { mark, range, protected, broad, emptied, chain } in
             std::mem::take(&mut self.swallowed)
         {
             let after = tests.partition_point(|test| test.start <= range.start);
@@ -944,11 +1410,16 @@ impl Reader<'_> {
             }
             let above = self.previous_line(self.line_start(range.start));
             let comment = self.source.has_comment(above..self.line_end(range.end));
+            if emptied && comment && !hides {
+                continue;
+            }
             let after = functions.partition_point(|function| function.start <= range.start);
             let mut around = functions[..after].iter().rev().take(NEAR);
             let around = around.find(|function| function.end >= range.end);
             let first = match self.language {
-                Language::Rust => around.map_or(range.start, |function| function.start),
+                Language::Rust | Language::Go => {
+                    around.map_or(range.start, |function| function.start)
+                }
                 Language::Python => protected.start,
                 _ => protected.start.min(chain),
             };
@@ -958,7 +1429,8 @@ impl Reader<'_> {
                     Fact::CheckNeverFails(test.map(|test| test.name.clone()).unwrap_or_default())
                 }
                 false => Fact::ErrorIgnored {
-                    minor: comment || self.source.is(mark.wrapping_sub(1), b'.'),
+                    minor: emptied || comment || self.source.is(mark.wrapping_sub(1), b'.'),
+                    emptied,
                     inside,
                 },
             };
@@ -986,7 +1458,14 @@ impl Reader<'_> {
             if let Some(path) = unloaded(text).filter(|_| self.test_file) {
                 self.analysis.unloaded.push((path, comment.clone()));
             }
-            let Some(fact) = silence(text, self.language) else { continue };
+            let left_out = self.language == Language::Go
+                && self.test_file
+                && matches!(text, b"//go:build ignore" | b"// +build ignore");
+            let fact = match left_out {
+                true => Some(Fact::GroupOff { name: shorten(&text[2..]), reasoned: false }),
+                false => silence(text, self.language),
+            };
+            let Some(fact) = fact else { continue };
             let line = source.bytes[..comment.start].iter().rev().take(400);
             let alone =
                 line.take_while(|byte| **byte != b'\n').all(|byte| byte.is_ascii_whitespace());
@@ -1095,6 +1574,9 @@ impl Reader<'_> {
                 Kind::Sign(sign) => !b";.()".contains(&sign),
                 Kind::Line(_) => false,
             };
+            if at >= skip {
+                totals.frame = digest((totals.frame, text));
+            }
             if at >= skip
                 && kind == Kind::Word
                 && let Some(end) = self.check(at)
@@ -1104,12 +1586,14 @@ impl Reader<'_> {
                 let range = range.start..source.range(end - 1).end;
                 let text = self.hash(at..end);
                 let (idle, exact) = (self.is_never_reached(at, end), self.is_exact(at..end));
-                function.checks.push(Check { text, range, trivial, idle, exact });
+                let form = form::read(source, self.language, at..end);
+                function.checks.push(Check { text, range, trivial, idle, exact, form });
             }
         }
         for (function, totals) in functions.iter_mut().zip(state) {
             function.body = totals.body;
             function.shape = totals.shape;
+            function.frame = totals.frame;
             function.empty = function.can_be_empty && !totals.content;
         }
         self.analysis.functions = functions;
@@ -1130,6 +1614,7 @@ impl Reader<'_> {
                     .then(|| source.close(at + 2) + 1)
                     .or_else(|| self.call_end(at, helper))
             }
+            Language::Go => self.go_check(at),
             Language::Python if word == b"assert" => {
                 let mut end = at + 1;
                 while end < source.len()
@@ -1226,7 +1711,7 @@ impl Reader<'_> {
         }
         let text: Vec<_> = tokens.map(|at| self.source.text(at)).collect();
         let text = String::from_utf8_lossy(&text.join(&b' ')).into_owned();
-        const ALWAYS: [&str; 14] = [
+        const ALWAYS: [&str; 16] = [
             "assert ! ( true )",
             "assert True",
             "assert 1",
@@ -1241,6 +1726,8 @@ impl Reader<'_> {
             "expect ( true ) . toBeTruthy ( )",
             "expect ( false ) . toBe ( false )",
             "expect ( true ) . to . be . true",
+            "assert . True ( t , true )",
+            "require . True ( t , true )",
         ];
         let pair = |open: &str, middle: &str, close: &str| {
             let inside = text.strip_prefix(open).and_then(|rest| rest.strip_suffix(close));
@@ -1252,6 +1739,8 @@ impl Reader<'_> {
         ALWAYS.contains(&&text[..])
             || pair("assert_eq ! ( ", " , ", " )")
             || pair("assert ", " = = ", "")
+            || pair("assert . Equal ( t , ", " , ", " )")
+            || pair("require . Equal ( t , ", " , ", " )")
             || pair("assertEqual ( ", " , ", " )")
             || pair("expect ( ", " ) . toBe ( ", " )")
             || pair("expect ( ", " ) . toEqual ( ", " )")
@@ -1262,6 +1751,7 @@ impl Reader<'_> {
 struct Totals {
     body: u64,
     shape: u64,
+    frame: u64,
     words: HashMap<u64, usize>,
     content: bool,
 }
@@ -1333,6 +1823,13 @@ fn silence(comment: &[u8], language: Language) -> Option<Fact> {
     let text = comment.get(2..)?.trim_ascii();
     if starts(text, &["nosemgrep", "NOSONAR"]) {
         return Some(Fact::SecuritySilenced(named(text)));
+    }
+    if language == Language::Go {
+        if starts(text, &["#nosec"]) || (starts(text, &["nolint"]) && has("gosec")) {
+            return Some(Fact::SecuritySilenced(named(text)));
+        }
+        let hidden = starts(text, &["nolint", "lint:ignore"]);
+        return hidden.then(|| Fact::Silenced(named(text)));
     }
     if language == Language::Rust {
         return None;

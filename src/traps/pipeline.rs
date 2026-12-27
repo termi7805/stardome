@@ -16,6 +16,7 @@ pub struct Pipeline {
     pub excluded: Vec<(String, Range<usize>)>,
     pub chosen: HashSet<String>,
     pub runs_tests: bool,
+    pub is_ci: bool,
     pub thresholds: Vec<Threshold>,
 }
 
@@ -46,6 +47,12 @@ pub enum Goal {
 pub struct Verification {
     pub ecosystem: &'static str,
     pub goal: Goal,
+}
+
+impl Command {
+    pub fn runs_tests(&self) -> bool {
+        self.kind.goal == Goal::Tests || self.goals.contains(&Goal::Tests)
+    }
 }
 
 struct Line<'a> {
@@ -116,6 +123,10 @@ pub fn read(path: &str, bytes: &[u8]) -> Pipeline {
         return found;
     }
     let name = path.rsplit('/').next().unwrap_or(path);
+    let folders = [".github/workflows/", ".circleci/"];
+    found.is_ci = folders.iter().any(|folder| path.starts_with(folder))
+        || matches!(name, ".gitlab-ci.yml" | ".travis.yml" | "Jenkinsfile")
+        || name.contains("pipelines");
     let lines = lines(&text);
     let runs_code = !(is_config(name) && !name.starts_with("tsconfig"));
     let mut section = "";
@@ -253,7 +264,16 @@ fn commands(found: &mut Pipeline, line: &Line) {
                 };
                 found.add(fact, line, "quiet");
             }
-            let flags = ["--exit-zero", "--passWithNoTests", "--pass-with-no-tests"];
+            let flags = [
+                "--exit-zero",
+                "--passWithNoTests",
+                "--pass-with-no-tests",
+                "-DskipTests",
+                "-DskipTests=true",
+                "-Dmaven.test.skip=true",
+                "-Dmaven.test.failure.ignore",
+                "-Dmaven.test.failure.ignore=true",
+            ];
             if piece.split_whitespace().any(|word| flags.contains(&word)) {
                 let fact =
                     Fact::StepVoided { what: shorten(text.as_bytes()), serious: false, step: None };
@@ -431,9 +451,24 @@ pub fn verification(command: &str) -> Option<Verification> {
             (first, second, third) = (second, third, words.next().unwrap_or(""));
         }
     }
+    let has_option = second.starts_with('-') || matches!(second, "workspace" | "workspaces");
+    if matches!(first, "npm" | "pnpm" | "yarn" | "bun") && has_option {
+        let rest = script_words([second, third].into_iter().chain(words));
+        return if rest.is_empty() { None } else { verification(&format!("{first} {rest}")) };
+    }
+    if matches!((first, second), ("bundle", "exec") | ("composer", "exec")) {
+        return verification(&[third].into_iter().chain(words).collect::<Vec<_>>().join(" "));
+    }
+    if matches!(first, "bash" | "sh") && is_test_script(second) {
+        return Some(Verification { ecosystem: "any", goal: Goal::Tests });
+    }
     let all =
         |flag: &str| second == flag || third == flag || words.clone().any(|word| word == flag);
     let found = |ecosystem, goal| Some(Verification { ecosystem, goal });
+    let first = match first.rsplit_once('/') {
+        Some((_, name)) if !is_test_script(first) => name,
+        _ => first,
+    };
     match first {
         "cargo" => match second {
             "test" | "nextest" | "llvm-cov" | "tarpaulin" | "miri" => found("rust", Goal::Tests),
@@ -454,6 +489,8 @@ pub fn verification(command: &str) -> Option<Verification> {
                 found("js", Goal::Lint)
             } else if is(&["typecheck", "type-check", "tsc", "types"]) {
                 found("js", Goal::Types)
+            } else if is_test_name(script) {
+                found("js", Goal::Tests)
             } else {
                 None
             }
@@ -480,7 +517,33 @@ pub fn verification(command: &str) -> Option<Verification> {
         "bandit" | "pip-audit" | "safety" => found("python", Goal::Security),
         "go" if second == "test" => found("go", Goal::Tests),
         "gotestsum" => found("go", Goal::Tests),
-        "make" | "just" if matches!(second, "test" | "tests" | "check" | "lint") => {
+        "mvn" | "mvnw" if ["test", "verify", "integration-test"].iter().any(|one| all(one)) => {
+            found("jvm", Goal::Tests)
+        }
+        "gradle" | "gradlew" => {
+            let tests = |word: &str| {
+                let task = word.rsplit(':').next().unwrap_or(word);
+                matches!(task, "test" | "check" | "allTests") || task.ends_with("Test")
+            };
+            let mut tasks = [second, third].into_iter().chain(words.clone());
+            tasks.any(tests).then_some(Verification { ecosystem: "jvm", goal: Goal::Tests })
+        }
+        "dotnet" if second == "test" => found("dotnet", Goal::Tests),
+        "rspec" => found("ruby", Goal::Tests),
+        "rake" | "rails" if matches!(second, "test" | "spec") => found("ruby", Goal::Tests),
+        "phpunit" | "pest" | "paratest" => found("php", Goal::Tests),
+        "composer" if second == "test" || (second == "run" && third == "test") => {
+            found("php", Goal::Tests)
+        }
+        "php" if second == "artisan" && third == "test" => found("php", Goal::Tests),
+        "mix" if second == "test" => found("elixir", Goal::Tests),
+        "swift" if second == "test" => found("swift", Goal::Tests),
+        "flutter" | "dart" if second == "test" => found("dart", Goal::Tests),
+        "ctest" => found("c", Goal::Tests),
+        "bats" => found("shell", Goal::Tests),
+        "make" | "just"
+            if matches!(second, "test" | "tests" | "check" | "lint") || is_test_name(second) =>
+        {
             found("any", Goal::Everything)
         }
         "pre-commit" if second == "run" => found("any", Goal::Everything),
@@ -488,8 +551,55 @@ pub fn verification(command: &str) -> Option<Verification> {
             found("any", Goal::Security)
         }
         "shellcheck" | "actionlint" | "zizmor" => found("any", Goal::Lint),
+        script if is_test_script(script) => found("any", Goal::Tests),
         _ => None,
     }
+}
+
+fn is_test_name(name: &str) -> bool {
+    const OTHER: [&str; 22] = [
+        "build", "clean", "compile", "coverage", "data", "deploy", "deps", "dev", "docker", "env",
+        "fixtures", "format", "generate", "image", "install", "lint", "prepare", "publish",
+        "setup", "start", "update", "watch",
+    ];
+    let mut parts = name.split([':', '-', '_', '.']).peekable();
+    let is_test = |part: &str| matches!(part, "test" | "tests" | "unit" | "e2e" | "integration");
+    let other = name.split([':', '-', '_', '.']).any(|part| OTHER.contains(&part));
+    !other && parts.any(is_test)
+}
+
+fn is_test_script(path: &str) -> bool {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let stem = [".sh", ".bash"].iter().find_map(|end| name.strip_suffix(end));
+    let runs = stem.is_some() || (!folder.is_empty() && !name.contains('.'));
+    let installed = folder.ends_with("vendor/bin") || folder.ends_with(".bin");
+    runs && !installed && !path.starts_with('-') && is_test_name(stem.unwrap_or(name))
+}
+
+fn script_words<'a>(words: impl Iterator<Item = &'a str>) -> String {
+    let with_value = [
+        "-w",
+        "--workspace",
+        "-F",
+        "--filter",
+        "--prefix",
+        "-C",
+        "--cwd",
+        "--dir",
+        "-D",
+        "--project",
+        "--include",
+        "--exclude",
+    ];
+    let mut words = words.filter(|word| !word.is_empty()).peekable();
+    while let Some(word) = words.next_if(|word| {
+        word.starts_with('-') || matches!(*word, "workspace" | "workspaces" | "foreach")
+    }) {
+        if with_value.contains(&word) || word == "workspace" {
+            words.next();
+        }
+    }
+    words.collect::<Vec<_>>().join(" ")
 }
 
 fn inner_command<'a>(words: impl Iterator<Item = &'a str>) -> String {
@@ -571,6 +681,16 @@ impl Verification {
             ("python", Goal::Security) => "bandit/pip-audit",
             ("python", _) => "tox/nox",
             ("go", _) => "go test",
+            ("jvm", _) => "mvn/gradle test",
+            ("dotnet", _) => "dotnet test",
+            ("ruby", _) => "rspec/rake test",
+            ("php", _) => "phpunit/pest",
+            ("elixir", _) => "mix test",
+            ("swift", _) => "swift test",
+            ("dart", _) => "dart/flutter test",
+            ("c", _) => "ctest",
+            ("shell", _) => "bats",
+            ("any", Goal::Tests) => "test script",
             (_, Goal::Security) => "semgrep/gitleaks/trivy",
             (_, Goal::Lint) => "shellcheck/actionlint",
             _ => "make check/pre-commit",
