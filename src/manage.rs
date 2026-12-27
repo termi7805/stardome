@@ -8,7 +8,8 @@ use std::thread;
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item, Table, value};
 
-use crate::config::{self, Action, Mistake, Profile, Settings, Source};
+use crate::config::personal::{self, Personal, put};
+use crate::config::{self, IGNORED, Layer, Mistake, Origin, PROFILE, Settings, Source};
 use crate::dependencies::download::{self, Event};
 use crate::dependencies::toolbox::{self, Offer, Toolbox};
 use crate::dependencies::{self, ECOSYSTEMS};
@@ -20,14 +21,13 @@ use crate::texts::{Lang, Problem};
 use crate::{Console, Limits, clean, programs};
 
 const FORMAT: u32 = 1;
-const PROFILE: &str = "profile";
-const IGNORED: &str = "ignored_settings";
+const ALL: &str = "all";
 const MODULES: &str = "modules";
 const USUAL: &str = "default";
 const BOM: char = '\u{feff}';
-const PROFILES: [&str; 3] = ["basic", "recommended", "strict"];
+const PROFILES: [&str; 4] = ["basic", "recommended", "strict", USUAL];
 const LEVELS: [&str; 4] = ["block", "warn", "off", USUAL];
-const IGNORED_LEVELS: [&str; 2] = ["block", "warn"];
+const IGNORED_LEVELS: [&str; 3] = ["block", "warn", USUAL];
 
 type Modules<'a> = &'a [Arc<dyn Module>];
 
@@ -40,13 +40,62 @@ pub fn settings(
     let repo = Repo::find(folder, limits.git)?;
     let kept = scope::kept(&repo, limits, config::FILE, config::LARGEST)?;
     let read = match &kept.folder {
-        Ok(None) => Ok(Settings::default()),
+        Ok(None) => Ok(Layer::default()),
         Ok(Some(text)) => config::parse(text, modules),
         Err(what) => Err(vec![Mistake { line: None, what: what.clone() }]),
     };
-    let (settings, mistakes) = match read {
-        Ok(settings) => (settings, Vec::new()),
-        Err(mistakes) => (Settings::default(), mistakes),
+    let (own, mistakes) = match read {
+        Ok(own) => (own, Vec::new()),
+        Err(mistakes) => (Layer::default(), mistakes),
+    };
+    let personal = Personal::read(limits.defaults.as_deref(), modules);
+    let settings = Settings::new(own, personal.layer.clone());
+    let place = clean::text(personal.shown.as_deref().unwrap_or_default());
+    let origins = ["project", "default", "builtin"];
+    let mut told = told(&settings, origins, modules, lang);
+    let more = json!({
+        "scope": "project",
+        "file": config::FILE,
+        "exists": !matches!(kept.folder, Ok(None)),
+        "base": base(&kept),
+        "applied": kept.same,
+        "mistakes": lang.mistakes(config::FILE, &mistakes),
+        "default": {
+            "file": place,
+            "exists": personal.exists(),
+            "mistakes": lang.mistakes(&place, &personal.mistakes),
+        },
+        "dismissals": dismissed(&repo, limits, lang)?,
+    });
+    join(&mut told, more);
+    Ok(format!("{told}\n"))
+}
+
+pub fn default_settings(modules: Modules, limits: &Limits, lang: Lang) -> String {
+    let personal = Personal::read(limits.defaults.as_deref(), modules);
+    let settings = Settings::new(personal.layer.clone(), Layer::default());
+    let place = clean::text(personal.shown.as_deref().unwrap_or_default());
+    let origins = ["default", "builtin", "builtin"];
+    let mut told = told(&settings, origins, modules, lang);
+    let more = json!({
+        "scope": "default",
+        "file": place,
+        "exists": personal.exists(),
+        "base": null,
+        "applied": true,
+        "mistakes": lang.mistakes(&place, &personal.mistakes),
+        "default": null,
+        "dismissals": {"file": dismissals::FILE, "mistakes": [], "entries": []},
+    });
+    join(&mut told, more);
+    format!("{told}\n")
+}
+
+fn told(settings: &Settings, origins: [&str; 3], modules: Modules, lang: Lang) -> Value {
+    let from = |setting: &str| match settings.origin(setting) {
+        Origin::Project => origins[0],
+        Origin::Default => origins[1],
+        Origin::Usual => origins[2],
     };
     let module = |module: &Arc<dyn Module>| {
         let name = module.name();
@@ -55,27 +104,35 @@ pub fn settings(
             "name": name,
             "title": title,
             "about": about,
-            "action": action(settings.level(name)),
-            "own": settings.is_set(name),
+            "action": settings.level(name).word(),
+            "own": settings.origin(name) == Origin::Project,
+            "from": from(name),
+            "followed": settings.without(name).level(name).word(),
         })
     };
-    let told = json!({
+    let followed = settings.without_own();
+    json!({
         "format": FORMAT,
-        "file": config::FILE,
-        "exists": !matches!(kept.folder, Ok(None)),
-        "base": base(&kept),
-        "applied": kept.same,
-        "mistakes": lang.mistakes(config::FILE, &mistakes),
-        "profile": profile(settings.profile),
-        "ignoredSettings": if settings.ignored_block { "block" } else { "warn" },
+        "profile": settings.profile().word(),
+        "profileFrom": from(PROFILE),
+        "ignoredSettings": settings.ignored().word(),
+        "ignoredSettingsFrom": from(IGNORED),
+        "followed": {
+            "profile": followed.profile().word(),
+            "ignoredSettings": followed.ignored().word(),
+        },
         "modules": modules.iter().map(module).collect::<Vec<_>>(),
         "exceptions": settings.exceptions().map(|one| json!({
             "target": clean::text(&one.shown()),
-            "action": action(one.action),
+            "action": one.action.word(),
         })).collect::<Vec<_>>(),
-        "dismissals": dismissed(&repo, limits, lang)?,
-    });
-    Ok(format!("{told}\n"))
+    })
+}
+
+fn join(told: &mut Value, more: Value) {
+    if let (Some(told), Value::Object(more)) = (told.as_object_mut(), more) {
+        told.extend(more);
+    }
 }
 
 fn dismissed(repo: &Repo, limits: &Limits, lang: Lang) -> Result<Value, Problem> {
@@ -109,7 +166,7 @@ fn dismissed(repo: &Repo, limits: &Limits, lang: Lang) -> Result<Value, Problem>
 
 pub fn set(
     (key, asked): (&str, &str),
-    folder: &Path,
+    folder: Option<&Path>,
     modules: Modules,
     limits: &Limits,
     lang: Lang,
@@ -118,34 +175,105 @@ pub fn set(
     let options = match key {
         PROFILE => &PROFILES[..],
         IGNORED => &IGNORED_LEVELS[..],
+        ALL => &[USUAL][..],
         _ if is_module => &LEVELS[..],
         _ => {
             let names = modules.iter().map(|module| module.name());
-            let known = [PROFILE, IGNORED].into_iter().chain(names).map(str::to_string);
-            return Err(Problem::UnknownSetting { asked: key.to_string(), known: known.collect() });
+            let known = [PROFILE, IGNORED].into_iter().chain(names).chain([ALL]);
+            let known = known.map(str::to_string).collect();
+            return Err(Problem::UnknownSetting { asked: key.to_string(), known });
         }
     };
     if !options.contains(&asked) {
         return Err(Problem::UnknownValue { asked: asked.to_string(), options: options.to_vec() });
     }
-    let repo = Repo::find(folder, limits.git)?;
-    let unusable = |mistakes| Problem::Settings(mistakes);
-    let current = scope::in_folder(&repo, limits, config::FILE, config::LARGEST)
-        .map_err(|what| unusable(vec![Mistake { line: None, what }]))?;
-    let written = match &current {
-        Some(bytes) => {
-            config::parse(bytes, modules).map_err(unusable)?;
-            String::from_utf8_lossy(bytes).into_owned()
-        }
-        None => lang.starting_file(modules.iter().map(|module| module.name())),
-    };
-    let text = edited(&written, (key, asked), is_module)?;
-    config::parse(text.as_bytes(), modules).map_err(unusable)?;
-    put(&repo.root, config::FILE, &text).map_err(|error| Problem::NotChanged(error.to_string()))?;
-    Ok(lang.changed(key, asked))
+    match folder {
+        Some(folder) => set_in_project((key, asked), folder, modules, limits, lang),
+        None => set_by_default((key, asked), modules, limits, lang),
+    }
 }
 
-fn edited(written: &str, (key, asked): (&str, &str), is_module: bool) -> Result<String, Problem> {
+fn set_in_project(
+    (key, asked): (&str, &str),
+    folder: &Path,
+    modules: Modules,
+    limits: &Limits,
+    lang: Lang,
+) -> Result<String, Problem> {
+    let repo = Repo::find(folder, limits.git)?;
+    let file = config::FILE;
+    let current = scope::in_folder(&repo, limits, file, config::LARGEST)
+        .map_err(|what| Problem::Settings(vec![Mistake { line: None, what }]))?;
+    let start = || lang.starting_file(modules.iter().map(|module| module.name()), false);
+    let read = |text: &[u8]| config::parse(text, modules).map(drop).map_err(Problem::Settings);
+    if let Some(text) = changed(current, start, (key, asked), read)? {
+        let failed = |error: io::Error| Problem::NotChanged(file.to_string(), error.to_string());
+        put(&repo.root, file, &text).map_err(failed)?;
+    }
+    Ok(lang.changed(key, (asked != USUAL).then_some(asked)))
+}
+
+fn set_by_default(
+    (key, asked): (&str, &str),
+    modules: Modules,
+    limits: &Limits,
+    lang: Lang,
+) -> Result<String, Problem> {
+    let place = limits.defaults.as_deref().ok_or(Problem::NoDefaults)?;
+    let Personal { shown, text, mistakes, .. } = Personal::read(Some(place), modules);
+    let shown = shown.unwrap_or_default();
+    let unusable = |mistakes| Problem::DefaultSettings(shown.clone(), mistakes);
+    if !mistakes.is_empty() {
+        return Err(unusable(mistakes));
+    }
+    let start = || lang.starting_file(modules.iter().map(|module| module.name()), true);
+    let read = |text: &[u8]| config::parse_default(text, modules).map(drop).map_err(unusable);
+    if let Some(text) = changed(text, start, (key, asked), read)? {
+        let failed = |error: io::Error| Problem::NotChanged(shown.clone(), error.to_string());
+        personal::save(place, &text).map_err(failed)?;
+    }
+    Ok(lang.default_changed(&shown, key, (asked != USUAL).then_some(asked)))
+}
+
+fn changed(
+    current: Option<Vec<u8>>,
+    start: impl Fn() -> String,
+    (key, asked): (&str, &str),
+    read: impl Fn(&[u8]) -> Result<(), Problem>,
+) -> Result<Option<String>, Problem> {
+    let written = match current {
+        Some(bytes) => {
+            read(&bytes)?;
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
+        None if asked == USUAL => return Ok(None),
+        None => start(),
+    };
+    let text = match key {
+        ALL => {
+            let mut text = written;
+            for key in keys(&text)? {
+                text = edited(&text, (&key, USUAL))?;
+            }
+            text
+        }
+        _ => edited(&written, (key, asked))?,
+    };
+    read(text.as_bytes())?;
+    Ok(Some(text))
+}
+
+fn keys(written: &str) -> Result<Vec<String>, Problem> {
+    let table = config::table(written.trim_start_matches(BOM)).map_err(Problem::Settings)?;
+    let table = table.get_ref();
+    let top = [PROFILE, IGNORED].into_iter().filter(|key| table.contains_key(*key));
+    let modules = table.get(MODULES).and_then(|modules| modules.get_ref().as_table());
+    let modules = modules.into_iter().flat_map(|modules| modules.keys());
+    Ok(top.map(str::to_string).chain(modules.map(|key| key.get_ref().to_string())).collect())
+}
+
+fn edited(written: &str, (key, asked): (&str, &str)) -> Result<String, Problem> {
+    let is_module = ![PROFILE, IGNORED].contains(&key);
     let text = written.trim_start_matches(BOM);
     let mark = &written[..written.len() - text.len()];
     let table = config::table(text).map_err(Problem::Settings)?;
@@ -154,29 +282,54 @@ fn edited(written: &str, (key, asked): (&str, &str), is_module: bool) -> Result<
     let found = inside.unwrap_or(Some(table)).and_then(|table| table.get_key_value(key));
     let text = match found {
         Some((name, _)) if asked == USUAL => {
-            without_line(text, name.span().start, key).map_or_else(|| taken(text, key), Ok)?
+            let start = name.span().start;
+            let without = without_line(text, start, key, !is_module);
+            without.map_or_else(|| taken(text, key, is_module), Ok)?
         }
         Some((_, old)) => {
             let place = old.span();
             format!("{}\"{asked}\"{}", &text[..place.start], &text[place.end..])
         }
         None if asked == USUAL => text.to_string(),
-        None => added(text, (key, asked), is_module)?,
+        None if is_module => added(text, (key, asked), is_module)?,
+        None => uncommented(text, key, asked)
+            .map_or_else(|| added(text, (key, asked), is_module), Ok)?,
     };
     Ok(format!("{mark}{text}"))
 }
 
-fn without_line(text: &str, at: usize, key: &str) -> Option<String> {
+fn uncommented(text: &str, key: &str, asked: &str) -> Option<String> {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let rest = line.strip_prefix('#').map(str::trim_start);
+        let rest = rest.and_then(|rest| rest.strip_prefix(key)).map(str::trim_start);
+        if rest.is_some_and(|rest| rest.starts_with("= \"")) {
+            let end = at + line.trim_end().len();
+            let new = format!("{}{key} = \"{asked}\"{}", &text[..at], &text[end..]);
+            let table = config::table(&new).ok()?;
+            let value = table.get_ref().get(key)?.get_ref().as_str()?;
+            return (value == asked).then_some(new);
+        }
+        at += line.len();
+    }
+    None
+}
+
+fn without_line(text: &str, at: usize, key: &str, keeps: bool) -> Option<String> {
     let start = text[..at].rfind('\n').map_or(0, |end| end + 1);
     let end = text[at..].find('\n').map_or(text.len(), |end| at + end + 1);
     let alone: DocumentMut = text[start..end].parse().ok()?;
     let is_alone = alone.len() == 1 && alone.contains_key(key);
-    is_alone.then(|| format!("{}{}", &text[..start], &text[end..]))
+    let end = if keeps { start } else { end };
+    let mark = if keeps { "# " } else { "" };
+    is_alone.then(|| format!("{}{mark}{}", &text[..start], &text[end..]))
 }
 
-fn taken(text: &str, key: &str) -> Result<String, Problem> {
+fn taken(text: &str, key: &str, is_module: bool) -> Result<String, Problem> {
     rewritten(text, |file| {
-        if let Some(table) = file.get_mut(MODULES).and_then(Item::as_table_like_mut) {
+        if !is_module {
+            file.remove(key);
+        } else if let Some(table) = file.get_mut(MODULES).and_then(Item::as_table_like_mut) {
             table.remove(key);
         }
     })
@@ -197,7 +350,7 @@ fn added(text: &str, (key, asked): (&str, &str), is_module: bool) -> Result<Stri
 
 fn rewritten(text: &str, change: impl FnOnce(&mut DocumentMut)) -> Result<String, Problem> {
     let mut file: DocumentMut =
-        text.parse().map_err(|error| Problem::NotChanged(format!("{error}")))?;
+        text.parse().map_err(|error| Problem::NotEditable(format!("{error}")))?;
     change(&mut file);
     let plain = file.to_string().replace("\r\n", "\n");
     Ok(if text.contains("\r\n") { plain.replace('\n', "\r\n") } else { plain })
@@ -367,43 +520,9 @@ pub fn restore(
     Ok(lang.restored(&removed))
 }
 
-pub fn put(root: &Path, file: &str, text: &str) -> io::Result<()> {
-    let temporary = root.join(format!(".{file}.{}", std::process::id()));
-    let created = std::fs::File::options().write(true).create_new(true).open(&temporary);
-    let written = created.and_then(|mut new| {
-        io::Write::write_all(&mut new, text.as_bytes())?;
-        match root.join(file).symlink_metadata() {
-            Ok(old) if old.is_file() => new.set_permissions(old.permissions()),
-            _ => Ok(()),
-        }
-    });
-    let placed = written.and_then(|()| std::fs::rename(&temporary, root.join(file)));
-    placed.inspect_err(|error| {
-        if error.kind() != io::ErrorKind::AlreadyExists {
-            let _ = std::fs::remove_file(&temporary);
-        }
-    })
-}
-
 fn base(kept: &Kept) -> Option<String> {
     match &kept.source {
         Source::Base(name) => Some(clean::text(name)),
         Source::Folder | Source::NoCommits => None,
-    }
-}
-
-fn profile(profile: Profile) -> &'static str {
-    match profile {
-        Profile::Basic => PROFILES[0],
-        Profile::Recommended => PROFILES[1],
-        Profile::Strict => PROFILES[2],
-    }
-}
-
-fn action(action: Action) -> &'static str {
-    match action {
-        Action::Block => LEVELS[0],
-        Action::Warn => LEVELS[1],
-        Action::Off => LEVELS[2],
     }
 }

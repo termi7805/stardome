@@ -77,7 +77,7 @@ if (Select-String -Quiet -SimpleMatch "$sum  $file" SHA256SUMS) {
 Add that folder to your `Path`. Windows may warn that it does not know the program, because it is not signed.
 
 ### Updating, going back and removing
-To update or to go back, put the executable of the other version in the same place. Your `stardome.toml` files and dismissals are in your projects, not next to the program, and installing does not touch them. To remove it, delete the executable.
+To update or to go back, put the executable of the other version in the same place. Your `stardome.toml` files and dismissals are in your projects, and your default settings in your configuration folder, not next to the program, and installing does not touch them. To remove it, delete the executable.
 
 ## Building
 You need Rust 1.100 or later to build it, and Git to use it.
@@ -111,6 +111,9 @@ stardome ignore <id> --reason <text>    dismisses a finding, with the reason
 stardome restore <fingerprint>          removes a dismissal
 stardome settings                       shows the settings and dismissals, in JSON
 stardome set <setting> <value>          changes stardome.toml and leaves the rest
+stardome set <setting> default          goes back to your default settings; "all" for every setting
+stardome settings --default             shows your default settings, for all your projects
+stardome set … --default                changes your default settings
 stardome download [ecosystem…]          downloads what is needed to review dependencies
 stardome download --remove              deletes everything that was downloaded
 stardome tools                          tells what is downloaded and how old it is, in JSON
@@ -205,7 +208,9 @@ To tell the two cases of 0 apart, SARIF has `clean`, `warnings`, `blocking` or `
 - **Limits:** up to 100 findings, 20 places in each and 20 notes. `more…` counts the rest. Each text has up to 1000 characters.
 - **Compatibility:** `format` changes only if a field is removed or changes its meaning. New fields can appear at any time and must be ignored. `stardome info` gives the format in `summaryFormat` without reviewing anything.
 
-**To manage a project,** `stardome settings` gives the settings and dismissals of the folder in one line of JSON. `applied` says whether the base branch already has them, which is when they count. `stardome set` changes `profile`, `ignored_settings` or a module, and `default` leaves a module as the profile says. It refuses to touch a file with mistakes. `stardome restore` takes the `finding` of a dismissal, and `--file` if it is in several files.
+**To manage a project,** `stardome settings` gives the settings and dismissals of the folder in one line of JSON. `applied` says whether the base branch already has them, which is when they count. `stardome set` changes `profile`, `ignored_settings` or a module, and `default` leaves it without a value of its own, or all of them with `stardome set all default`. It refuses to touch a file with mistakes. `stardome restore` takes the `finding` of a dismissal, and `--file` if it is in several files.
+
+With `--default`, both work on your [default settings](#default-settings) from any folder, and the JSON has the same shape. `scope` says which of the two it is. Each value says where it comes from, in `profileFrom`, `ignoredSettingsFrom` and the `from` of each module: `project`, `default` or `builtin`. `followed` is the value it would have without one of its own, and `default` says which file has your default settings and whether it has mistakes. `defaultSettings` in `stardome info` says that this version knows about them.
 
 Exit codes are the same. With code 2 there is no result: the reason goes to standard error.
 
@@ -215,7 +220,7 @@ Whatever could not be reviewed is shown in the result and makes the review incom
 It does not look at intermediate commits: something added and removed in the same branch is not seen, even though it is still in the history.
 
 ## Settings
-`stardome init` creates `stardome.toml` in the root of the project. Without that file, the `recommended` profile is used.
+`stardome init` creates `stardome.toml` in the root of the project. Whatever that file does not set follows your [default settings](#default-settings) and, without them, the `recommended` profile.
 
 ```toml
 profile = "recommended"
@@ -251,28 +256,57 @@ ignored_settings = "block"
 
 With this, agent permissions [in files that Git ignores](#settings-that-git-ignores) block too, with the severity that the profile asks for, until someone [dismisses them](#dismissals) or removes them. An expired dismissal blocks again. It goes at the top of the file, before `[modules]`.
 
-The default is `"warn"`: they are shown and do not block. Think about it before turning it on in a team, because each person has their own file and all of them have to be accepted in the base branch. A permission that seems to hold a key [cannot be dismissed](#what-is-not-saved): it has to be removed from the file.
+Without this, it is `"warn"`: they are shown and do not block. Think about it before turning it on in a team, because each person has their own file and all of them have to be accepted in the base branch. A permission that seems to hold a key [cannot be dismissed](#what-is-not-saved): it has to be removed from the file.
+
+### Default settings
+They are yours, for all your projects on this computer:
+
+```
+stardome set profile strict --default
+stardome set stardome:traps warn --default
+```
+
+For each setting, the first of these that has a value is used:
+
+1. The `stardome.toml` of the project.
+2. Your default settings.
+3. The usual value: `recommended`, `ignored_settings = "warn"` and each module as the profile says.
+
+A project that sets one thing follows your default settings in the rest, also when you change them later. `stardome set <setting> default`, in the project, goes back to following them.
+
+| System | File |
+|---|---|
+| Linux | `~/.config/stardome/settings.toml`, or the one in `$XDG_CONFIG_HOME` |
+| macOS | `~/Library/Application Support/stardome/settings.toml` |
+| Windows | `%APPDATA%\stardome\settings.toml` |
+
+- **They have a profile, `ignored_settings` and modules.** Exceptions and dismissals only make sense in each project.
+- **They only count on your computer.** Another person, or a server, does not have them. What the whole team needs goes in `stardome.toml`.
+- **Asking for less is said in every review:** if your default settings ask for less than usual, and if a project asks for less than them.
+- **With mistakes, they are not used** and every review is incomplete until they are fixed.
+- **`stardome:dependencies` still waits** for its first download. Your default settings only say what to do with it afterwards.
 
 ### Which settings are used
-**The ones in the base branch**, in its latest commit. That way, whoever makes the change cannot relax their own review. The result always says which settings were used.
+**The ones in the base branch**, in its latest commit, on top of your [default settings](#default-settings). That way, whoever makes the change cannot relax their own review. The result always says which settings were used.
 
 Creating, editing or deleting `stardome.toml` gives a finding that cannot be turned off:
 
 | Rule | What it reports | Severity |
 |---|---|---|
-| `configuration/lowered` | The change may turn findings off or stop them from blocking | High |
+| `configuration/lowered` | The change may turn findings off or stop them from blocking, compared with what was there or with your default settings | High |
 | `configuration/invalid` | The change leaves the file with mistakes, or it is a link | High |
 | `configuration/changed` | The change does not lower anything | Low |
 
 `stardome check`, without `--changes`, also uses the settings of the base branch. If the ones in your folder are different, it says so and does not use them. It only uses those in your folder when there is no clear base branch, and it says that too.
 
 ### Mistakes
-If the settings in the base branch have a mistake, none of them are used: the review runs with the `recommended` profile, each mistake is explained with its line, and the review is incomplete. It is also incomplete if the settings ask for a module that this version does not have yet, or turn every module off.
+If the settings in the base branch have a mistake, none of them are used: the review runs with your default settings or the `recommended` profile, each mistake is explained with its line, and the review is incomplete. It is also incomplete if the settings ask for a module that this version does not have yet, or turn every module off.
 
 The file must be UTF-8 text of at most 64 KiB, and it cannot be a link.
 
 ### What it misses
 - A change that moves code to a folder with an exception takes it out of the review, as the exception asks.
+- Your default settings are outside the project: a change in them is not a finding. The result says which of their values are used.
 - `configuration/lowered` is cautious: it reports a new exception that does not block even if in practice it lowers nothing.
 
 ## Dismissals
@@ -496,7 +530,7 @@ Only that exact version of OSV-Scanner is used, and its SHA-256 sum is checked i
 
 The [settings](#settings) of the project can ask for more or less:
 - `"stardome:dependencies" = "off"` turns it off, and nothing is said about it.
-- `"block"` or `"warn"` ask for it: without the download, a change in dependencies leaves the review incomplete.
+- `"block"` or `"warn"` ask for it, unless they are in your [default settings](#default-settings): without the download, a change in dependencies leaves the review incomplete.
 
 #### From another program
 `stardome tools`, in the folder of the project, says in JSON what there is:

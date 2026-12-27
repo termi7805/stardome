@@ -13,7 +13,6 @@ use crate::config::{self, Edited, How, Mistake, Source, Written, Wrong, renamed}
 use crate::content::{Change, Content, RepoPath, Side, Version};
 use crate::findings::{self, Notice, Origin};
 use crate::git::Repo;
-use crate::manage;
 use crate::module::{Finding, Location, Severity};
 use crate::secrets;
 use crate::texts::{Lang, Problem};
@@ -587,7 +586,7 @@ fn save(root: &Path, mut entries: Vec<Entry>) -> Result<(), Problem> {
     if text.len() as u64 > LARGEST {
         return Err(Problem::TooManyDismissals);
     }
-    manage::put(root, FILE, &text).map_err(|error| Problem::NotSaved(error.to_string()))
+    config::personal::put(root, FILE, &text).map_err(|error| Problem::NotSaved(error.to_string()))
 }
 
 fn write(entries: &[Entry]) -> String {

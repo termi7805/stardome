@@ -1,4 +1,5 @@
 mod pattern;
+pub mod personal;
 pub mod renamed;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,11 +14,14 @@ use crate::dismissals;
 use crate::module::{Finding, Location, Module, Severity};
 use crate::texts::{Lang, Reason};
 use pattern::Pattern;
+use personal::Personal;
 
 pub const FILE: &str = "stardome.toml";
 pub const LARGEST: u64 = 64 << 10;
 pub const NAME: &str = "configuration";
 pub const PREFIX: &str = "stardome:";
+pub const PROFILE: &str = "profile";
+pub const IGNORED: &str = "ignored_settings";
 pub const RULES: [&str; 3] =
     ["configuration/lowered", "configuration/invalid", "configuration/changed"];
 
@@ -34,7 +38,7 @@ const MODULES: [&str; 8] = [
 
 type Modules<'a> = &'a [Arc<dyn Module>];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Profile {
     Basic,
     #[default]
@@ -71,11 +75,29 @@ pub struct Exception {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Settings {
-    pub profile: Profile,
-    pub ignored_block: bool,
+pub struct Layer {
+    profile: Option<Profile>,
+    ignored: Option<Action>,
     modules: BTreeMap<String, Action>,
     exceptions: Vec<Exception>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    own: Layer,
+    default: Layer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Project,
+    Default,
+    Usual,
+}
+
+pub struct Set<'a> {
+    pub name: &'a str,
+    pub value: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -102,6 +124,7 @@ pub enum Wrong {
     NoAction,
     TwoTargets,
     AlwaysOn,
+    OnlyInProjects,
     OwnRules,
     OwnModule(String),
     Official(String),
@@ -133,8 +156,10 @@ pub struct Applied {
     pub found: bool,
     pub mistakes: Vec<Mistake>,
     pub other_in_folder: bool,
+    pub personal: Personal,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub enum Lowered {
     Threshold,
     Ignored,
@@ -159,19 +184,20 @@ pub struct Fact {
 }
 
 impl Applied {
-    pub fn new(written: Written, modules: Modules) -> Self {
+    pub fn new(written: Written, personal: Personal, modules: Modules) -> Self {
         let Written { source, text, other_in_folder } = written;
         let found = !matches!(text, Ok(None));
-        let settings = match text {
-            Ok(None) => Ok(Settings::default()),
+        let own = match text {
+            Ok(None) => Ok(Layer::default()),
             Ok(Some(text)) => parse(&text, modules),
             Err(what) => Err(vec![Mistake { line: None, what }]),
         };
-        let (settings, mistakes) = match settings {
-            Ok(settings) => (settings, Vec::new()),
-            Err(mistakes) => (Settings::default(), mistakes),
+        let (own, mistakes) = match own {
+            Ok(own) => (own, Vec::new()),
+            Err(mistakes) => (Layer::default(), mistakes),
         };
-        Self { settings, source, found, mistakes, other_in_folder }
+        let settings = Settings::new(own, personal.layer.clone());
+        Self { settings, source, found, mistakes, other_in_folder, personal }
     }
 }
 
@@ -194,25 +220,128 @@ impl Exception {
     }
 }
 
+impl Profile {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Basic => "basic",
+            Self::Recommended => "recommended",
+            Self::Strict => "strict",
+        }
+    }
+}
+
+impl Action {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Block => "block",
+            Self::Warn => "warn",
+            Self::Off => "off",
+        }
+    }
+}
+
+impl Layer {
+    fn sets(&self, setting: &str) -> bool {
+        match setting {
+            PROFILE => self.profile.is_some(),
+            IGNORED => self.ignored.is_some(),
+            module => self.modules.contains_key(module),
+        }
+    }
+}
+
+impl Lowered {
+    fn is_like(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Module(name, _), Self::Module(other, _)) => name == other,
+            _ => self == other,
+        }
+    }
+}
+
 impl Settings {
+    pub fn new(own: Layer, default: Layer) -> Self {
+        Self { own, default }
+    }
+
+    pub fn profile(&self) -> Profile {
+        self.own.profile.or(self.default.profile).unwrap_or_default()
+    }
+
+    pub fn ignored(&self) -> Action {
+        self.own.ignored.or(self.default.ignored).unwrap_or(Action::Warn)
+    }
+
+    pub fn ignored_block(&self) -> bool {
+        self.ignored() == Action::Block
+    }
+
+    pub fn origin(&self, setting: &str) -> Origin {
+        match [&self.own, &self.default].map(|layer| layer.sets(setting)) {
+            [true, _] => Origin::Project,
+            [_, true] => Origin::Default,
+            _ => Origin::Usual,
+        }
+    }
+
+    pub fn without_own(&self) -> Self {
+        Self::new(Layer::default(), self.default.clone())
+    }
+
+    pub fn without_default(&self) -> Self {
+        Self::new(self.own.clone(), Layer::default())
+    }
+
+    pub fn without(&self, setting: &str) -> Self {
+        let mut other = self.clone();
+        match setting {
+            PROFILE => other.own.profile = None,
+            IGNORED => other.own.ignored = None,
+            module => _ = other.own.modules.remove(module),
+        }
+        other
+    }
+
+    pub fn set_by(&self, origin: Origin) -> Vec<Set<'_>> {
+        let layers = [&self.own, &self.default].into_iter();
+        let modules = layers.flat_map(|layer| layer.modules.keys().map(|name| &name[..]));
+        let names: BTreeSet<_> = [PROFILE, IGNORED].into_iter().chain(modules).collect();
+        let ours = names.into_iter().filter(|name| self.origin(name) == origin);
+        ours.map(|name| Set { name, value: self.value(name) }).collect()
+    }
+
+    pub fn asks_less(&self, than: &Self, origin: Origin) -> Vec<Set<'_>> {
+        let is_less = |one: &Set| match one.name {
+            PROFILE => self.profile() < than.profile(),
+            IGNORED => self.ignored() < than.ignored(),
+            module => self.level(module) < than.level(module),
+        };
+        self.set_by(origin).into_iter().filter(is_less).collect()
+    }
+
+    fn value(&self, setting: &str) -> &'static str {
+        match setting {
+            PROFILE => self.profile().word(),
+            IGNORED => self.ignored().word(),
+            module => self.level(module).word(),
+        }
+    }
+
     fn threshold(&self) -> Severity {
-        match self.profile {
+        match self.profile() {
             Profile::Strict => Severity::Medium,
             _ => Severity::High,
         }
     }
 
     pub fn level(&self, module: &str) -> Action {
-        let usual = match (self.profile, module) {
+        let usual = match (self.profile(), module) {
             (Profile::Basic, "stardome:secrets" | "stardome:agents") => Action::Block,
             (Profile::Basic, _) => Action::Warn,
             _ => Action::Block,
         };
-        self.modules.get(module).copied().unwrap_or(usual)
-    }
-
-    pub fn is_set(&self, module: &str) -> bool {
-        self.modules.contains_key(module)
+        let set = self.own.modules.get(module).or(self.default.modules.get(module));
+        set.copied().unwrap_or(usual)
     }
 
     pub fn asks_for(&self, module: &str) -> bool {
@@ -221,8 +350,8 @@ impl Settings {
             Target::Module(name) => name == module,
             Target::Rule(rule) => owner(rule) == module,
         };
-        let mut exceptions = self.exceptions.iter().filter(|one| one.action != Action::Off);
-        let asked = self.modules.get(module).is_some_and(|action| *action != Action::Off);
+        let mut exceptions = self.own.exceptions.iter().filter(|one| one.action != Action::Off);
+        let asked = self.own.modules.get(module).is_some_and(|action| *action != Action::Off);
         asked || exceptions.any(names)
     }
 
@@ -232,11 +361,11 @@ impl Settings {
     }
 
     pub fn exceptions(&self) -> impl Iterator<Item = &Exception> {
-        self.exceptions.iter()
+        self.own.exceptions.iter()
     }
 
     pub fn treatment(&self, module: &str, rule: &str, path: &RepoPath) -> Treatment {
-        let last = self.exceptions.iter().rev().find(|exception| {
+        let last = self.own.exceptions.iter().rev().find(|exception| {
             let concerned = match &exception.target {
                 Target::Everything => true,
                 Target::Module(name) => name == module,
@@ -256,7 +385,7 @@ impl Settings {
 
     pub fn runs(&self, module: &str) -> bool {
         let wakes = |one: &Exception| one.action != Action::Off && one.concerns(module);
-        self.level(module) != Action::Off || self.exceptions.iter().any(wakes)
+        self.level(module) != Action::Off || self.own.exceptions.iter().any(wakes)
     }
 
     pub fn reads(&self, module: &dyn Module, path: &RepoPath) -> bool {
@@ -268,9 +397,9 @@ impl Settings {
     }
 
     pub fn missing(&self, modules: Modules) -> BTreeSet<String> {
-        let asked = self.modules.iter().filter(|(_, action)| **action != Action::Off);
-        let asked = asked.map(|(name, _)| &name[..]);
-        let exceptions = self.exceptions.iter().filter(|one| one.action != Action::Off);
+        let named = self.own.modules.keys().chain(self.default.modules.keys());
+        let asked = named.map(|name| &name[..]).filter(|name| self.level(name) != Action::Off);
+        let exceptions = self.own.exceptions.iter().filter(|one| one.action != Action::Off);
         let excepted = exceptions.filter_map(|one| match &one.target {
             Target::Everything => None,
             Target::Module(name) => Some(&name[..]),
@@ -285,7 +414,7 @@ impl Settings {
         if new.threshold() > self.threshold() {
             lowered.push(Lowered::Threshold);
         }
-        if self.ignored_block && !new.ignored_block {
+        if self.ignored_block() && !new.ignored_block() {
             lowered.push(Lowered::Ignored);
         }
         let names: BTreeSet<_> =
@@ -297,12 +426,12 @@ impl Settings {
         }
         let exact =
             |one: &Exception| one.action == Action::Block && matches!(one.target, Target::Rule(_));
-        let had_exact = self.exceptions.iter().any(exact);
+        let had_exact = self.own.exceptions.iter().any(exact);
         let is_safe = |one: &Exception| one.action == Action::Block && (exact(one) || !had_exact);
         let (kept, added): (Vec<_>, Vec<_>) =
-            new.exceptions.iter().partition(|one| self.exceptions.contains(one));
+            new.own.exceptions.iter().partition(|one| self.own.exceptions.contains(one));
         let (stayed, removed): (Vec<_>, Vec<_>) =
-            self.exceptions.iter().partition(|one| new.exceptions.contains(one));
+            self.own.exceptions.iter().partition(|one| new.own.exceptions.contains(one));
         let added = added.into_iter().filter(|one| !is_safe(one)).cloned();
         let removed = removed.into_iter().filter(|one| one.action != Action::Off).cloned();
         lowered.extend(added.map(Lowered::Added));
@@ -375,10 +504,18 @@ pub fn line_at(bytes: &[u8], at: usize) -> usize {
     bytes[..at.min(bytes.len())].iter().filter(|byte| **byte == b'\n').count() + 1
 }
 
-pub fn parse(bytes: &[u8], modules: Modules) -> Result<Settings, Vec<Mistake>> {
+pub fn parse(bytes: &[u8], modules: Modules) -> Result<Layer, Vec<Mistake>> {
+    layer(bytes, modules, false)
+}
+
+pub fn parse_default(bytes: &[u8], modules: Modules) -> Result<Layer, Vec<Mistake>> {
+    layer(bytes, modules, true)
+}
+
+fn layer(bytes: &[u8], modules: Modules, is_default: bool) -> Result<Layer, Vec<Mistake>> {
     let text = text(bytes, LARGEST)?;
     let table = table(text)?;
-    let mut reader = Reader { text, modules, wrong: Vec::new() };
+    let mut reader = Reader { text, modules, is_default, wrong: Vec::new() };
     let settings = reader.settings(table.get_ref());
     if reader.wrong.is_empty() {
         return Ok(settings);
@@ -393,29 +530,31 @@ pub fn parse(bytes: &[u8], modules: Modules) -> Result<Settings, Vec<Mistake>> {
 struct Reader<'a> {
     text: &'a str,
     modules: Modules<'a>,
+    is_default: bool,
     wrong: Vec<(usize, Wrong)>,
 }
 
 type Value<'a> = Spanned<DeValue<'a>>;
 
 impl Reader<'_> {
-    fn settings(&mut self, table: &DeTable) -> Settings {
-        let mut settings = Settings::default();
+    fn settings(&mut self, table: &DeTable) -> Layer {
+        let mut settings = Layer::default();
         for (key, value) in table {
             let at = key.span().start;
             match (&key.get_ref()[..], value.get_ref()) {
-                ("profile", _) => {
-                    settings.profile = self.profile(value).unwrap_or_default();
-                }
-                ("ignored_settings", written) => match written.as_str() {
-                    Some("block") => settings.ignored_block = true,
-                    Some("warn") => {}
+                (PROFILE, _) => settings.profile = self.profile(value),
+                (IGNORED, written) => match written.as_str() {
+                    Some("block") => settings.ignored = Some(Action::Block),
+                    Some("warn") => settings.ignored = Some(Action::Warn),
                     _ => {
                         let shown = self.shown(value);
                         self.wrong.push((value.span().start, Wrong::Ignored(shown)));
                     }
                 },
                 ("modules", DeValue::Table(table)) => settings.modules = self.levels(table),
+                ("exceptions", _) if self.is_default => {
+                    self.wrong.push((at, Wrong::OnlyInProjects));
+                }
                 ("exceptions", DeValue::Array(items)) => {
                     settings.exceptions =
                         items.iter().filter_map(|item| self.exception(item)).collect();
@@ -582,17 +721,31 @@ pub fn edited<'a>(change: &'a Change, path: &RepoPath) -> Option<Edited<'a>> {
     Some(Edited { how, side, file, before, after })
 }
 
-pub fn review(change: &Change, modules: Modules, lang: Lang) -> Option<Finding> {
+pub fn review(change: &Change, default: &Layer, modules: Modules, lang: Lang) -> Option<Finding> {
     let path = RepoPath::new(FILE);
     let Edited { how, side, file, before, after } = edited(change, &path)?;
     let read = |version: Option<&Arc<Version>>| match version {
-        None => Ok(Settings::default()),
+        None => Ok(Layer::default()),
         Some(version) if version.symlink => Err(vec![Mistake { line: None, what: Wrong::Link }]),
         Some(version) => parse(version.bytes(), modules),
     };
     let old = read(before).unwrap_or_default();
     let (lowered, mistakes, missing) = match read(after) {
-        Ok(new) => (old.lowered_by(&new, modules), Vec::new(), new.missing(modules)),
+        Ok(new) => {
+            let under = |default: &Layer| {
+                let [old, new] =
+                    [&old, &new].map(|own| Settings::new(own.clone(), default.clone()));
+                old.lowered_by(&new, modules)
+            };
+            let mut lowered = under(default);
+            for one in under(&Layer::default()) {
+                if !lowered.iter().any(|known| known.is_like(&one)) {
+                    lowered.push(one);
+                }
+            }
+            let missing = Settings::new(new, Layer::default()).missing(modules);
+            (lowered, Vec::new(), missing)
+        }
         Err(mistakes) => (Vec::new(), mistakes, BTreeSet::new()),
     };
     let (rule, severity) = match (&mistakes[..], &lowered[..]) {
@@ -629,13 +782,15 @@ pub fn review(change: &Change, modules: Modules, lang: Lang) -> Option<Finding> 
 mod tests {
     use super::*;
 
-    fn read(text: &str) -> Result<Settings, Vec<Mistake>> {
+    fn read(text: &str) -> Result<Layer, Vec<Mistake>> {
         parse(text.as_bytes(), &crate::modules(Lang::Es))
     }
 
     fn lowers(old: &str, new: &str) -> bool {
         let modules = crate::modules(Lang::Es);
-        !read(old).unwrap().lowered_by(&read(new).unwrap(), &modules).is_empty()
+        let [old, new] =
+            [old, new].map(|text| Settings::new(read(text).unwrap(), Layer::default()));
+        !old.lowered_by(&new, &modules).is_empty()
     }
 
     #[test]
@@ -806,8 +961,8 @@ mod tests {
     fn the_file_that_init_writes_changes_nothing_until_it_is_edited() {
         let modules = crate::modules(Lang::Es);
         for lang in [Lang::Es, Lang::En] {
-            let text = lang.starting_file(modules.iter().map(|module| module.name()));
-            assert_eq!(read(&text), Ok(Settings::default()), "{text}");
+            let text = lang.starting_file(modules.iter().map(|module| module.name()), false);
+            assert_eq!(read(&text), Ok(Layer::default()), "{text}");
             let is_code = |line: &str| line.contains(" = ") || line.starts_with('[');
             let lines = text.lines().map(|line| line.strip_prefix("# ").unwrap_or(line));
             let code: Vec<_> = lines.filter(|line| is_code(line)).collect();

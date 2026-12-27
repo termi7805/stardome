@@ -9,6 +9,7 @@ fn stardome(project: &Project, args: &[&str]) -> Output {
     command.stdin(Stdio::null());
     command.env("XDG_DATA_HOME", project.home.path()).env("LOCALAPPDATA", project.home.path());
     command.args(args).current_dir(&project.root).env("HOME", project.home.path());
+    command.env_remove("XDG_CONFIG_HOME").env("APPDATA", project.home.path());
     command.env("LC_ALL", "es_ES.UTF-8").output().unwrap()
 }
 

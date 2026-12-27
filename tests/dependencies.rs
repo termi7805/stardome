@@ -11,6 +11,7 @@ fn stardome(project: &Project, data: &Path, args: &[&str]) -> (Option<i32>, Stri
     let mut command = Command::new(env!("CARGO_BIN_EXE_stardome"));
     command.stdin(Stdio::null()).args(args).current_dir(&project.root);
     command.env("XDG_DATA_HOME", data).env("LOCALAPPDATA", data).env("HOME", data);
+    command.env_remove("XDG_CONFIG_HOME").env("APPDATA", data);
     let output = command.env("LC_ALL", "en_US.UTF-8").output().unwrap();
     let text = |bytes| String::from_utf8(bytes).unwrap();
     (output.status.code(), text(output.stdout), text(output.stderr))

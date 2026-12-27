@@ -188,6 +188,17 @@ message = "Use https for connections"
 
 **Where they come from.** From the latest commit of the base branch, and not from the point where the branch split: otherwise, starting from an old commit would be enough to get laxer settings back. The finding about `stardome.toml` itself does compare with that common point, to report only what the change does.
 
+**The default settings of each person.** They are in their configuration folder, outside any repository. Each setting is looked up on its own: the project, then the person, then the usual value.
+
+- **The project wins, even if it asks for less.** Its settings are in the base branch, so a person accepted them, and a default is for what a project does not say. It is not quiet: the result says what asks for less than the default.
+- **A change is compared twice:** with the default of the person and without it. The first one sees that a project leaves a stricter default. The second one sees what is lowered for everyone else, even if on this computer nothing changes. Either is enough for the high finding.
+- **The default can ask for less than usual,** because it is what the person wants. An agent with access to that folder could write it too, so every review says so.
+- **A default that cannot be read makes the review incomplete,** as with the project. The usual values are used instead, and nothing passes for clean.
+- **No exceptions.** A path means something different in each project, and an exception that nobody sees in the repository would hide findings from its owner.
+- **Asking for `stardome:dependencies` only counts in the project.** By default, it would leave every project incomplete until the first download.
+- **Its place is shown from `~`,** without the name of the person, because results are shared.
+- **The file can be a link,** unlike `stardome.toml`: nobody else puts it there, and many people keep their settings that way.
+
 **In the whole project.** The base branch rules there too. Using the settings in the folder would let an agent turn findings off just by writing the file. In exchange, trying out some settings means taking them to the base branch.
 
 **What is turned off is not forgotten.** A finding turned off in a folder counts as new if the code leaves it: nobody had seen it.
@@ -217,6 +228,7 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 - It is not good at finding logic failures or badly planned permissions.
 - It can give false findings and leave problems undetected.
 - Whoever can write in `.git` can move the base branch or hide new files with `.git/info/exclude`; if they are agent settings, they are shown but do not block. To avoid the first, give the commit with `--base`.
+- Whoever can write in the configuration folder can change the default settings. Every review says what they lower. A repository that holds that folder, such as one with the personal settings of a computer, does not get a finding for it.
 - Whoever can write in the data folder of Stardome can change the vulnerability data together with its written sum and date. That sum tells damage, not deceit. OSV-Scanner itself cannot be changed that way: its sum is inside Stardome.
 - On Windows, the project configuration can make Git open a network path. This is unsolved.
 - A module of your own that you have approved is code that runs on your computer. The isolation depends on the system.
@@ -235,7 +247,7 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 | `toml`, only with its reader, for the Codex settings | TOML has too many cases for a reader of our own. It is the usual library in Rust, uses no C, gives the position of each value and limits the depth. It reads the Stardome settings too |
 | Our own reader for JSON and for the header of skills | We need the position of each value, to accept comments and to see repeated keys, which other readers keep quiet about. From YAML only what those headers use is read; the rest is listed under "Not reviewed" |
 | Agent settings that Git ignores are always shown and, by default, do not block | There is no way to know how long they have been there, and keeping what was already seen would let an agent mark it as seen. [More](#files-ignored-by-git) |
-| A mistake in the settings does not stop the review: the `recommended` profile is used and the review is incomplete | If it stopped, the change that fixes it could not be reviewed |
+| A mistake in the settings does not stop the review: the default settings or the `recommended` profile are used and the review is incomplete | If it stopped, the change that fixes it could not be reviewed |
 | Lowering the settings gives a high finding, which blocks | It affects every later review: a person has to accept it |
 | In the exceptions, the last match wins | It is the easiest to explain and to read, as in `.gitignore` |
 | Our own engine with the rules of Betterleaks, instead of running its program | There is nothing to download, check or keep updated, and it is faster because no program has to start. In exchange, a new version of the rules has to be imported and compared |

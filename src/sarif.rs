@@ -1,7 +1,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::clean;
-use crate::config::{Action, Profile, Source};
+use crate::config::{Action, Origin as From, Source};
 use crate::content::{RepoPath, Side};
 use crate::dismissals::{Dismissal, Entry, State};
 use crate::findings::{Notice, Origin};
@@ -55,6 +55,8 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
             })
         })
         .collect();
+    let by_default = outcome.config.settings.set_by(From::Default).into_iter();
+    let by_default = by_default.map(|one| (clean::text(one.name), json!(one.value)));
     let mut properties = json!({
         "verdict": summary::name(verdict),
         "complete": outcome.is_complete(),
@@ -63,11 +65,7 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
         "ignoredFiles": outcome.ignored,
         "modules": modules,
         "configuration": {
-            "profile": match outcome.config.settings.profile {
-                Profile::Basic => "basic",
-                Profile::Recommended => "recommended",
-                Profile::Strict => "strict",
-            },
+            "profile": outcome.config.settings.profile().word(),
             "source": match outcome.config.source {
                 _ if !outcome.config.found => "default",
                 Source::Folder => "folder",
@@ -75,6 +73,8 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
             },
             "valid": outcome.config.mistakes.is_empty(),
             "otherInFolder": outcome.config.other_in_folder,
+            "byDefault": by_default.collect::<Map<_, _>>(),
+            "defaultValid": outcome.config.personal.mistakes.is_empty(),
             "turnedOff": outcome.turned_off,
         },
         "dismissals": {

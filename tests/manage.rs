@@ -141,7 +141,7 @@ fn what_is_not_understood_changes_nothing() {
     for args in [
         &["set"][..],
         &["set", "profile"],
-        &["set", "profile", "default"],
+        &["set", "all", "off"],
         &["set", "stardome:else", "off"],
         &["set", "ignored_settings", "off"],
         &["set", "profile", "basic", "more"],

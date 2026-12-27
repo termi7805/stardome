@@ -94,5 +94,9 @@ fn info_tells_the_format_and_the_modules() {
         ["stardome:secrets", "stardome:traps", "stardome:agents", "stardome:dependencies"];
     let version = env!("CARGO_PKG_VERSION");
     assert_eq!(code, 0);
-    assert_eq!(info, json!({"version": version, "summaryFormat": 1, "modules": modules}));
+    assert_eq!(
+        info,
+        json!({"version": version, "summaryFormat": 1,
+        "defaultSettings": true, "modules": modules})
+    );
 }
