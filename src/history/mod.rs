@@ -18,7 +18,7 @@ use crate::texts::{Lang, Problem};
 use crate::{Limits, clean, dismissals, scope};
 pub use guidelines::{Step, guidelines};
 pub use instructions::Obstacle;
-pub use store::{Author, Trouble, place};
+pub use store::{Author, Trouble, id, place};
 use store::{Found, Project, Reviewed, Store};
 
 pub const FORMAT: u32 = 1;
@@ -53,16 +53,16 @@ impl Author {
     }
 }
 
-fn today() -> u64 {
+pub fn today() -> u64 {
     let elapsed = SystemTime::now().duration_since(UNIX_EPOCH);
     elapsed.map_or(0, |elapsed| elapsed.as_secs() / 86400)
 }
 
-fn date(day: u64) -> String {
+pub fn date(day: u64) -> String {
     dismissals::day(day).to_string()
 }
 
-fn home(repo: &Repo) -> Result<PathBuf, Problem> {
+pub fn home(repo: &Repo) -> Result<PathBuf, Problem> {
     let shared = repo.shared()?;
     let is_inside = shared.file_name().is_some_and(|name| name == ".git");
     Ok(shared.parent().filter(|_| is_inside).map_or(shared.clone(), Path::to_path_buf))

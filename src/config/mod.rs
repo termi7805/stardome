@@ -1,4 +1,5 @@
-mod pattern;
+pub mod own;
+pub mod pattern;
 pub mod personal;
 pub mod renamed;
 pub mod rules;
@@ -14,6 +15,7 @@ use crate::content::{Change, File, RepoPath, Side, Version};
 use crate::dismissals;
 use crate::module::{Finding, Location, Module, Severity};
 use crate::texts::{Lang, Reason};
+use own::Own;
 use pattern::Pattern;
 use personal::Personal;
 use rules::Rule;
@@ -83,6 +85,7 @@ pub struct Layer {
     modules: BTreeMap<String, Action>,
     exceptions: Vec<Exception>,
     rules: Vec<Rule>,
+    own: Vec<Own>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -129,7 +132,7 @@ pub enum Wrong {
     AlwaysOn,
     OnlyInProjects,
     OwnRule(rules::Flaw),
-    OwnModule(String),
+    OwnModule(own::Flaw),
     Official(String),
     Unquoted(String),
     Missing(&'static str),
@@ -151,6 +154,7 @@ pub struct Written {
     pub source: Source,
     pub text: Result<Option<Vec<u8>>, Wrong>,
     pub other_in_folder: bool,
+    pub tip: Option<String>,
 }
 
 pub struct Applied {
@@ -159,6 +163,7 @@ pub struct Applied {
     pub found: bool,
     pub mistakes: Vec<Mistake>,
     pub other_in_folder: bool,
+    pub tip: Option<String>,
     pub personal: Personal,
 }
 
@@ -172,6 +177,8 @@ pub enum Lowered {
     Order,
     RuleGone(String),
     RuleWeaker(String),
+    OwnGone(String),
+    OwnChanged(String),
 }
 
 #[derive(Clone, Copy)]
@@ -186,11 +193,12 @@ pub struct Fact {
     pub lowered: Vec<Lowered>,
     pub mistakes: Vec<Mistake>,
     pub missing: BTreeSet<String>,
+    pub waiting: Vec<String>,
 }
 
 impl Applied {
     pub fn new(written: Written, personal: Personal, modules: Modules) -> Self {
-        let Written { source, text, other_in_folder } = written;
+        let Written { source, text, other_in_folder, tip } = written;
         let found = !matches!(text, Ok(None));
         let own = match text {
             Ok(None) => Ok(Layer::default()),
@@ -202,7 +210,7 @@ impl Applied {
             Err(mistakes) => (Layer::default(), mistakes),
         };
         let settings = Settings::new(own, personal.layer.clone());
-        Self { settings, source, found, mistakes, other_in_folder, personal }
+        Self { settings, source, found, mistakes, other_in_folder, tip, personal }
     }
 }
 
@@ -248,6 +256,10 @@ impl Action {
 impl Layer {
     pub fn rules(&self) -> &[Rule] {
         &self.rules
+    }
+
+    pub fn own(&self) -> &[Own] {
+        &self.own
     }
 
     fn sets(&self, setting: &str) -> bool {
@@ -373,6 +385,14 @@ impl Settings {
         self.own.rules()
     }
 
+    pub fn own(&self) -> &[Own] {
+        self.own.own()
+    }
+
+    pub fn has_own(&self, name: &str) -> bool {
+        self.own().iter().any(|one| one.name == name)
+    }
+
     pub fn exceptions(&self) -> impl Iterator<Item = &Exception> {
         self.own.exceptions.iter()
     }
@@ -404,7 +424,9 @@ impl Settings {
     pub fn reads(&self, module: &dyn Module, path: &RepoPath) -> bool {
         let is_on = |rule: &str| self.treatment(module.name(), rule, path) != Treatment::Off;
         match module.rules() {
-            [] if module.name() == rules::NAME => self.runs(rules::NAME),
+            [] if module.name() == rules::NAME || self.has_own(module.name()) => {
+                self.runs(module.name())
+            }
             [] => is_on(""),
             rules => rules.iter().any(|rule| is_on(rule)),
         }
@@ -419,7 +441,9 @@ impl Settings {
             Target::Module(name) => Some(&name[..]),
             Target::Rule(rule) => Some(owner(rule)),
         });
-        let missing = asked.chain(excepted).filter(|name| !is_available(modules, name));
+        let missing = asked
+            .chain(excepted)
+            .filter(|name| !is_available(modules, name) && !self.has_own(name));
         missing.map(str::to_string).collect()
     }
 
@@ -432,8 +456,11 @@ impl Settings {
             lowered.push(Lowered::Ignored);
         }
         let own = (!self.own.rules.is_empty()).then_some(rules::NAME);
+        let stays = |one: &&Own| new.has_own(&one.name);
+        let theirs = self.own().iter().filter(stays).map(|one| &one.name[..]);
         let known = modules.iter().map(|module| module.name());
-        let names: BTreeSet<_> = MODULES.into_iter().chain(known).chain(own).collect();
+        let names: BTreeSet<_> =
+            MODULES.into_iter().chain(known).chain(own).chain(theirs).collect();
         for name in names {
             if new.level(name) < self.level(name) {
                 lowered.push(Lowered::Module(name.to_string(), new.level(name)));
@@ -459,6 +486,15 @@ impl Settings {
                 None => lowered.push(Lowered::RuleGone(old.name())),
                 Some(rule) if rule.asks_less(old) => {
                     lowered.push(Lowered::RuleWeaker(old.name()));
+                }
+                Some(_) => {}
+            }
+        }
+        for old in self.own() {
+            match new.own().iter().find(|one| one.name == old.name) {
+                None => lowered.push(Lowered::OwnGone(old.name.clone())),
+                Some(one) if one.source != old.source || one.is_narrower(old) => {
+                    lowered.push(Lowered::OwnChanged(old.name.clone()));
                 }
                 Some(_) => {}
             }
@@ -539,7 +575,14 @@ pub fn parse_default(bytes: &[u8], modules: Modules) -> Result<Layer, Vec<Mistak
 fn layer(bytes: &[u8], modules: Modules, is_default: bool) -> Result<Layer, Vec<Mistake>> {
     let text = text(bytes, LARGEST)?;
     let table = table(text)?;
-    let mut reader = Reader { text, modules, is_default, ids: BTreeSet::new(), wrong: Vec::new() };
+    let mut reader = Reader {
+        text,
+        modules,
+        is_default,
+        ids: BTreeSet::new(),
+        own: BTreeSet::new(),
+        wrong: Vec::new(),
+    };
     let settings = reader.settings(table.get_ref());
     if reader.wrong.is_empty() {
         return Ok(settings);
@@ -556,6 +599,7 @@ struct Reader<'a> {
     modules: Modules<'a>,
     is_default: bool,
     ids: BTreeSet<String>,
+    own: BTreeSet<String>,
     wrong: Vec<(usize, Wrong)>,
 }
 
@@ -566,6 +610,9 @@ impl Reader<'_> {
         let mut settings = Layer::default();
         if let Some((key, value)) = table.get_key_value(rules::NAME) {
             settings.rules = self.rules(value, key.span().start);
+        }
+        if let Some(DeValue::Table(table)) = table.get("modules").map(Spanned::get_ref) {
+            self.levels(table, &mut settings);
         }
         for (key, value) in table {
             let at = key.span().start;
@@ -579,7 +626,7 @@ impl Reader<'_> {
                         self.wrong.push((value.span().start, Wrong::Ignored(shown)));
                     }
                 },
-                ("modules", DeValue::Table(table)) => settings.modules = self.levels(table),
+                ("modules", DeValue::Table(_)) => {}
                 ("exceptions", _) if self.is_default => {
                     self.wrong.push((at, Wrong::OnlyInProjects));
                 }
@@ -628,28 +675,34 @@ impl Reader<'_> {
         action
     }
 
-    fn levels(&mut self, table: &DeTable) -> BTreeMap<String, Action> {
-        let mut levels = BTreeMap::new();
+    fn levels(&mut self, table: &DeTable, settings: &mut Layer) {
         for (key, value) in table {
             let (name, at) = (key.get_ref().to_string(), key.span().start);
-            if value.get_ref().is_table() {
-                let is_official = format!("{name}:").starts_with(PREFIX);
-                self.wrong.push(match (is_official, renamed::name(&name)) {
-                    (true, _) => (at, Wrong::Official(name)),
-                    (false, Some(_)) => (at, Wrong::Module(name)),
-                    (false, None) => (at, Wrong::OwnModule(name)),
-                });
+            if let DeValue::Table(table) = value.get_ref() {
+                let is_official = format!("{name}:").to_lowercase().starts_with(PREFIX);
+                match renamed::name(&name) {
+                    _ if is_official => self.wrong.push((at, Wrong::Official(name))),
+                    Some(_) => self.wrong.push((at, Wrong::Module(name))),
+                    None => {
+                        self.own.insert(name.clone());
+                        let known = settings.own.len();
+                        if let Some((own, level)) = self.own_module(&name, table, at, known) {
+                            settings.own.push(own);
+                            settings.modules.extend(level.map(|level| (name, level)));
+                        }
+                    }
+                }
             } else if self.is_module(&name, at)
                 && let Some(action) = self.action(value)
             {
-                levels.insert(name, action);
+                settings.modules.insert(name, action);
             }
         }
-        levels
     }
 
     fn is_module(&mut self, name: &str, at: usize) -> bool {
-        let known = MODULES.contains(&name) || is_available(self.modules, name);
+        let known =
+            MODULES.contains(&name) || is_available(self.modules, name) || self.own.contains(name);
         if !known {
             let unknown = || Wrong::Module(name.to_string());
             self.wrong.push((at, if is_own(name) { Wrong::AlwaysOn } else { unknown() }));
@@ -668,6 +721,7 @@ impl Reader<'_> {
             _ if name == rules::NAME => {
                 rule.split_once('/').is_some_and(|(_, id)| self.ids.contains(id))
             }
+            _ if self.own.contains(name) => rule.len() > name.len() + 1,
             Some(module) => module.rules().contains(&rule),
             None => MODULES.contains(&name) && rule.len() > name.len() + 1,
         };
@@ -761,6 +815,7 @@ pub fn review(change: &Change, default: &Layer, modules: Modules, lang: Lang) ->
         Some(version) => parse(version.bytes(), modules),
     };
     let old = read(before).unwrap_or_default();
+    let mut waiting = Vec::new();
     let (lowered, mistakes, missing) = match read(after) {
         Ok(new) => {
             let under = |default: &Layer| {
@@ -774,6 +829,8 @@ pub fn review(change: &Change, default: &Layer, modules: Modules, lang: Lang) ->
                     lowered.push(one);
                 }
             }
+            let fresh = new.own.iter().filter(|one| !old.own.contains(one));
+            waiting.extend(fresh.map(|one| one.name.clone()));
             let missing = Settings::new(new, Layer::default()).missing(modules);
             (lowered, Vec::new(), missing)
         }
@@ -793,7 +850,8 @@ pub fn review(change: &Change, default: &Layer, modules: Modules, lang: Lang) ->
             Some(line(added.start)?.start..line(added.end - 1)?.end)
         }),
     };
-    let (explanation, fix) = lang.configuration_changed(&Fact { how, lowered, mistakes, missing });
+    let (explanation, fix) =
+        lang.configuration_changed(&Fact { how, lowered, mistakes, missing, waiting });
     let location = Location { path, side, range };
     let (rule, fix) = (rule.to_string(), fix.to_string());
     Some(Finding {
@@ -811,6 +869,7 @@ pub fn review(change: &Change, default: &Layer, modules: Modules, lang: Lang) ->
 
 #[cfg(test)]
 mod tests {
+    use super::own::Flaw;
     use super::*;
 
     fn read(text: &str) -> Result<Layer, Vec<Mistake>> {
@@ -836,7 +895,44 @@ mod tests {
             ("[modules]\n\"stardome:traps\" = false", 2, Wrong::Action("false".into())),
             ("[modules]\ntrap = \"off\"", 2, Wrong::Module("trap".into())),
             ("[modules]\nconfiguration = \"off\"", 2, Wrong::AlwaysOn),
-            ("[modules.company]\ncommand = \"x\"", 1, Wrong::OwnModule("company".into())),
+            (
+                "[modules.company]\ncommand = \"x\"",
+                1,
+                Wrong::OwnModule(Flaw::Name("company".into())),
+            ),
+            ("[modules.\"a:b\"]\nin = \"x\"", 1, Wrong::OwnModule(Flaw::NoSource)),
+            (
+                "[modules.\"a:b\"]\ncommand = \"x\"\nfrom = \"a/b\"",
+                1,
+                Wrong::OwnModule(Flaw::TwoSources),
+            ),
+            ("[modules.\"a:b\"]\nfrom = \"a/b\"", 1, Wrong::OwnModule(Flaw::NoCommit)),
+            (
+                "[modules.\"a:b\"]\nfrom = \"https://x/b\"",
+                2,
+                Wrong::OwnModule(Flaw::From("https://x/b".into())),
+            ),
+            ("[modules.\"a:b\"]\nfrom = \"-x/b\"", 2, Wrong::OwnModule(Flaw::From("-x/b".into()))),
+            (
+                "[modules.\"a:b\"]\ncommit = \"main\"",
+                2,
+                Wrong::OwnModule(Flaw::Commit("main".into())),
+            ),
+            ("[modules.\"a:b\"]\ncommand = \"x | y\"", 2, Wrong::OwnModule(Flaw::Shell('|'))),
+            ("[modules.\"a:b\"]\ncommand = []", 2, Wrong::OwnModule(Flaw::Command)),
+            ("[modules.\"a:b\"]\nfiles = [1]", 2, Wrong::OwnModule(Flaw::Files)),
+            ("[modules.\"a:b\"]\nfiles = \"../x\"", 2, Wrong::Pattern("../x".into())),
+            (
+                "[modules.\"a:b\"]\nnetwork = \"yes\"",
+                2,
+                Wrong::OwnModule(Flaw::Switch("network".into())),
+            ),
+            (
+                "[modules.\"stardome-x:b\"]\ncommand = \"x\"",
+                1,
+                Wrong::OwnModule(Flaw::Name("stardome-x:b".into())),
+            ),
+            ("[modules.\"StarDome:x\"]\ncommand = \"x\"", 1, Wrong::Official("StarDome:x".into())),
             ("[modules.\"stardome:x\"]\na = 1", 1, Wrong::Official("stardome:x".into())),
             ("[modules]\nstardome.traps = \"off\"", 2, Wrong::Official("stardome".into())),
             ("[modules]\n\"stardome:x\" = \"off\"", 2, Wrong::Module("stardome:x".into())),

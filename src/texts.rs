@@ -15,6 +15,7 @@ use crate::findings::{Notice, Origin};
 use crate::history;
 use crate::module::{Failure, Severity};
 use crate::outcome::{Outcome, Verdict};
+use crate::own::FetchTrouble;
 use crate::secrets;
 use crate::traps::{self, Fact, Off};
 use toml_datetime::Date;
@@ -84,6 +85,17 @@ pub enum Problem {
     NotAccepted(String),
     OldCode,
     Instructions(history::Obstacle),
+    UnknownModule { asked: String, known: Vec<String> },
+    Request(String),
+    Fetch(String, FetchTrouble),
+    Held(String),
+    AlreadyApproved(String),
+    OldApproval(String),
+    NotApproved(String),
+    NothingApproved(String),
+    WrongOrigin(String),
+    WrongCommit(String),
+    NameTaken(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -139,10 +151,19 @@ Uso:
                                           fallos, que se queda en este equipo
   stardome guidelines                     sugiere pautas para lo que más se repite; con
                                           accept, reject o remove, decide sobre una
+  stardome approve [módulo]               enseña los módulos propios, o qué ejecuta uno y
+                                          cómo aprobarlo
+  stardome revoke <módulo>                retira la aprobación de un módulo propio
+  stardome add [usuario/módulo]           trae un módulo de Git y fija su versión, sin
+                                          ejecutarlo; sin nombre, los que falten
+  stardome module <módulo>                revisa con un módulo oficial lo que llega por la
+                                          entrada, en el formato de los módulos propios
 
 Opciones:
   --format <formato>      text (si no se indica), sarif o summary (JSON breve);
-                          en download, text o json
+                          en download y approve, text o json
+  --confirm <código>      en approve, aprueba justo lo que se enseñó con ese código
+  --commit <commit>       en add, elige el commit en vez del último
   --earlier <archivo>     con --changes y --format summary, compara con un resultado
                           anterior: qué ya no sale y qué es nuevo
   --default               en settings y set, tu configuración por defecto, para todos
@@ -183,10 +204,19 @@ Usage:
                                           failures, which stays on this computer
   stardome guidelines                     suggests guidelines for what repeats most; with
                                           accept, reject or remove, decides about one
+  stardome approve [module]               shows your own modules, or what one runs and how
+                                          to approve it
+  stardome revoke <module>                withdraws the approval of a module of your own
+  stardome add [user/module]              brings a module from Git and pins its version,
+                                          without running it; without a name, the missing ones
+  stardome module <module>                reviews with an official module what comes in the
+                                          input, in the format of your own modules
 
 Options:
   --format <format>       text (by default), sarif or summary (short JSON);
-                          in download, text or json
+                          in download and approve, text or json
+  --confirm <code>        in approve, approves exactly what was shown with that code
+  --commit <commit>       in add, chooses the commit instead of the latest
   --earlier <file>        with --changes and --format summary, compares with an earlier
                           result: what is gone and what is new
   --default               in settings and set, your default settings, for all your
@@ -634,6 +664,76 @@ impl Lang {
                      without --confirm.",
                 )
                 .to_string(),
+            Problem::UnknownModule { asked, known } => {
+                let (asked, known) = (clean::text(asked), known.join("\n  "));
+                self.pick(
+                    format!("no existe el módulo «{asked}». Los que hay son:\n  {known}"),
+                    format!("there is no \"{asked}\" module. There are:\n  {known}"),
+                )
+            }
+            Problem::Request(detail) => {
+                let detail = clean::text(detail);
+                self.pick(
+                    format!("no se puede revisar lo que ha llegado: {detail}"),
+                    format!("what arrived cannot be reviewed: {detail}"),
+                )
+            }
+            Problem::Fetch(url, trouble) => {
+                format!("{}: {}.", clean::text(url), self.fetch_trouble(trouble))
+            }
+            Problem::Held(text) => format!("{text}."),
+            Problem::AlreadyApproved(name) => self.pick(
+                format!("{name} ya está aprobado en este equipo, y no ha cambiado."),
+                format!("{name} is already approved on this computer, and has not changed."),
+            ),
+            Problem::OldApproval(name) => self.pick(
+                format!(
+                    "ese código no es el de lo que hay ahora, y no se ha aprobado nada. Míralo \
+                    otra vez con «stardome approve {name}»."
+                ),
+                format!(
+                    "that code is not the one for what is there now, and nothing was approved. \
+                    Look at it again with \"stardome approve {name}\"."
+                ),
+            ),
+            Problem::NotApproved(detail) => {
+                let detail = clean::text(detail);
+                self.pick(
+                    format!("no se ha podido guardar la aprobación: {detail}"),
+                    format!("the approval could not be saved: {detail}"),
+                )
+            }
+            Problem::NothingApproved(name) => {
+                let name = clean::text(name);
+                self.pick(
+                    format!("no hay nada aprobado de «{name}» en este proyecto."),
+                    format!("nothing of \"{name}\" is approved in this project."),
+                )
+            }
+            Problem::WrongOrigin(text) => {
+                let text = clean::text(text);
+                self.pick(
+                    format!(
+                        "«{text}» no vale. Se escribe usuario/módulo, como en GitHub, y el usuario \
+                        no puede empezar por «stardome»."
+                    ),
+                    format!(
+                        "\"{text}\" is not valid. It is written user/module, as in GitHub, and the \
+                        user cannot start with \"stardome\"."
+                    ),
+                )
+            }
+            Problem::WrongCommit(text) => {
+                let text = clean::text(text);
+                self.pick(
+                    format!("«{text}» no es un commit entero, de 40 cifras."),
+                    format!("\"{text}\" is not a whole commit, with 40 digits."),
+                )
+            }
+            Problem::NameTaken(name) => self.pick(
+                format!("stardome.toml ya tiene otro módulo {name}. Quítalo antes."),
+                format!("stardome.toml already has another {name} module. Remove it first."),
+            ),
             Problem::UnknownEcosystem(asked) => {
                 let (asked, known) = (clean::text(asked), ECOSYSTEMS.join(", "));
                 self.pick(
@@ -771,6 +871,7 @@ impl Lang {
                 let detail = clean::text(detail);
                 self.pick(format!("ha fallado ({detail})"), format!("failed ({detail})"))
             }
+            Failure::Held(refusal) => refusal.text.clone(),
             Failure::Panicked => self
                 .pick("ha fallado por un error interno", "failed because of an internal error")
                 .to_string(),
@@ -1279,19 +1380,7 @@ impl Lang {
                 )
                 .to_string(),
             Wrong::OwnRule(flaw) => self.wrong_rule(flaw),
-            Wrong::OwnModule(name) => {
-                let name = clean::text(name);
-                self.pick(
-                    format!(
-                        "los módulos propios, como «{name}», todavía no están disponibles. Para \
-                        los demás se escribe solo \"block\", \"warn\" u \"off\""
-                    ),
-                    format!(
-                        "your own modules, such as \"{name}\", are not available yet. The rest \
-                        only take \"block\", \"warn\" or \"off\""
-                    ),
-                )
-            }
+            Wrong::OwnModule(flaw) => self.wrong_own_module(flaw),
             Wrong::Missing(key) => {
                 self.pick(format!("falta «{key}»"), format!("\"{key}\" is missing"))
             }
@@ -1393,6 +1482,14 @@ impl Lang {
                 format!("ya no está la regla propia {rule}"),
                 format!("your own rule {rule} is gone"),
             ),
+            Lowered::OwnGone(name) => self.pick(
+                format!("ya no está el módulo propio {name}"),
+                format!("your own module {name} is gone"),
+            ),
+            Lowered::OwnChanged(name) => self.pick(
+                format!("el módulo propio {name} cambia lo que ejecuta o los archivos que lee"),
+                format!("your own module {name} changes what it runs or the files it reads"),
+            ),
             Lowered::RuleWeaker(rule) => self.pick(
                 format!("la regla propia {rule} cambia lo que busca, dónde o su gravedad"),
                 format!("your own rule {rule} changes what it looks for, where or its severity"),
@@ -1453,6 +1550,19 @@ impl Lang {
                 )
             }
         };
+        if !fact.waiting.is_empty() {
+            let names = list(fact.waiting.clone());
+            text += &self.pick(
+                format!(
+                    " Trae módulos propios, que son programas: {names}. No se ejecutan hasta que \
+                    cada persona los aprueba en su equipo."
+                ),
+                format!(
+                    " It brings modules of your own, which are programs: {names}. They do not run \
+                    until each person approves them on their computer."
+                ),
+            );
+        }
         if !fact.missing.is_empty() {
             let missing = clean::text(&list(fact.missing.iter().cloned().collect()));
             text += &self.pick(

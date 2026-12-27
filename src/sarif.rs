@@ -4,13 +4,13 @@ use crate::clean;
 use crate::config::{Action, Origin as From, Source};
 use crate::content::{RepoPath, Side};
 use crate::dismissals::{Dismissal, Entry, State};
-use crate::findings::{Notice, Origin};
-use crate::module::Severity;
+use crate::findings::{Notice, Origin, Place};
+use crate::module::{Finding, Severity};
 use crate::outcome::{ModuleState, Outcome};
 use crate::summary;
 use crate::texts::Lang;
 
-const SCHEMA: &str =
+pub const SCHEMA: &str =
     "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json";
 
 pub fn render(outcome: &Outcome, lang: Lang) -> String {
@@ -117,48 +117,57 @@ pub fn render(outcome: &Outcome, lang: Lang) -> String {
     format!("{log:#}\n")
 }
 
-fn result(notice: &Notice, lang: Lang) -> Value {
-    let finding = &notice.finding;
-    let ignored = matches!(notice.origin, Origin::NowIgnored | Origin::Ignored);
-    let mut message = clean::text(&finding.explanation);
-    if ignored {
-        message = format!("{message} {}", lang.ignored(notice));
-    }
+pub fn region(place: Place) -> Value {
+    json!({
+        "startLine": place.start.0,
+        "startColumn": place.start.1,
+        "endLine": place.end.0,
+        "endColumn": place.end.1,
+    })
+}
+
+pub fn plain(finding: &Finding, rule: &str, place: Option<Place>) -> Value {
     let mut physical = Map::new();
     physical.insert("artifactLocation".into(), artifact(&finding.location.path));
-    if let Some(place) = notice.place {
-        physical.insert(
-            "region".into(),
-            json!({
-                "startLine": place.start.0,
-                "startColumn": place.start.1,
-                "endLine": place.end.0,
-                "endColumn": place.end.1,
-            }),
-        );
+    if let Some(place) = place {
+        physical.insert("region".into(), region(place));
     }
-    let mut result = json!({
-        "ruleId": clean::text(&finding.rule),
+    json!({
+        "ruleId": clean::text(rule),
         "level": match finding.severity {
             Severity::High => "error",
             Severity::Medium => "warning",
             Severity::Low => "note",
         },
-        "message": {"text": message},
+        "message": {"text": clean::text(&finding.explanation)},
         "locations": [{"physicalLocation": physical}],
-        "partialFingerprints": {"stardome/v1": notice.fingerprint},
         "properties": {
-            "module": clean::text(&notice.module),
             "fix": clean::text(&finding.fix),
-            "blocks": notice.blocks(),
             "side": match finding.location.side {
                 Side::Before => "before",
                 Side::After => "after",
             },
-            "staged": notice.origin == Origin::Staged,
-            "ignored": ignored,
         },
-    });
+    })
+}
+
+fn result(notice: &Notice, lang: Lang) -> Value {
+    let finding = &notice.finding;
+    let ignored = matches!(notice.origin, Origin::NowIgnored | Origin::Ignored);
+    let mut result = plain(finding, &finding.rule, notice.place);
+    if ignored {
+        let message = clean::text(&finding.explanation);
+        result["message"]["text"] = json!(format!("{message} {}", lang.ignored(notice)));
+    }
+    result["partialFingerprints"] = json!({"stardome/v1": notice.fingerprint});
+    for (name, value) in [
+        ("module", json!(clean::text(&notice.module))),
+        ("blocks", json!(notice.blocks())),
+        ("staged", json!(notice.origin == Origin::Staged)),
+        ("ignored", json!(ignored)),
+    ] {
+        result["properties"][name] = value;
+    }
     result["suppressions"] = notice.dismissal.iter().map(suppression).collect();
     if let Some(new) = notice.new {
         result["baselineState"] = json!(if new { "new" } else { "unchanged" });
@@ -212,7 +221,7 @@ fn notification(id: &str, text: &str, locations: Vec<Value>) -> Value {
     notification
 }
 
-fn artifact(path: &RepoPath) -> Value {
+pub fn artifact(path: &RepoPath) -> Value {
     let uri: String = path
         .as_bytes()
         .iter()

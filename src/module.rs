@@ -23,6 +23,9 @@ pub trait Module: Send + Sync {
     fn is_asleep(&self) -> bool {
         false
     }
+    fn refusal(&self) -> Option<Refusal> {
+        None
+    }
     fn waits_for(&self, _: &Change) -> Vec<(RepoPath, &'static str)> {
         Vec::new()
     }
@@ -42,6 +45,12 @@ pub trait Module: Send + Sync {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub text: String,
+    pub waits: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Need {
     pub text: String,
@@ -55,6 +64,7 @@ pub struct Report {
     pub unreviewed: Vec<(RepoPath, String)>,
     pub outside: Vec<RepoPath>,
     pub remarks: Vec<String>,
+    pub doubts: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -87,6 +97,7 @@ pub enum Severity {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     Reported(String),
+    Held(Refusal),
     Panicked,
     TooSlow(Duration),
 }

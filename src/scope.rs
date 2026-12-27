@@ -96,6 +96,7 @@ pub struct Kept {
     pub accepted: Result<Option<Vec<u8>>, Wrong>,
     pub folder: Result<Option<Vec<u8>>, Wrong>,
     pub same: bool,
+    pub tip: Option<String>,
 }
 
 pub fn in_folder(
@@ -109,10 +110,76 @@ pub fn in_folder(
 
 pub fn kept(repo: &Repo, limits: &Limits, file: &str, largest: u64) -> Result<Kept, Problem> {
     let collector = Collector::new(repo, limits);
-    let Written { source, text, other_in_folder } =
+    let Written { source, text, other_in_folder, tip } =
         collector.written((file, largest), false, None)?;
     let folder = collector.in_folder(file, largest);
-    Ok(Kept { source, accepted: text, folder, same: !other_in_folder })
+    Ok(Kept { source, accepted: text, folder, same: !other_in_folder, tip })
+}
+
+pub enum Obstacle {
+    Problem(Problem),
+    Link(RepoPath),
+    Unread(RepoPath, Reason),
+    TooMany(usize),
+    TooLarge(u64),
+}
+
+type Pieces = Vec<(RepoPath, Vec<u8>)>;
+
+pub fn pieces(
+    repo: &Repo,
+    limits: &Limits,
+    tip: Option<&str>,
+    (most, largest): (usize, u64),
+    wants: impl Fn(&RepoPath) -> bool,
+) -> Result<Pieces, Obstacle> {
+    let too_many = |count: usize| if count > most { Err(Obstacle::TooMany(most)) } else { Ok(()) };
+    let mut pieces = Vec::new();
+    let Some(tip) = tip else {
+        let known = repo.index().map_err(Obstacle::Problem)?.entries.into_keys();
+        let more = repo.untracked().map_err(Obstacle::Problem)?.files;
+        let paths: BTreeSet<_> = known.chain(more).filter(wants).collect();
+        too_many(paths.len())?;
+        let (collector, mut total) = (Collector::new(repo, limits), 0);
+        for path in paths {
+            match collector.read(&path, false) {
+                Disk::Missing => {}
+                Disk::Held { symlink: true, .. } => return Err(Obstacle::Link(path)),
+                Disk::Held { content, .. } => {
+                    total += content.bytes.len() as u64;
+                    if total > largest {
+                        return Err(Obstacle::TooLarge(largest));
+                    }
+                    pieces.push((path, content.bytes.clone()));
+                }
+                Disk::Large { .. } => return Err(Obstacle::TooLarge(limits.file)),
+                Disk::Unread(reason) => return Err(Obstacle::Unread(path, reason)),
+            }
+        }
+        return Ok(pieces);
+    };
+    let tree = repo.tree(tip).map_err(Obstacle::Problem)?;
+    let wanted: Vec<_> = tree.into_iter().filter(|(path, _)| wants(path)).collect();
+    too_many(wanted.len())?;
+    let odd = wanted.iter().find(|(path, one)| one.kind != Kind::File || path.inside().is_none());
+    if let Some((path, _)) = odd {
+        return Err(Obstacle::Link(path.clone()));
+    }
+    let ids: BTreeSet<_> = wanted.iter().map(|(_, one)| one.id.clone()).collect();
+    let sizes = repo.sizes(&ids).map_err(Obstacle::Problem)?;
+    let size = |entry: &Entry| sizes.get(&entry.id).copied();
+    if let Some((path, _)) = wanted.iter().find(|(_, one)| size(one).is_none()) {
+        return Err(Obstacle::Unread(path.clone(), Reason::NotInClone));
+    }
+    if wanted.iter().filter_map(|(_, one)| size(one)).sum::<u64>() > largest {
+        return Err(Obstacle::TooLarge(largest));
+    }
+    let blobs = repo.blobs(&ids.into_iter().collect::<Vec<_>>()).map_err(Obstacle::Problem)?;
+    let read = wanted.into_iter().map(|(path, one)| {
+        let bytes = blobs.get(&one.id).cloned();
+        bytes.map(|bytes| (path.clone(), bytes)).ok_or(Obstacle::Unread(path, Reason::NotInClone))
+    });
+    read.collect()
 }
 
 pub fn collect(
@@ -312,6 +379,7 @@ impl<'a> Collector<'a> {
                     source: Source::NoCommits,
                     text: Ok(None),
                     other_in_folder: false,
+                    tip: None,
                 });
             }
             None => match guess_base(self.repo) {
@@ -321,6 +389,7 @@ impl<'a> Collector<'a> {
                         source: Source::Folder,
                         text: self.in_folder(file, largest),
                         other_in_folder: false,
+                        tip: None,
                     });
                 }
                 Err(problem) => return Err(problem),
@@ -336,7 +405,8 @@ impl<'a> Collector<'a> {
             None => Ok(None),
             Some(entry) => self.in_base(entry, largest)?.map(Some),
         };
-        Ok(Written { source: Source::Base(name), text, other_in_folder: !only_changes && !same })
+        let other_in_folder = !only_changes && !same;
+        Ok(Written { source: Source::Base(name), text, other_in_folder, tip: Some(tip) })
     }
 
     fn in_base(&self, entry: Entry, largest: u64) -> Result<Result<Vec<u8>, Wrong>, Problem> {

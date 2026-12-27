@@ -51,6 +51,7 @@ fn the_format_is_stable() {
         "notes": [],
         "moreNotes": 0,
         "remarks": [],
+        "approvals": [],
         "pending": [],
     });
     assert_eq!((code, shown), (0, expected));
@@ -103,6 +104,7 @@ fn info_tells_the_format_and_the_modules() {
     assert_eq!(
         info,
         json!({"version": version, "summaryFormat": 1,
-        "defaultSettings": true, "ownRules": true, "earlierResult": true, "historyFormat": 1, "modules": modules})
+        "defaultSettings": true, "ownRules": true, "ownModules": true, "moduleFormat": 1,
+        "earlierResult": true, "historyFormat": 1, "modules": modules})
     );
 }
