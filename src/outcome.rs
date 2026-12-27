@@ -117,13 +117,17 @@ pub fn review(
         })
         .count();
     let files = worktree.files.len();
+    let held = |module: &dyn Module| {
+        let refusal = module.refusal().filter(|_| settings.works(module));
+        refusal.map(Failure::Held)
+    };
     let mut states: Vec<_> = modules
         .iter()
         .map(|module| ModuleState {
             name: module.name().to_string(),
             level: settings.level(module.name()),
             runs: settings.runs(module.name()),
-            failures: Vec::new(),
+            failures: held(&**module).into_iter().collect(),
             outside: BTreeSet::new(),
             remarks: BTreeSet::new(),
             asleep: settings.runs(module.name()) && !settings.works(&**module),
@@ -138,7 +142,9 @@ pub fn review(
     ];
     let takes = |module: &dyn Module, origin| {
         let is_its_own = matches!(origin, Origin::Current | Origin::Staged);
-        settings.works(module) && (is_its_own || module.reads_ignored())
+        settings.works(module)
+            && module.refusal().is_none()
+            && (is_its_own || module.reads_ignored())
     };
     for (state, module) in states.iter_mut().zip(modules).filter(|(state, _)| state.asleep) {
         let changes = views.iter().filter(|(origin, _)| *origin != Origin::Ignored);
@@ -184,11 +190,16 @@ pub fn review(
                             unreviewed: skipped,
                             outside: not_its_own,
                             remarks: told,
+                            doubts,
                         } = report;
                         found.extend(findings.into_iter().map(|finding| (name.clone(), finding)));
                         if !is_before {
                             outside.extend(not_its_own);
                             remarks.extend(told);
+                            unreviewed.extend(doubts.into_iter().map(|doubt| {
+                                let reason = Reason::Module(name.clone(), doubt);
+                                Unreviewed { path: None, reason }
+                            }));
                             let skipped = skipped
                                 .into_iter()
                                 .filter(|(path, _)| settings.reads(&**module, path));

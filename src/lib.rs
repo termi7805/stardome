@@ -14,6 +14,7 @@ mod ignored;
 mod manage;
 mod module;
 mod outcome;
+mod own;
 mod programs;
 mod rules;
 mod sarif;
@@ -39,6 +40,7 @@ pub use content::{Change, File, Hunk, RepoPath, Side, Version};
 pub use history::place as history_place;
 pub use module::{Finding, Location, Module, Report, Severity, silence_module_panics};
 pub use outcome::Verdict;
+pub use own::place as own_place;
 
 use config::Mistake;
 use config::rules::Rule;
@@ -73,6 +75,8 @@ pub struct Limits {
     pub git: Duration,
     pub defaults: Option<PathBuf>,
     pub history: Option<PathBuf>,
+    pub own: Option<PathBuf>,
+    pub origin: String,
 }
 
 impl Default for Limits {
@@ -85,6 +89,8 @@ impl Default for Limits {
             git: Duration::from_secs(120),
             defaults: None,
             history: None,
+            own: None,
+            origin: "https://github.com".to_string(),
         }
     }
 }
@@ -114,6 +120,10 @@ enum Order {
     Restore { finding: String, file: Option<String> },
     History(history::Order),
     Guidelines { step: Step, json: bool },
+    Add { from: Option<String>, commit: Option<String> },
+    Approve { name: Option<String>, code: Option<String>, json: bool },
+    Revoke(String),
+    Serve(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -213,6 +223,17 @@ fn execute(
         Order::Guidelines { step, json } => {
             (history::guidelines(&step, json, folder, limits, console.lang)?, 0)
         }
+        Order::Add { from, commit } => {
+            let (from, commit) = (from.as_deref(), commit.as_deref());
+            (own::add(from, commit, folder, modules, limits, console.lang)?, 0)
+        }
+        Order::Approve { name: Some(name), code, json } => {
+            let asked = (&name[..], code.as_deref());
+            (own::approve(asked, json, folder, modules, limits, console.lang)?, 0)
+        }
+        Order::Approve { json, .. } => (own::list(json, folder, modules, limits, console.lang)?, 0),
+        Order::Revoke(name) => (own::revoke(&name, folder, limits, console.lang)?, 0),
+        Order::Serve(name) => (own::serve(&name, modules, limits, io::stdin().lock())?, 0),
         Order::Explain(rule) => (explain(&rule, folder, modules, limits, console.lang)?, 0),
         Order::Test => try_rules(folder, modules, limits, console.lang)?,
     };
@@ -233,7 +254,9 @@ fn examine(
 ) -> Result<Outcome, Problem> {
     let collected = scope::collect(folder, request, modules, limits)?;
     let settings = &collected.config.settings;
-    let modules = &rules::with_own(modules, settings, console.lang)[..];
+    let modules = rules::with_own(modules, settings, console.lang);
+    let (config, only_changes) = (&collected.config, collected.scope.only_changes);
+    let modules = &own::with_own(&modules, folder, config, only_changes, limits, console.lang)?[..];
     let running: Vec<_> = modules.iter().filter(|one| settings.works(&***one)).collect();
     let files = collected.scope.files();
     let _ = writeln!(console.err, "{}", console.lang.progress(files, running.len()));
@@ -314,6 +337,8 @@ fn info(modules: &[Arc<dyn Module>]) -> String {
         "summaryFormat": summary::FORMAT,
         "defaultSettings": true,
         "ownRules": true,
+        "ownModules": true,
+        "moduleFormat": own::FORMAT,
         "earlierResult": true,
         "historyFormat": history::FORMAT,
         "modules": modules.iter().map(|module| module.name()).collect::<Vec<_>>(),
@@ -346,18 +371,23 @@ fn try_rules(
     Ok((text, u8::from(!is_right)))
 }
 
-fn own_rules(folder: &Path, modules: &[Arc<dyn Module>], limits: &Limits) -> Vec<Rule> {
+fn own_rules(
+    folder: &Path,
+    modules: &[Arc<dyn Module>],
+    limits: &Limits,
+) -> (Vec<Rule>, Vec<String>) {
     let kept = Repo::find(folder, limits.git)
         .and_then(|repo| scope::kept(&repo, limits, config::FILE, config::LARGEST));
-    let Ok(kept) = kept else { return Vec::new() };
-    let mut rules: Vec<Rule> = Vec::new();
+    let Ok(kept) = kept else { return Default::default() };
+    let (mut rules, mut names) = (Vec::<Rule>::new(), Vec::new());
     for text in [kept.accepted, kept.folder].into_iter().filter_map(|text| text.ok().flatten()) {
         let read = config::parse(&text, modules).unwrap_or_default();
         let known = |rule: &&Rule| !rules.iter().any(|known| known.id == rule.id);
         let more: Vec<_> = read.rules().iter().filter(known).cloned().collect();
         rules.extend(more);
+        names.extend(read.own().iter().map(|own| own.name.clone()));
     }
-    rules
+    (rules, names)
 }
 
 fn explain(
@@ -370,7 +400,10 @@ fn explain(
     if let Some(text) = lang.explain(rule) {
         return Ok(text);
     }
-    let own = own_rules(folder, modules, limits);
+    let (own, names) = own_rules(folder, modules, limits);
+    if names.iter().any(|name| name == config::owner(rule) && rule != name) {
+        return Ok(lang.foreign_rule(rule, config::owner(rule)));
+    }
     let asked = own.iter().find(|one| one.name() == rule);
     asked.map(|one| lang.own_rule_explained(one)).ok_or_else(|| {
         let rules = modules.iter().flat_map(|module| module.rules()).chain(&config::RULES);
@@ -398,6 +431,10 @@ enum Word {
     Download,
     History,
     Guidelines,
+    Add,
+    Approve,
+    Revoke,
+    Module,
 }
 
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
@@ -413,7 +450,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
     let (mut agent, mut model) = (None, None);
     let (mut rest, mut files, mut all) = (Vec::new(), Vec::new(), false);
     let (mut project, mut code) = (None, None);
-    let mut earlier = None;
+    let (mut earlier, mut commit) = (None, None);
     let text = |parser: &mut lexopt::Parser| {
         let value = parser.value().map_err(usage)?;
         Ok::<_, Problem>(value.to_string_lossy().into_owned())
@@ -425,7 +462,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
         let download = word == Some(Word::Download);
         let history = word == Some(Word::History);
         let guidelines = word == Some(Word::Guidelines);
-        let takes_one = ignore || restore || matches!(word, Some(Word::Explain | Word::Set));
+        let approve = word == Some(Word::Approve);
+        let named = matches!(word, Some(Word::Add | Word::Approve | Word::Revoke | Word::Module));
+        let takes_one =
+            ignore || restore || named || matches!(word, Some(Word::Explain | Word::Set));
         match arg {
             Short('h') | Long("help") => return Ok(Order::Help),
             Short('V') | Long("version") => return Ok(Order::Version),
@@ -445,6 +485,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
                     Some("download") => Word::Download,
                     Some("history") => Word::History,
                     Some("guidelines") => Word::Guidelines,
+                    Some("add") => Word::Add,
+                    Some("approve") => Word::Approve,
+                    Some("revoke") => Word::Revoke,
+                    Some("module") => Word::Module,
                     _ => return Err(usage(Value(value).unexpected())),
                 });
             }
@@ -465,7 +509,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
             Long("all") if history => all = true,
             Long("project") if history => project = Some(text(&mut parser)?),
             Long("file") if guidelines => files.push(text(&mut parser)?),
-            Long("confirm") if guidelines => code = Some(text(&mut parser)?),
+            Long("commit") if word == Some(Word::Add) => commit = Some(text(&mut parser)?),
+            Long("confirm") if guidelines || approve => code = Some(text(&mut parser)?),
             Long("changes") if check => changes = true,
             Long("earlier") if check => {
                 earlier = Some(PathBuf::from(parser.value().map_err(usage)?));
@@ -485,7 +530,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
             }
             Long("default") if matches!(word, Some(Word::Settings | Word::Set)) => default = true,
             Long("remove") if download => remove = true,
-            Long("format") if download || history || guidelines => {
+            Long("format") if download || history || guidelines || approve => {
                 let value = text(&mut parser)?;
                 json = match &value[..] {
                     "json" => true,
@@ -527,6 +572,13 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
             Ok(Order::Guidelines { step, json })
         }
         (None, ..) => Ok(Order::Help),
+        (Some(Word::Add), ..) if rule.is_none() && commit.is_some() => {
+            Err(Problem::WrongOrigin(String::new()))
+        }
+        (Some(Word::Add), ..) => Ok(Order::Add { from: rule, commit }),
+        (Some(Word::Approve), ..) => Ok(Order::Approve { name: rule, code, json }),
+        (Some(Word::Revoke), ..) => Ok(Order::Revoke(rule.unwrap_or_default())),
+        (Some(Word::Module), ..) => Ok(Order::Serve(rule.unwrap_or_default())),
         (Some(Word::Init), ..) => Ok(Order::Init),
         (Some(Word::Info), ..) => Ok(Order::Info),
         (Some(Word::Licenses), ..) => Ok(Order::Licenses),

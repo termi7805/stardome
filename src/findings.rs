@@ -270,7 +270,7 @@ fn order(notice: &Notice) -> Order<'_> {
     (&location.path, location.side, notice.place, rule, whole_file, &notice.module)
 }
 
-fn place(version: &Version, range: &Range<usize>) -> Place {
+pub fn place(version: &Version, range: &Range<usize>) -> Place {
     Place { start: version.position(range.start), end: version.position(range.end) }
 }
 

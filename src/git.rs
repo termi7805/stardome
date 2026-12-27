@@ -35,6 +35,14 @@ const ENVIRONMENT: [(&str, &str); 7] = [
     ("LC_ALL", "C"),
 ];
 
+const REMOTE: [&str; 5] = [
+    "http.followRedirects=false",
+    "fetch.fsckObjects=true",
+    "transfer.bundleURI=false",
+    "gc.auto=0",
+    "maintenance.auto=false",
+];
+
 const KEPT: [&str; 3] = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"];
 
 pub struct Repo {
@@ -89,6 +97,49 @@ impl Repo {
             root(folder).ok_or_else(|| Problem::NotARepository(folder.display().to_string()))?;
         let program = programs::find("git", root).ok_or(Problem::NoGit)?;
         Ok(Self { root: root.to_path_buf(), program, limit })
+    }
+
+    pub fn begin(folder: &Path, root: &Path, limit: Duration) -> Result<Self, Problem> {
+        let program = programs::find("git", root).ok_or(Problem::NoGit)?;
+        let new = Self { root: folder.to_path_buf(), program, limit };
+        new.git(&["init", "--quiet", "--template="])?.required()?;
+        Ok(new)
+    }
+
+    fn remote(&self, url: &str) -> Command {
+        let mut command = self.command();
+        command.args(REMOTE.iter().flat_map(|setting| ["-c", setting]));
+        command.env("GIT_ALLOW_PROTOCOL", url.split(':').next().unwrap_or_default());
+        command.envs([("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")]);
+        command
+    }
+
+    pub fn head_of(&self, url: &str) -> Result<Option<String>, Problem> {
+        let mut command = self.remote(url);
+        command.args(["ls-remote", "--quiet", "--", url, "HEAD"]);
+        let line = execute(command, Vec::new(), self.limit)?.required()?.single();
+        Ok(line.and_then(|line| Some(line.split_whitespace().next()?.to_string())))
+    }
+
+    pub fn bring(
+        &self,
+        url: &str,
+        commit: &str,
+        goes_on: impl FnMut() -> bool,
+    ) -> Result<bool, programs::Fault> {
+        let mut command = self.remote(url);
+        command.args(["fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules"]);
+        command.args(["--no-write-fetch-head", "--", url, commit]);
+        let code = programs::watch(command, Instant::now() + self.limit, goes_on)?;
+        Ok(code == Some(0))
+    }
+
+    pub fn raw_commit(&self, commit: &str) -> Result<Vec<u8>, Problem> {
+        Ok(self.git(&["cat-file", "commit", commit])?.required()?.out)
+    }
+
+    pub fn raw_list(&self, commit: &str) -> Result<Vec<u8>, Problem> {
+        Ok(self.git(&["ls-tree", "-r", "-z", "--full-tree", commit])?.required()?.out)
     }
 
     pub fn inner(&self, path: &Path) -> Option<Self> {
@@ -286,14 +337,20 @@ impl Repo {
         args: impl IntoIterator<Item = &'a OsStr>,
         input: Vec<u8>,
     ) -> Result<Output, Problem> {
+        let mut command = self.command();
+        command.args(args);
+        execute(command, input, self.limit)
+    }
+
+    fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
         command.current_dir(&self.root).args(["--git-dir=.git", "--work-tree=.", "--no-pager"]);
-        command.args(SETTINGS.iter().flat_map(|setting| ["-c", setting])).args(args);
+        command.args(SETTINGS.iter().flat_map(|setting| ["-c", setting]));
         for name in env::vars_os().map(|(name, _)| name).filter(is_foreign) {
             command.env_remove(name);
         }
         command.envs(ENVIRONMENT);
-        execute(command, input, self.limit)
+        command
     }
 }
 

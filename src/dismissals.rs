@@ -149,7 +149,7 @@ impl Entry {
 
 impl Dismissals {
     pub fn new(accepted: Written, proposed: Result<Option<Vec<u8>>, Wrong>, repo: &Repo) -> Self {
-        let Written { source, text, other_in_folder } = accepted;
+        let Written { source, text, other_in_folder, .. } = accepted;
         let found = !matches!(text, Ok(None));
         let entries = match (&source, text) {
             (Source::Folder, _) | (_, Ok(None)) => Ok(Vec::new()),

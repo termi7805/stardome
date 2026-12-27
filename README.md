@@ -122,6 +122,10 @@ stardome download --remove              deletes everything that was downloaded
 stardome tools                          tells what is downloaded and how old it is, in JSON
 stardome history [on|off|delete]        shows, turns on or off, or deletes the history of failures
 stardome guidelines                     suggests guidelines for the failures that repeat
+stardome approve [module]               shows your own modules, or what one runs and how to approve it
+stardome revoke <module>                withdraws an approval
+stardome add [user/module]              brings a module from Git, with its version pinned
+stardome module <module>                an official module in the format of your own modules
 stardome licenses                       shows the notices of what it includes from others
 ```
 
@@ -200,6 +204,7 @@ To tell the two cases of 0 apart, SARIF has `clean`, `warnings`, `blocking` or `
   "notes": [],
   "moreNotes": 0,
   "remarks": [],
+  "approvals": [],
   "pending": []
 }
 ```
@@ -210,6 +215,7 @@ To tell the two cases of 0 apart, SARIF has `clean`, `warnings`, `blocking` or `
 - **`notes`** says what could not be reviewed.
 - **`remarks`** says other things worth knowing, such as the date of the vulnerability data. They do not change the result.
 - **`pending`** says what is not reviewed because [a download is missing](#getting-it-ready): `module`, `title` and `text`, the `kinds` of dependencies, the approximate `size` in bytes (`null` if this system cannot use it) and `from` where. It is not a finding, and does not change the verdict: whoever shows the result should say it.
+- **`approvals`** has the names of [your own modules](#your-own-modules) that wait for an approval. The review is incomplete without them.
 - **Limits:** up to 100 findings, 20 places in each and 20 notes. `more…` counts the rest. Each text has up to 1000 characters.
 - **Compatibility:** `format` changes only if a field is removed or changes its meaning. New fields can appear at any time and must be ignored. `stardome info` gives the format in `summaryFormat` without reviewing anything.
 
@@ -218,6 +224,8 @@ To tell the two cases of 0 apart, SARIF has `clean`, `warnings`, `blocking` or `
 With `--default`, both work on your [default settings](#default-settings) from any folder, and the JSON has the same shape. `scope` says which of the two it is. Each value says where it comes from, in `profileFrom`, `ignoredSettingsFrom` and the `from` of each module: `project`, `default` or `builtin`. `followed` is the value it would have without one of its own, and `default` says which file has your default settings and whether it has mistakes. `defaultSettings` in `stardome info` says that this version knows about them.
 
 If the project has [its own rules](#your-own-rules), `modules` has one more, `rules`, that is set like the others. `ownRules` in `stardome info` says that this version knows about them.
+
+If it has [its own modules](#your-own-modules), they are in `modules` like the others, and `ownModules` says the `state` of each one: `approved`, `pending`, `changed`, `missing` (it has to be brought from Git) or `unusable`, with a `text` that explains it. `inBase` says whether it is about the version in the base branch or the one in the folder. In the short result, `approvals` has the names of those that wait for an approval. `stardome approve <module> --format json` gives everything to show the person, with a `code`; `--confirm <code>` approves exactly that. `ownModules` in `stardome info` says that this version has them.
 
 **To know what a fix has solved,** save the result and give it to the next review of the same change, with the same `--base`: `stardome check --changes --base <ref> --format summary --earlier <file>`. `earlierResult` in `stardome info` says that this version knows how. The result then says more:
 
@@ -412,6 +420,77 @@ The rule must report every text in `bad` and none in `good`. With `removed`, `ba
 - With `missing`, binary files and links are skipped.
 - `stardome.toml` itself is never looked at, because it has the texts of the rules.
 - Up to 100 rules, 1000 matches of each one per file and 20,000 in total. Beyond that, the review is incomplete.
+
+## Your own modules
+When a text to look for is not enough, a module is a program of yours, in any language. It receives the changes and answers with its findings. [How to write one](docs/modules.md).
+
+```toml
+[modules."company:review"]
+command = "python3 security/review.py"
+```
+
+| Setting | What it is |
+|---|---|
+| `command` | What to run. It does not go through a shell: for arguments with spaces or symbols, write a list, `["python3", "security/review.py", "a b"]` |
+| `files` | Other files or folders of the project that it needs, such as a library or a list of words. The ones in the command are already included |
+| `in` | A folder or file, or a list of them: it only receives those. Without it, everything under review |
+| `level` | `"block"`, `"warn"` or `"off"`, as in the other modules |
+| `network` | `true` to let it use the internet. By default, it cannot |
+
+Its name has two parts, with lowercase letters, numbers and hyphens. `stardome:` is only for the official modules. Its findings are like the rest: they follow the profile, the exceptions (`rule = "company:review/no-eval"`) and the dismissals.
+
+### Approving it
+**It does not run until you approve it, on each computer.** Opening or reviewing a project runs nothing of it: the review is incomplete and says so.
+
+```
+stardome approve company:review
+```
+
+```
+company:review
+
+Where it comes from: the files of the base branch
+What it runs: /usr/bin/python3 security/review.py
+Program: /usr/bin/python3.13
+Its files: security/review.py (1 KiB)
+What it reads: the files under review
+Network: no
+Limits: isolated, without your home folder or your variables, 1024 MiB of memory, 256 processes and the time of the review
+…
+To approve exactly this:
+  stardome approve company:review --confirm 3f0c9a…
+```
+
+- **You approve that exact content:** the command, the program, each of its files, the pinned version and the network. If anything changes, it stops running and asks again, saying which files changed. The last five versions you approved keep working, so that going back or another branch does not ask again. `stardome revoke` withdraws them all.
+- **It is saved outside the project,** in the data folder of Stardome, and for this project only. Nothing in a repository can approve a module.
+- **The version of the base branch runs,** also its files. A change cannot touch the module that reviews it.
+
+### From Git
+```
+stardome add user/module
+```
+
+It brings `github.com/user/module`, writes its exact commit in `stardome.toml` and runs nothing: no hooks, submodules or filters. `--commit` chooses another one. Then it is approved like the others, and shows where it comes from.
+
+```toml
+[modules."user:module"]
+from = "user/module"
+commit = "8f2e…"
+```
+
+Whoever gets the project later brings the missing ones with `stardome add`. A review never downloads anything. What was brought is checked against its commit every time.
+
+### What limits it
+It runs isolated, without your home folder, the rest of the project, your variables or, unless you allow it, the network, and [with limits](docs/modules.md#where-it-runs) of time, memory, processes and size of its answer. Nothing it starts stays alive. Only Linux allows this, with `bubblewrap` and `systemd`, also in WSL; the network needs `passt` too. **Without isolation it does not run:** on macOS and Windows, or if something is missing, the review is incomplete and says why.
+
+What it answers is not trusted: its text is cleaned and always says which module it comes from, it cannot name rules of others or files it was not given, and an odd answer makes the review incomplete.
+
+### What a module can still do
+- **A module can lie:** keep a problem quiet or make one up. Approve only what you would run yourself.
+- **There is no way to know everything a command runs.** It can use any program installed in the system, which is not part of the approval, and take as code the files it reviews, such as the settings of a linter. If it does, the change under review could change its answer, but not leave the isolation.
+- **With network, it can send away the code it receives,** and run what it downloads.
+- **Whoever can write in your data folder can approve.** So can an agent that runs as you, without isolation, if it uses `stardome approve`. The day it is approved, each review says so.
+- The isolation depends on the kernel of the system.
 
 ## Dismissals
 When a finding is not a problem, dismiss it with a reason:

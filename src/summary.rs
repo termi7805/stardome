@@ -6,7 +6,7 @@ use crate::clean;
 use crate::content::{RepoPath, Side};
 use crate::earlier::Compared;
 use crate::findings::Notice;
-use crate::module::Severity;
+use crate::module::{Failure, Severity};
 use crate::outcome::{Outcome, Pending, Verdict};
 use crate::texts::Lang;
 
@@ -49,6 +49,8 @@ pub fn render(outcome: &Outcome, compared: Option<&Compared>, lang: Lang) -> Str
         module.pending.as_ref().map(|pending| pending_of(&module.name, pending, lang))
     });
     let verdict = outcome.verdict();
+    let waits = |failure: &&Failure| matches!(failure, Failure::Held(refusal) if refusal.waits);
+    let approvals = outcome.modules.iter().filter(|one| one.failures.iter().any(|one| waits(&one)));
     let mut summary = json!({
         "format": FORMAT,
         "version": env!("CARGO_PKG_VERSION"),
@@ -59,6 +61,7 @@ pub fn render(outcome: &Outcome, compared: Option<&Compared>, lang: Lang) -> Str
         "findings": groups.iter().take(MOST_FINDINGS).map(|group| finding(group, compared, lang)).collect::<Vec<_>>(),
         "moreFindings": groups.len().saturating_sub(MOST_FINDINGS),
         "notes": notes.iter().take(MOST_NOTES).collect::<Vec<_>>(),
+        "approvals": approvals.map(|one| &one.name).collect::<Vec<_>>(),
         "pending": pending.collect::<Vec<_>>(),
         "remarks": remarks.map(|one| short(one)).collect::<Vec<_>>(),
         "moreNotes": notes.len().saturating_sub(MOST_NOTES),

@@ -19,6 +19,7 @@ fn main() -> ExitCode {
         &Limits {
             defaults: stardome::defaults_place(),
             history: stardome::history_place(),
+            own: stardome::own_place(),
             ..Limits::default()
         },
         &mut console,

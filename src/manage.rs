@@ -18,7 +18,7 @@ use crate::git::{self, Repo};
 use crate::module::Module;
 use crate::scope::{self, Kept};
 use crate::texts::{Lang, Problem};
-use crate::{Console, Limits, clean, programs};
+use crate::{Console, Limits, clean, own, programs};
 
 const FORMAT: u32 = 1;
 const ALL: &str = "all";
@@ -53,6 +53,11 @@ pub fn settings(
     let place = clean::text(personal.shown.as_deref().unwrap_or_default());
     let origins = ["project", "default", "builtin"];
     let mut told = told(&settings, origins, modules, lang);
+    let is_there = |text: &Result<Option<Vec<u8>>, _>| matches!(text, Ok(Some(_)));
+    told["ownModules"] = match is_there(&kept.folder) || is_there(&kept.accepted) {
+        true => own::states(folder, modules, limits, lang)?.into(),
+        false => json!([]),
+    };
     let more = json!({
         "scope": "project",
         "file": config::FILE,
@@ -111,6 +116,7 @@ fn told(settings: &Settings, origins: [&str; 3], modules: Modules, lang: Lang) -
     };
     let has_own = !settings.rules().is_empty() || settings.origin(rules::NAME) != Origin::Usual;
     let names = modules.iter().map(|module| module.name()).chain(has_own.then_some(rules::NAME));
+    let names = names.chain(settings.own().iter().map(|own| &own.name[..]));
     let followed = settings.without_own();
     json!({
         "format": FORMAT,
@@ -172,7 +178,10 @@ pub fn set(
     limits: &Limits,
     lang: Lang,
 ) -> Result<String, Problem> {
-    let is_module = key == rules::NAME || modules.iter().any(|module| module.name() == key);
+    let own = folder.map_or_else(Vec::new, |folder| own_names(folder, modules, limits));
+    let is_module = key == rules::NAME
+        || modules.iter().any(|module| module.name() == key)
+        || own.iter().any(|name| name == key);
     let options = match key {
         PROFILE => &PROFILES[..],
         IGNORED => &IGNORED_LEVELS[..],
@@ -181,7 +190,7 @@ pub fn set(
         _ => {
             let names = modules.iter().map(|module| module.name());
             let known = [PROFILE, IGNORED].into_iter().chain(names).chain([rules::NAME, ALL]);
-            let known = known.map(str::to_string).collect();
+            let known = known.map(str::to_string).chain(own).collect();
             return Err(Problem::UnknownSetting { asked: key.to_string(), known });
         }
     };
@@ -192,6 +201,53 @@ pub fn set(
         Some(folder) => set_in_project((key, asked), folder, modules, limits, lang),
         None => set_by_default((key, asked), modules, limits, lang),
     }
+}
+
+fn own_names(folder: &Path, modules: Modules, limits: &Limits) -> Vec<String> {
+    let text = Repo::find(folder, limits.git)
+        .ok()
+        .and_then(|repo| scope::in_folder(&repo, limits, config::FILE, config::LARGEST).ok()?);
+    let layer = text.and_then(|text| config::parse(&text, modules).ok()).unwrap_or_default();
+    layer.own().iter().map(|own| own.name.clone()).collect()
+}
+
+pub fn pin(
+    (name, from, commit, network): (&str, &str, &str, bool),
+    repo: &Repo,
+    modules: Modules,
+    limits: &Limits,
+    lang: Lang,
+) -> Result<(), Problem> {
+    let file = config::FILE;
+    let wrong = |what| Problem::Settings(vec![Mistake { line: None, what }]);
+    let current = scope::in_folder(repo, limits, file, config::LARGEST).map_err(wrong)?;
+    let start = || lang.starting_file(modules.iter().map(|module| module.name()), false);
+    let text = current.map(|text| String::from_utf8_lossy(&text).into_owned());
+    let text = text.unwrap_or_else(start);
+    let body = text.trim_start_matches(BOM);
+    let new = rewritten(body, |file| {
+        let table = file.entry(MODULES).or_insert_with(|| Item::Table(Table::new()));
+        let is_plain = table.is_table();
+        let Some(table) = table.as_table_like_mut() else { return };
+        if table.get(name).is_none() {
+            let new = match is_plain {
+                true => Item::Table(Table::new()),
+                false => Item::Value(toml_edit::InlineTable::new().into()),
+            };
+            table.insert(name, new);
+        }
+        if let Some(own) = table.get_mut(name).and_then(Item::as_table_like_mut) {
+            own.insert("from", value(from));
+            own.insert("commit", value(commit));
+            if network && own.get("network").is_none() {
+                own.insert("network", value(true));
+            }
+        }
+    })?;
+    config::parse(new.as_bytes(), modules).map_err(Problem::Settings)?;
+    let new = format!("{}{new}", &text[..text.len() - body.len()]);
+    let failed = |error: io::Error| Problem::NotChanged(file.to_string(), error.to_string());
+    put(&repo.root, file, &new).map_err(failed)
 }
 
 fn set_in_project(
@@ -282,6 +338,14 @@ fn edited(written: &str, (key, asked): (&str, &str)) -> Result<String, Problem> 
     let inside = is_module.then(|| table.get(MODULES).and_then(|table| table.get_ref().as_table()));
     let found = inside.unwrap_or(Some(table)).and_then(|table| table.get_key_value(key));
     let text = match found {
+        Some((_, old)) if is_module && old.get_ref().is_table() => rewritten(text, |file| {
+            let own = file.get_mut(MODULES).and_then(|table| table.get_mut(key));
+            let Some(own) = own.and_then(Item::as_table_like_mut) else { return };
+            match asked {
+                USUAL => _ = own.remove("level"),
+                asked => _ = own.insert("level", value(asked)),
+            }
+        })?,
         Some((name, _)) if asked == USUAL => {
             let start = name.span().start;
             let without = without_line(text, start, key, !is_module);

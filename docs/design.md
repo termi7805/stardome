@@ -32,6 +32,8 @@ stardome check --changes  reviews only what is new
 stardome explain <rule>   explains a finding
 stardome test             tries your own rules with their examples
 stardome ignore <id>      dismisses a finding, with a reason
+stardome approve <module> shows what a module of your own runs, to approve it
+stardome add user/module  brings a module from Git, with its version pinned
 ```
 
 ## Modules
@@ -166,7 +168,7 @@ STARDOME_DATA=<folder that has stardome/ inside> \
 ```
 
 ## Settings
-Profiles, modules, exceptions and [your own rules](../README.md#your-own-rules) already work; they are in the [README](../README.md#settings). Your own modules do not work yet: using them gives a clear error, and their names in the example are provisional.
+Profiles, modules, exceptions, [your own rules](../README.md#your-own-rules) and [your own modules](../README.md#your-own-modules) are in the [README](../README.md#settings).
 
 ```toml
 profile = "recommended"
@@ -223,6 +225,36 @@ They are one more module, `rules`, that only exists if the project has any. It i
 - **What it looks for is the `detail` of the finding.** A dismissal was about that, and stops counting if it changes.
 - **Only in projects.** In the default settings of a person, their findings would not be explained by anything in the repository.
 
+### How your own modules work
+What they receive and answer is in [Writing a module](modules.md). In a review, each one is one more module, so what is new, levels, exceptions and dismissals need nothing special.
+
+**What it has to resist:**
+
+| Threat | Answer |
+|---|---|
+| A project that nobody knows brings a module | Nothing runs without an approval, which is outside the project. The review is incomplete, never clean |
+| The module is malicious, and somebody approved it | It only has the files under review and its own. No home folder, variables, network, rest of the project or anything to write in that stays. It ends with everything it started |
+| An agent changes the module or its settings | The base branch counts, for the settings and for the files. When the change gets there, what was approved is no longer the same, and it asks again. Removing it or changing what it runs gives `configuration/lowered` |
+| An agent wants to approve it | Nothing in the project can. The code of `--confirm` comes from the whole content, so it does not approve something that changed in between. An agent that runs as the person, without isolation, can still do it |
+| The answer is hostile | It has limits of size, depth and number. Its rules are always under its name, its paths are looked up among the files it was given, and its text is cleaned and says who wrote it |
+| A module from Git is not what it was | The commit is pinned, and the saved files are checked against it, up to the identifier of the commit, before each use |
+
+- **Only its own files are in `/module`.** If it needs another one of the project that is not in `command` or `files`, it does not find it and fails. That is how what was approved is all it runs of the project.
+- **A program that only the system can change is approved by its place,** and not by its content: otherwise, every update would ask again. If others can write in it, its content counts too. The programs in the home folder are not used.
+- **It receives the changed files, not the project.** Ignored files, which usually hold the keys, never reach it.
+- **The limits are checked before starting.** `systemd` accepts them even where the kernel does not apply them; in that case it does not run.
+- **The last five approvals count.** With only one, somebody who changes branch would be asked every time, and would stop reading.
+- **`stardome add` does not follow redirects or use the Git settings of the person.** The place shown is the one it comes from. That leaves private modules out.
+- **The official modules do not use the format in a normal review.** Copying the files and starting programs would make it slower, and would leave it without them where there is no isolation. The format is tested with `stardome module`, which gives `stardome:traps` through it, isolated, and has to find the same.
+
+| Discarded option | Reason |
+|---|---|
+| Running it without isolation if the person accepts | It is accepted once, without thinking, and then any later change of the system would go unnoticed |
+| Asking for the approval during the review | Reviews are usually started by another program, and nobody would be there to read it |
+| Approving a name or an author | What matters is what runs, and it changes without the name changing |
+| Asking for a terminal to approve | An agent can open one, and Stardust could not show it in its own window |
+| Giving it the whole project | It is easier for some tools, but it hands over ignored files and code that nobody approved |
+
 ## How the history works
 What is kept and how it counts is in the [README](../README.md#history-and-guidelines). This is the reason for it.
 
@@ -238,7 +270,7 @@ What is kept and how it counts is in the [README](../README.md#history-and-guide
 - It reviews code that may be hostile: it does not build it, does not run it and does not trust the settings that the change brings.
 - It reads the repository with basic `git` commands, which do not run filters or diff programs, and overrides whatever its configuration could launch. Stardome reads the files itself, without following links.
 - It cleans the text that comes from the repository so that it cannot alter the terminal or change the order of what is read.
-- OSV-Scanner, the only external tool, has a pinned version and is checked to be the authentic one every time. The internet is only used by `stardome download`.
+- OSV-Scanner, the only external tool of the official modules, has a pinned version and is checked to be the authentic one every time. The internet is only used by `stardome download`, `stardome add` and your own modules that you let use it.
 - Secrets that are found are always shown masked.
 - An incomplete review counts as incomplete, not as clean.
 
@@ -255,7 +287,8 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 - Whoever can write in the data folder of Stardome can change the vulnerability data together with its written sum and date. That sum tells damage, not deceit. OSV-Scanner itself cannot be changed that way: its sum is inside Stardome.
 - Whoever can write in the data folder can also change the history, and accept guidelines. Nothing in the project can.
 - On Windows, the project configuration can make Git open a network path. This is unsolved.
-- A module of your own that you have approved is code that runs on your computer. The isolation depends on the system.
+- A module of your own that you have approved is code that runs on your computer. [What it can still do](../README.md#what-a-module-can-still-do) is in the README. The isolation depends on the system.
+- Whoever can write in the data folder can approve a module. Nothing in the project can.
 
 ## Decisions
 | Decision | Reason |
@@ -280,7 +313,7 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 | `stardome:dependencies` is not in use until the person downloads what it needs | Otherwise, every change in dependencies would leave the review incomplete for people who never asked for it. It is still said, in `pending`, so that it does not look like "no problems". Once downloaded, or if the settings ask for it, whatever is missing makes the review incomplete |
 | The first download is kept whole or not at all | If only some kinds were kept after canceling, the module would be in use and the others would leave the review incomplete |
 | A program that downloads cancels by closing the standard input | It works the same on every system, and also if that program closes or fails. Stardome has time to delete what was half done |
-| `curl` for downloads, and not a library | Only one command needs the internet. Without network code in the program, a review cannot use it by mistake |
+| `curl` for downloads, and not a library | Few commands need the internet. Without network code in the program, a review cannot use it by mistake |
 | Data that is more than 30 days old makes the review incomplete | New vulnerabilities appear every day: with old data, "nothing found" says little |
 | `stardome:defenses` and `stardome:environment` compare the whole change, not file by file | Moving code would look like removing a protection in one place and adding a weakness in another |
 | Access checks are recognised by the marks of the frameworks and by their name | Understanding what each program does is not possible without running it. A few well-known marks give few false alarms, and the README says what is left out |
