@@ -105,5 +105,10 @@ text = "Do not run a downloaded script without checking its sum, and do not add 
 
 [[guidelines]]
 id = "safe-dependencies"
-rules = ["stardome:dependencies/vulnerable-version", "stardome:dependencies/malicious-package"]
+rules = [
+    "stardome:dependencies/vulnerable-version",
+    "stardome:dependencies/malicious-package",
+    "stardome:packages/nonexistent-package",
+    "stardome:packages/similar-name",
+]
 text = "When adding or updating a dependency, choose a version without known vulnerabilities, and check that the name is exactly the intended one."

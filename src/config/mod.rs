@@ -14,6 +14,7 @@ use toml::de::{DeTable, DeValue};
 use crate::content::{Change, File, RepoPath, Side, Version};
 use crate::dismissals;
 use crate::module::{Finding, Location, Module, Severity};
+use crate::packages;
 use crate::texts::{Lang, Reason};
 use own::Own;
 use pattern::Pattern;
@@ -39,6 +40,8 @@ const MODULES: [&str; 8] = [
     "stardome:patterns",
     "stardome:packages",
 ];
+
+const ONLINE: [&str; 1] = [packages::NAME];
 
 type Modules<'a> = &'a [Arc<dyn Module>];
 
@@ -357,12 +360,18 @@ impl Settings {
 
     pub fn level(&self, module: &str) -> Action {
         let usual = match (self.profile(), module) {
+            _ if ONLINE.contains(&module) => Action::Off,
             (Profile::Basic, "stardome:secrets" | "stardome:agents") => Action::Block,
             (Profile::Basic, _) => Action::Warn,
             _ => Action::Block,
         };
         let set = self.own.modules.get(module).or(self.default.modules.get(module));
         set.copied().unwrap_or(usual)
+    }
+
+    pub fn consents(&self, module: &str) -> bool {
+        let is_on = |action: &Action| *action != Action::Off;
+        !ONLINE.contains(&module) || self.default.modules.get(module).is_some_and(is_on)
     }
 
     pub fn asks_for(&self, module: &str) -> bool {
@@ -417,6 +426,9 @@ impl Settings {
     }
 
     pub fn runs(&self, module: &str) -> bool {
+        if !self.consents(module) && !self.asks_for(module) {
+            return false;
+        }
         let wakes = |one: &Exception| one.action != Action::Off && one.concerns(module);
         self.level(module) != Action::Off || self.own.exceptions.iter().any(wakes)
     }
@@ -1032,7 +1044,8 @@ mod tests {
         }
         assert!(MODULES.iter().all(|name| renamed::name(name).is_none()));
         assert!(rules.clone().all(|rule| renamed::name(rule).is_none()));
-        let new = ["stardome:dependencies", "stardome:defenses", "stardome:environment"];
+        let new =
+            ["stardome:dependencies", "stardome:defenses", "stardome:environment", packages::NAME];
         let later = "stardome:traps/weaker-check";
         let mut old = rules.filter(|rule| !new.contains(&owner(rule)) && **rule != later);
         assert!(old.all(|rule| renamed::NAMES.iter().any(|(_, new)| new == rule)));

@@ -51,6 +51,13 @@ pub struct Package {
     pub flaws: Vec<Flaw>,
 }
 
+impl Package {
+    pub fn named(ecosystem: &str, name: &str, version: &str) -> Self {
+        let [ecosystem, name, version] = [ecosystem, name, version].map(str::to_string);
+        Self { ecosystem, name, version, only_development: false, flaws: Vec::new() }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Flaw {
     pub ids: BTreeSet<String>,

@@ -16,6 +16,7 @@ use crate::history;
 use crate::module::{Failure, Severity};
 use crate::outcome::{Outcome, Verdict};
 use crate::own::FetchTrouble;
+use crate::packages;
 use crate::secrets;
 use crate::traps::{self, Fact, Off};
 use toml_datetime::Date;
@@ -1588,7 +1589,9 @@ impl Lang {
         modules: impl Iterator<Item = &'a str>,
         is_default: bool,
     ) -> String {
-        let modules: String = modules.map(|name| format!("# \"{name}\" = \"block\"\n")).collect();
+        let level = |name: &str| if name == packages::NAME { "off" } else { "block" };
+        let modules: String =
+            modules.map(|name| format!("# \"{name}\" = \"{}\"\n", level(name))).collect();
         let [intro, profiles, ignored, levels, exceptions] = self.pick(
             [
                 "Configuración de Stardome. Vale la que hay en la rama base, no la del cambio que \
@@ -1604,7 +1607,9 @@ impl Lang {
                  # Cada persona del equipo tiene los suyos.",
                 "Cada módulo puede ir a su manera: \"block\" (bloquea), \"warn\" (avisa) u \"off\" \
                  (se apaga).\n\
-                 # Los que no estén aquí siguen el perfil.",
+                 # Los que no estén aquí siguen el perfil, menos stardome:packages: consulta \
+                 internet, y solo funciona si cada persona lo enciende en su configuración por \
+                 defecto.",
                 "Excepciones para una carpeta, una regla o las dos cosas. Si coinciden varias, \
                  manda la última.",
             ],
@@ -1621,7 +1626,9 @@ impl Lang {
                  accepted block.\n\
                  # Each person of the team has their own.",
                 "Each module can go its own way: \"block\", \"warn\" or \"off\".\n\
-                 # The ones that are not here follow the profile.",
+                 # The ones that are not here follow the profile, except stardome:packages: it \
+                 uses the internet, and only works if each person turns it on in their default \
+                 settings.",
                 "Exceptions for a folder, a rule or both. If several match, the last one wins.",
             ],
         );
@@ -3171,6 +3178,20 @@ impl Lang {
                 ["Entorno", "Cambios de riesgo en CI, Docker y programas de instalación"],
                 ["Environment", "Risky changes in CI, Docker and install scripts"],
             ),
+            "stardome:packages" => self.pick(
+                [
+                    "Paquetes nuevos",
+                    "Paquetes que no existen, muy recientes o con un nombre engañoso. Consulta \
+                     registros de internet: solo funciona si lo enciendes en tu configuración por \
+                     defecto",
+                ],
+                [
+                    "New packages",
+                    "Packages that do not exist, are very recent or have a misleading name. It \
+                     asks registries on the internet: it only works if you turn it on in your \
+                     default settings",
+                ],
+            ),
             _ => return None,
         })
     }
@@ -3228,6 +3249,15 @@ impl Lang {
             }
             "stardome:dependencies/malicious-package" => {
                 self.pick("Paquete malicioso", "Malicious package")
+            }
+            "stardome:packages/nonexistent-package" => {
+                self.pick("El paquete no existe", "Package does not exist")
+            }
+            "stardome:packages/recent-package" => {
+                self.pick("Paquete muy reciente", "Very recent package")
+            }
+            "stardome:packages/similar-name" => {
+                self.pick("Nombre casi igual", "Almost the same name")
             }
             "stardome:defenses/unverified-certificate" => {
                 self.pick("Certificado sin comprobar", "Unchecked certificate")
@@ -3320,6 +3350,52 @@ impl Lang {
                     "whoever knows the vulnerability can use it against your program.",
                     "use the version that fixes it. If there is none, check whether it affects \
                         you or look for another package.",
+                ],
+            ),
+            "stardome:packages/nonexistent-package" => self.pick(
+                [
+                    "una dependencia nueva que no está en el registro público de su lenguaje.",
+                    "puede ser un nombre inventado. Quien lo registre después decide qué código \
+                        se instala.",
+                    "comprueba el nombre en la documentación del paquete. Si es privado, indica en \
+                        el proyecto de qué registro sale.",
+                ],
+                [
+                    "a new dependency that is not in the public registry of its language.",
+                    "it may be a made-up name. Whoever registers it later decides which code is \
+                        installed.",
+                    "check the name in the documentation of the package. If it is private, say in \
+                        the project which registry it comes from.",
+                ],
+            ),
+            "stardome:packages/recent-package" => self.pick(
+                [
+                    "una dependencia nueva de la que no hay nada en su registro de hace más de 30 \
+                        días.",
+                    "casi nadie ha tenido tiempo de revisarla. Muchos paquetes son nuevos y \
+                        legítimos, pero los que imitan a otros también suelen serlo.",
+                    "mira quién la publica y si de verdad la necesitas.",
+                ],
+                [
+                    "a new dependency with nothing in its registry from more than 30 days ago.",
+                    "hardly anyone has had time to review it. Many packages are new and \
+                        legitimate, but the ones that imitate others usually are new too.",
+                    "look at who publishes it and whether you really need it.",
+                ],
+            ),
+            "stardome:packages/similar-name" => self.pick(
+                [
+                    "una dependencia nueva con un nombre casi igual al de un paquete muy conocido.",
+                    "puede ser un error al escribirlo, y hay quien publica paquetes con esos \
+                        nombres para que se instalen por equivocación.",
+                    "comprueba cuál de los dos quieres. Si es el que está, descarta el aviso.",
+                ],
+                [
+                    "a new dependency with a name almost equal to the one of a well-known package.",
+                    "it may be a typing mistake, and some people publish packages with those names \
+                        so that they are installed by mistake.",
+                    "check which of the two you want. If it is the one written, dismiss the \
+                        finding.",
                 ],
             ),
             "stardome:dependencies/malicious-package" => self.pick(

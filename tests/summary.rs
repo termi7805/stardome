@@ -103,6 +103,7 @@ fn info_tells_the_format_and_the_modules() {
         "stardome:dependencies",
         "stardome:defenses",
         "stardome:environment",
+        "stardome:packages",
     ];
     let version = env!("CARGO_PKG_VERSION");
     assert_eq!(code, 0);
