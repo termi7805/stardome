@@ -1,3 +1,4 @@
+pub mod edit;
 mod exchange;
 mod fetch;
 #[cfg(unix)]
@@ -42,9 +43,13 @@ use sandbox::{Lack, Program};
 pub use serve::serve;
 use sites::Refused;
 pub use sites::{Internet, Outside};
+pub use store::digest;
 use store::{Approval, Store};
 
 const CODE: usize = 16;
+const MOST_SHOWN: usize = 512 << 10;
+const SHOWN: [&str; 9] =
+    ["name", "state", "command", "files", "from", "commit", "in", "network", "sites"];
 
 type Modules<'a> = &'a [Arc<dyn Module>];
 
@@ -56,7 +61,13 @@ pub enum Hold {
     NoProgram(String),
     Fetch(FetchTrouble),
     New,
-    Changed(Vec<String>),
+    Changed(Moved),
+}
+
+pub struct Moved {
+    pub files: Vec<String>,
+    pub parts: Option<Vec<String>>,
+    day: u64,
 }
 
 pub struct Ready {
@@ -67,6 +78,7 @@ pub struct Ready {
     left_out: Vec<RepoPath>,
     digest: String,
     sums: BTreeMap<String, String>,
+    parts: BTreeMap<String, String>,
 }
 
 pub struct Offer<'a> {
@@ -74,7 +86,7 @@ pub struct Offer<'a> {
     pub is_in_base: bool,
     pub has_base: bool,
     pub url: Option<String>,
-    pub changed: Option<Vec<String>>,
+    pub changed: Option<Moved>,
     pub code: &'a str,
 }
 
@@ -176,18 +188,35 @@ fn get_ready(
         Source::Git { from, commit } => (&from[..], &commit[..]),
         Source::Project { .. } => ("", ""),
     };
-    let (format, count) = (FORMAT.to_string(), command.len().to_string());
+    let (format, count) = (format!("{FORMAT} with in"), command.len().to_string());
     let real = real.unwrap_or_default();
     let network = match &own.network {
         Network::None => String::new(),
         Network::Sites(sites) => format!("only {}", sites.join(" ")),
         Network::Open => "network".to_string(),
     };
-    let head = [&format[..], &own.name[..], from, commit, &network, &real, &content, &count];
-    let parts = head.into_iter().chain(command.iter().map(String::as_str)).map(str::as_bytes);
+    let mut places: Vec<_> = own.places.iter().map(|(text, _)| &text[..]).collect();
+    places.sort_unstable();
+    places.dedup();
+    let covered = places.len().to_string();
+    let mut kinds = BTreeMap::new();
+    let mut note = |kind: &str, texts: &[&str]| {
+        let sum = store::digest(texts.iter().map(|text| text.as_bytes()));
+        kinds.insert(kind.to_string(), sum);
+    };
+    let words: Vec<_> = command.iter().map(String::as_str).collect();
+    note("source", &[from, commit]);
+    note("command", &words);
+    note("program", &[&real, &content]);
+    note("network", &[&network]);
+    note("in", &places);
+    let head = [&format[..], &own.name[..], from, commit, &network, &real, &content, &covered];
+    let head = head.into_iter().chain(places).chain([&count[..]]);
+    let parts = head.chain(command.iter().map(String::as_str)).map(str::as_bytes);
     let parts = parts.chain(pieces.iter().flat_map(|(path, bytes)| [path.as_bytes(), bytes]));
     let digest = store::digest(parts);
-    Ok(Ready { own: own.clone(), program, command, pieces, left_out, digest, sums })
+    let own = own.clone();
+    Ok(Ready { own, program, command, pieces, left_out, digest, sums, parts: kinds })
 }
 
 fn approved(ready: &Ready, list: Option<&Vec<Approval>>) -> Result<u64, Hold> {
@@ -201,7 +230,12 @@ fn approved(ready: &Ready, list: Option<&Vec<Approval>>) -> Result<u64, Hold> {
         names.filter(|name| last.pieces.get(*name) != ready.sums.get(*name)).cloned().collect();
     changed.sort();
     changed.dedup();
-    Err(Hold::Changed(changed))
+    let parts = last.parts.as_ref().map(|old| {
+        let is_other = |name: &&String| old.get(*name) != ready.parts.get(*name);
+        let parts = ready.parts.keys().filter(is_other).cloned();
+        parts.chain((!changed.is_empty()).then(|| "files".to_string())).collect()
+    });
+    Err(Hold::Changed(Moved { files: changed, parts, day: last.day }))
 }
 
 pub fn with_own(
@@ -347,12 +381,35 @@ impl Known {
 }
 
 fn listed(own: &Own, is_in_base: bool, state: &Result<u64, Hold>, lang: Lang) -> Value {
+    let cleaned = |words: &[String]| words.iter().map(|word| clean::text(word)).collect::<Vec<_>>();
+    let (command, files, from, commit) = match &own.source {
+        Source::Project { command, files } => {
+            let files: Vec<_> = files.iter().map(|(text, _)| text.clone()).collect();
+            (Some(cleaned(command)), cleaned(&files), None, None)
+        }
+        Source::Git { from, commit } => (None, Vec::new(), Some(from), Some(commit)),
+    };
+    let moved = match state {
+        Err(Hold::Changed(moved)) => Some(moved),
+        _ => None,
+    };
+    let last = state.as_ref().ok().or(moved.map(|moved| &moved.day));
     json!({
         "name": own.name,
         "state": state.as_ref().map_or_else(Hold::word, |_| "approved"),
         "since": state.as_ref().ok().map(|day| history::date(*day)),
         "inBase": is_in_base,
         "text": state.as_ref().err().map(|hold| lang.held(&own.name, hold)),
+        "command": command,
+        "files": files,
+        "from": from,
+        "commit": commit,
+        "in": own.places.iter().map(|(text, _)| clean::text(text)).collect::<Vec<_>>(),
+        "network": own.network != Network::None,
+        "sites": own.network.sites(),
+        "lastApproval": last.map(|day| history::date(*day)),
+        "changed": moved.map(|moved| &moved.files),
+        "changedParts": moved.and_then(|moved| moved.parts.as_ref()),
     })
 }
 
@@ -367,10 +424,11 @@ pub fn states(
     let mut told: Vec<Value> = Vec::new();
     for (own, is_in_base) in all {
         let state = known.state(own, is_in_base, limits).1;
-        let new = listed(own, is_in_base, &state, lang);
-        let twin =
-            told.iter().any(|one| one["name"] == new["name"] && one["state"] == new["state"]);
-        if !twin {
+        let mut new = listed(own, is_in_base, &state, lang);
+        let there = known.folder.as_ref().map(|layer| layer.own().contains(own));
+        new["inFolder"] = there.unwrap_or(false).into();
+        let same = |one: &Value| SHOWN.iter().all(|key| one[key] == new[key]);
+        if !told.iter().any(same) {
             told.push(new);
         }
     }
@@ -386,7 +444,18 @@ pub fn list(
 ) -> Result<String, Problem> {
     let states = states(folder, modules, limits, lang)?;
     Ok(match json {
-        true => format!("{}\n", json!({"format": FORMAT, "modules": states})),
+        true => {
+            let repo = Repo::find(folder, limits.git)?;
+            let kept = scope::kept(&repo, limits, config::FILE, config::LARGEST)?;
+            let text = kept.folder.as_ref().ok().and_then(|text| text.as_deref());
+            let told = json!({
+                "format": FORMAT,
+                "base": kept.base(),
+                "stamp": crate::edit::stamp(text),
+                "modules": states,
+            });
+            format!("{told}\n")
+        }
         false => lang.own_modules(&states),
     })
 }
@@ -395,14 +464,27 @@ fn url(limits: &Limits, from: &str) -> String {
     format!("{}/{from}", limits.origin)
 }
 
+fn refuse_agents(limits: &Limits) -> Result<(), Problem> {
+    if limits.is_agent { Err(Problem::Agent) } else { Ok(()) }
+}
+
+pub enum Step {
+    Show,
+    Read { file: String, code: String },
+    Confirm(String),
+}
+
 pub fn approve(
-    (name, code): (&str, Option<&str>),
+    (name, step): (&str, &Step),
     json: bool,
     folder: &Path,
     modules: Modules,
     limits: &Limits,
     lang: Lang,
 ) -> Result<String, Problem> {
+    if matches!(step, Step::Confirm(_)) {
+        refuse_agents(limits)?;
+    }
     let known = Known::read(folder, modules, limits)?;
     let all: Vec<_> = known.all().into_iter().filter(|(own, _)| own.name == name).collect();
     if all.is_empty() {
@@ -427,7 +509,7 @@ pub fn approve(
     };
     let new_code = &ready.digest[..CODE];
     let changed = match hold {
-        Hold::Changed(names) => Some(names),
+        Hold::Changed(moved) => Some(moved),
         _ => None,
     };
     let from = match &ready.own.source {
@@ -436,11 +518,15 @@ pub fn approve(
     };
     let has_base = known.tip.is_some();
     let offer = Offer { ready: &ready, is_in_base, has_base, url: from, changed, code: new_code };
-    let Some(code) = code else {
-        return Ok(match json {
-            true => format!("{}\n", offered(&offer, lang)),
-            false => lang.offered(&offer),
-        });
+    let code = match step {
+        Step::Show => {
+            return Ok(match json {
+                true => format!("{}\n", offered(&offer, lang)),
+                false => lang.offered(&offer),
+            });
+        }
+        Step::Read { file, code } if code == new_code => return piece(&ready, file, json),
+        Step::Read { code, .. } | Step::Confirm(code) => code,
     };
     if code != new_code {
         return Err(Problem::OldApproval(name.to_string()));
@@ -449,6 +535,7 @@ pub fn approve(
         digest: ready.digest.clone(),
         day: history::today(),
         pieces: ready.sums.clone(),
+        parts: Some(ready.parts.clone()),
     };
     let failed = |error: io::Error| Problem::NotApproved(error.to_string());
     known.store.as_ref().map_or(Ok(()), |store| store.approve(name, approval)).map_err(failed)?;
@@ -460,6 +547,32 @@ pub fn approve(
         }
         false => format!("{text}\n"),
     })
+}
+
+fn piece(ready: &Ready, file: &str, json: bool) -> Result<String, Problem> {
+    let mut found = ready.pieces.iter().filter(|(path, _)| path.shown() == file);
+    let (Some((path, bytes)), None) = (found.next(), found.next()) else {
+        return Err(Problem::NoPiece(file.to_string()));
+    };
+    let mut end = bytes.len().min(MOST_SHOWN);
+    while end < bytes.len() && end > 0 && bytes[end] & 0xc0 == 0x80 {
+        end -= 1;
+    }
+    let text = str::from_utf8(&bytes[..end]).ok().filter(|text| !text.contains('\0'));
+    if !json {
+        let lines = text.map(|text| text.lines().map(clean::line).collect::<String>());
+        return lines.ok_or_else(|| Problem::NotText(file.to_string()));
+    }
+    let told = json!({
+        "format": FORMAT,
+        "path": path.shown(),
+        "size": bytes.len(),
+        "sha256": ready.sums.get(&path.shown()),
+        "binary": text.is_none(),
+        "cut": end < bytes.len(),
+        "content": text,
+    });
+    Ok(format!("{told}\n"))
 }
 
 fn offered(offer: &Offer, lang: Lang) -> Value {
@@ -483,7 +596,9 @@ fn offered(offer: &Offer, lang: Lang) -> Value {
         "program": ready.program.as_ref().map(|one| clean::text(&one.real.display().to_string())),
         "files": files.collect::<Vec<_>>(),
         "leftOut": ready.left_out.iter().map(RepoPath::shown).collect::<Vec<_>>(),
-        "changed": changed,
+        "changed": changed.as_ref().map(|moved| &moved.files),
+        "changedParts": changed.as_ref().and_then(|moved| moved.parts.as_ref()),
+        "lastApproval": changed.as_ref().map(|moved| history::date(moved.day)),
         "network": ready.own.network != Network::None,
         "sites": ready.own.network.sites(),
         "in": ready.own.places.iter().map(|(text, _)| clean::text(text)).collect::<Vec<_>>(),
@@ -493,22 +608,42 @@ fn offered(offer: &Offer, lang: Lang) -> Value {
     })
 }
 
-pub fn revoke(name: &str, folder: &Path, limits: &Limits, lang: Lang) -> Result<String, Problem> {
+pub fn revoke(
+    name: &str,
+    json: bool,
+    folder: &Path,
+    limits: &Limits,
+    lang: Lang,
+) -> Result<String, Problem> {
+    refuse_agents(limits)?;
     let repo = Repo::find(folder, limits.git)?;
     let store =
         open(&repo, limits)?.ok_or_else(|| Problem::Held(lang.held(name, &Hold::NoPlace)))?;
     let had = store.revoke(name).map_err(|error| Problem::NotApproved(error.to_string()))?;
-    had.then(|| lang.revoked(name)).ok_or_else(|| Problem::NothingApproved(name.to_string()))
+    if !had {
+        return Err(Problem::NothingApproved(name.to_string()));
+    }
+    let told = json!({"state": "revoked", "name": name});
+    Ok(answered(json, told, lang.revoked(name)))
+}
+
+fn answered(json: bool, mut told: Value, text: String) -> String {
+    if !json {
+        return text;
+    }
+    (told["format"], told["text"]) = (FORMAT.into(), text.trim_end().into());
+    format!("{told}\n")
 }
 
 pub fn add(
-    asked: Option<&str>,
-    commit: Option<&str>,
+    (asked, commit): (Option<&str>, Option<&str>),
+    json: bool,
     folder: &Path,
     modules: Modules,
     limits: &Limits,
     lang: Lang,
 ) -> Result<String, Problem> {
+    refuse_agents(limits)?;
     let known = Known::read(folder, modules, limits)?;
     let no_place = || Problem::Held(lang.no_place().to_string());
     let place = known.store.as_ref().ok_or_else(no_place)?.fetched();
@@ -522,7 +657,8 @@ pub fn add(
             fetch::bring(&place, &url(limits, from), Some(commit), &known.repo, limits.git)?;
             brought.push(own.name.clone());
         }
-        return Ok(lang.brought(&brought));
+        let told = json!({"state": "brought", "names": brought});
+        return Ok(answered(json, told, lang.brought(&brought)));
     };
     let name = name_of(from).filter(|_| is_origin(from));
     let name = name.ok_or_else(|| Problem::WrongOrigin(from.to_string()))?;
@@ -539,7 +675,8 @@ pub fn add(
     let commit = fetch::bring(&place, &url, commit, &known.repo, limits.git)?;
     let network = fetch::load(&place, &commit).map(|found| found.network).unwrap_or_default();
     manage::pin((&name, from, &commit, &network), &known.repo, modules, limits, lang)?;
-    Ok(lang.added(&name, &url, &commit))
+    let told = json!({"state": "added", "name": name, "from": url, "commit": commit});
+    Ok(answered(json, told, lang.added(&name, &url, &commit)))
 }
 
 pub fn place() -> Option<PathBuf> {

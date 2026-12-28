@@ -43,7 +43,7 @@ const MODULES: [&str; 8] = [
 
 const ONLINE: [&str; 1] = [packages::NAME];
 
-type Modules<'a> = &'a [Arc<dyn Module>];
+pub type Modules<'a> = &'a [Arc<dyn Module>];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Profile {
@@ -263,6 +263,19 @@ impl Layer {
 
     pub fn own(&self) -> &[Own] {
         &self.own
+    }
+
+    pub fn without_rules(&self, ids: &[String]) -> Self {
+        let mut other = self.clone();
+        other.rules.retain(|rule| !ids.contains(&rule.id));
+        other
+    }
+
+    pub fn without_module(&self, name: &str) -> Self {
+        let mut other = self.clone();
+        other.own.retain(|own| own.name != name);
+        other.modules.remove(name);
+        other
     }
 
     fn sets(&self, setting: &str) -> bool {

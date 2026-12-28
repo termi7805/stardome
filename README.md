@@ -109,6 +109,10 @@ stardome check --changes --format summary --earlier <file>
 stardome init                           creates the settings, stardome.toml
 stardome explain <rule>                 explains a finding
 stardome test                           tries your own rules with their examples
+stardome rules                          shows your own rules and where they stand
+stardome rules put [id]                 saves a rule that comes in the input, in JSON
+stardome rules try                      tries it without saving it
+stardome rules remove <id>              removes one
 stardome info                           shows the version and the modules, in JSON
 stardome ignore <id> --reason <text>    dismisses a finding, with the reason
 stardome restore <fingerprint>          removes a dismissal
@@ -124,6 +128,9 @@ stardome history [on|off|delete]        shows, turns on or off, or deletes the h
 stardome guidelines                     suggests guidelines for the failures that repeat
 stardome approve [module]               shows your own modules, or what one runs and how to approve it
 stardome revoke <module>                withdraws an approval
+stardome modules                        shows your own modules
+stardome modules put [module]           saves a module that comes in the input, in JSON
+stardome modules remove <module>        removes one from stardome.toml
 stardome add [user/module]              brings a module from Git, with its version pinned
 stardome module <module>                an official module in the format of your own modules
 stardome licenses                       shows the notices of what it includes from others
@@ -226,6 +233,26 @@ With `--default`, both work on your [default settings](#default-settings) from a
 If the project has [its own rules](#your-own-rules), `modules` has one more, `rules`, that is set like the others. `ownRules` in `stardome info` says that this version knows about them.
 
 If it has [its own modules](#your-own-modules), they are in `modules` like the others, and `ownModules` says the `state` of each one: `approved`, `pending`, `changed`, `missing` (it has to be brought from Git) or `unusable`, with a `text` that explains it. `inBase` says whether it is about the version in the base branch or the one in the folder. In the short result, `approvals` has the names of those that wait for an approval. `stardome approve <module> --format json` gives everything to show the person, with a `code`; `--confirm <code>` approves exactly that. In it, `network` is `true` if the module has any network, and `sites` is its list of sites, or `null` if there is none: with `network` in `true`, that means the whole internet. `ownModules` in `stardome info` says that this version has them.
+
+**To create and change them,** there are orders that edit `stardome.toml` and keep its comments, its order and everything else. `ownEditing` in `stardome info` says that this version has them. With `--format json`, each one answers with one line.
+
+| Order | What it does |
+|---|---|
+| `stardome rules` | The `rules` with their settings, a `state` and a `trial` with their examples. `state` is `applied`, `pending` (not in the base branch yet), `changed` (it is there in another way) or `removed` (it is still there). `quiet` and `loud` are the numbers of the examples in `bad` and `good` that fail |
+| `stardome rules put [id]` | Saves the rule of the input, with the names of [its settings](#your-own-rules). Without `id` it is a new one, and its name comes from the message if it has none. What is not sent is removed |
+| `stardome rules try` | Tries the rule of the input and saves nothing. `mistakes` says what is wrong with it, `trial` whether it reports each example, and `project` where it matches now. With `"when": "removed"`, where the text is now. It takes 10 seconds at most, and `slow` says that there was no time for everything |
+| `stardome modules` | The same list as `stardome approve` |
+| `stardome modules put [module]` | Saves `name`, `command`, `files`, `in` and `network`. In one from Git, only `in` and `network` |
+| `stardome rules remove`, `stardome modules remove` | Remove one, with the comment above it. An approval stays: `stardome revoke` withdraws it |
+
+- **None of them runs or approves anything.** As with any change in the settings, they count once they reach the base branch, and [the review reports them](#which-settings-are-used).
+- **They leave the file alone** if it has mistakes, if it would end up with them, or if it is a link. The lists give a `stamp` of the file: with `--expect <stamp>`, it is not touched if it is no longer the same.
+- **The input** is an object of at most 64 KiB.
+- **The texts of a rule and the `content` of a file come as they are written,** so that they can be edited and checked. Clean them before showing them.
+
+In the list of modules, each one says its `command`, `files`, `in`, `network` and `sites`, or `from` and `commit`. `lastApproval` is the day it was last approved, `changed` the files that changed since then, and `changedParts` what else: `source`, `command`, `program`, `network`, `in` or `files`. It is `null` if it is not known. `inFolder` says whether `stardome.toml` has it now.
+
+To show the code before approving it, `stardome approve <module> --show <file> --code <code>` gives one of the `files` of the offer, as it is approved. If something changed, it fails and has to be looked at again from the start. `binary` says that it is not text, and `cut` that only the first 512 KiB are there.
 
 **To know what a fix has solved,** save the result and give it to the next review of the same change, with the same `--base`: `stardome check --changes --base <ref> --format summary --earlier <file>`. `earlierResult` in `stardome info` says that this version knows how. The result then says more:
 
@@ -415,6 +442,8 @@ Right: 1. Failing: 0. Without examples: 0.
 
 The rule must report every text in `bad` and none in `good`. With `removed`, `bad` is a text that must not go away; with `missing`, a file that lacks what it needs. It ends with code 1 if a rule fails, and 2 if the file has a mistake. It does not look at `in`.
 
+[`stardome rules try`](#using-it-from-another-program) tries one that is not saved, and says where it matches in the project.
+
 ### What your own rules miss
 - They look for text and do not understand code: a comment counts too. With `removed`, a line that is commented out still has the text if the pattern allows it.
 - With `removed`, an identical line added in another file of the change counts as the same one moved.
@@ -475,7 +504,8 @@ To approve exactly this:
   stardome approve company:review --confirm 3f0c9a…
 ```
 
-- **You approve that exact content:** the command, the program, each of its files, the pinned version and the network, with its list of sites. If anything changes, it stops running and asks again, saying which files changed. The last five versions you approved keep working, so that going back or another branch does not ask again. `stardome revoke` withdraws them all.
+- **You approve that exact content:** the command, the program, each of its files, the pinned version, what it reads and the network, with its list of sites. If anything changes, it stops running and asks again, saying what changed. The last five versions you approved keep working, so that going back or another branch does not ask again. `stardome revoke` withdraws them all.
+- **An agent is told no, if it says that it is one.** A program that starts agents can set `STARDOME_AGENT=1` for them, and then `approve --confirm`, `revoke` and `add` refuse. It is a brake and not a guarantee: [an agent can get around it](#what-a-module-can-still-do).
 - **It is saved outside the project,** in the data folder of Stardome, and for this project only. Nothing in a repository can approve a module.
 - **The version of the base branch runs,** also its files. A change cannot touch the module that reviews it.
 
@@ -504,7 +534,7 @@ What it answers is not trusted: its text is cleaned and always says which module
 - **There is no way to know everything a command runs.** It can use any program installed in the system, which is not part of the approval, and take as code the files it reviews, such as the settings of a linter. If it does, the change under review could change its answer, but not leave the isolation.
 - **With `network = true`, it can send away the code it receives,** and run what it downloads.
 - **With a list of sites, it can still send it to them.** Whoever is behind those names receives what the module sends. The name is checked at the start of each connection, but the rest is encrypted and Stardome does not open it: if the same server or network of servers also has sites of others, the module could reach them through it. A site that lets anyone upload or publish something, such as a code host, is a way out too. Choose names that only serve what you expect.
-- **Whoever can write in your data folder can approve.** So can an agent that runs as you, without isolation, if it uses `stardome approve`. The day it is approved, each review says so.
+- **Whoever can write in your data folder can approve.** So can an agent that runs as you, without isolation, if it uses `stardome approve`, also with `STARDOME_AGENT`: it only has to remove it. The day it is approved, each review says so.
 - The isolation depends on the kernel of the system.
 
 ## Dismissals

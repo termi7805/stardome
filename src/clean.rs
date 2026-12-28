@@ -31,6 +31,20 @@ pub fn bytes(source: &[u8]) -> String {
     clean
 }
 
+pub fn line(source: &str) -> String {
+    let mut clean = String::new();
+    for character in source.chars() {
+        match character {
+            '\t' => clean.push(character),
+            character if deceives(character) => {
+                let _ = write!(clean, "\\u{{{:x}}}", character as u32);
+            }
+            character => clean.push(character),
+        }
+    }
+    clean + "\n"
+}
+
 pub fn path(source: &[u8]) -> String {
     let mut clean = String::new();
     for piece in source.split_inclusive(|byte| matches!(byte, b'\n' | b'\r' | b'\t')) {

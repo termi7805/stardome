@@ -97,6 +97,17 @@ pub enum Problem {
     WrongOrigin(String),
     WrongCommit(String),
     NameTaken(String),
+    Stale,
+    WouldBreak(Vec<Mistake>),
+    WrongRule(Vec<Mistake>),
+    UnknownOwnRule { asked: String, known: Vec<String> },
+    OwnModule(crate::config::own::Flaw),
+    Input(String),
+    LargeInput(u64),
+    NoInput,
+    Agent,
+    NoPiece(String),
+    NotText(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -138,6 +149,8 @@ Uso:
   stardome init                           crea la configuración, stardome.toml
   stardome explain <regla>                explica un aviso
   stardome test                           prueba tus reglas propias con sus ejemplos
+  stardome rules                          enseña tus reglas propias; con put, remove o try,
+                                          guarda, quita o prueba una
   stardome info                           muestra la versión y los módulos, en JSON
   stardome download [ecosistema…]         descarga lo necesario para revisar dependencias
   stardome download --remove              borra todo lo que se descargó
@@ -154,6 +167,8 @@ Uso:
                                           accept, reject o remove, decide sobre una
   stardome approve [módulo]               enseña los módulos propios, o qué ejecuta uno y
                                           cómo aprobarlo
+  stardome modules                        enseña los módulos propios; con put o remove, guarda
+                                          o quita uno, sin ejecutarlo
   stardome revoke <módulo>                retira la aprobación de un módulo propio
   stardome add [usuario/módulo]           trae un módulo de Git y fija su versión, sin
                                           ejecutarlo; sin nombre, los que falten
@@ -162,8 +177,10 @@ Uso:
 
 Opciones:
   --format <formato>      text (si no se indica), sarif o summary (JSON breve);
-                          en download y approve, text o json
+                          en download, rules, modules, approve, revoke y add, text o json
   --confirm <código>      en approve, aprueba justo lo que se enseñó con ese código
+  --show <archivo>        en approve, enseña un archivo del módulo; con --code <código>
+  --expect <sello>        en rules y modules, no cambia el archivo si ya no es el que era
   --commit <commit>       en add, elige el commit en vez del último
   --earlier <archivo>     con --changes y --format summary, compara con un resultado
                           anterior: qué ya no sale y qué es nuevo
@@ -191,6 +208,8 @@ Usage:
   stardome init                           creates the settings, stardome.toml
   stardome explain <rule>                 explains a finding
   stardome test                           tries your own rules with their examples
+  stardome rules                          shows your own rules; with put, remove or try, it
+                                          saves, removes or tries one
   stardome info                           shows the version and the modules, in JSON
   stardome download [ecosystem…]          downloads what is needed to review dependencies
   stardome download --remove              deletes everything that was downloaded
@@ -207,6 +226,8 @@ Usage:
                                           accept, reject or remove, decides about one
   stardome approve [module]               shows your own modules, or what one runs and how
                                           to approve it
+  stardome modules                        shows your own modules; with put or remove, it saves
+                                          or removes one, without running it
   stardome revoke <module>                withdraws the approval of a module of your own
   stardome add [user/module]              brings a module from Git and pins its version,
                                           without running it; without a name, the missing ones
@@ -215,8 +236,10 @@ Usage:
 
 Options:
   --format <format>       text (by default), sarif or summary (short JSON);
-                          in download and approve, text or json
+                          in download, rules, modules, approve, revoke and add, text or json
   --confirm <code>        in approve, approves exactly what was shown with that code
+  --show <file>           in approve, shows a file of the module; with --code <code>
+  --expect <stamp>        in rules and modules, leaves the file if it is no longer the same
   --commit <commit>       in add, chooses the commit instead of the latest
   --earlier <file>        with --changes and --format summary, compares with an earlier
                           result: what is gone and what is new
@@ -730,6 +753,75 @@ impl Lang {
                     format!("«{text}» no es un commit entero, de 40 cifras."),
                     format!("\"{text}\" is not a whole commit, with 40 digits."),
                 )
+            }
+            Problem::Stale => self
+                .pick(
+                    "stardome.toml ha cambiado desde que se leyó, y no se ha tocado. Vuelve a \
+                    leerlo.",
+                    "stardome.toml changed since it was read, and it was not touched. Read it \
+                    again.",
+                )
+                .to_string(),
+            Problem::WouldBreak(mistakes) => {
+                let list = self.bare(mistakes).join("\n  ");
+                self.pick(
+                    format!("no se ha cambiado: el archivo quedaría con errores.\n  {list}"),
+                    format!("it was not changed: the file would have mistakes.\n  {list}"),
+                )
+            }
+            Problem::WrongRule(mistakes) => {
+                let list = self.bare(mistakes).join("\n  ");
+                self.pick(
+                    format!("la regla no vale.\n  {list}"),
+                    format!("the rule is not valid.\n  {list}"),
+                )
+            }
+            Problem::UnknownOwnRule { asked, known } => {
+                let (asked, known) = (clean::text(asked), known.join("\n  "));
+                self.pick(
+                    format!("no hay ninguna regla propia «{asked}». Las que hay son:\n  {known}"),
+                    format!("there is no rule of yours \"{asked}\". There are:\n  {known}"),
+                )
+            }
+            Problem::OwnModule(flaw) => self.wrong_own_module(flaw),
+            Problem::Input(detail) => {
+                let detail = clean::text(detail);
+                self.pick(
+                    format!("no se entiende lo que ha llegado por la entrada: {detail}"),
+                    format!("what came in the input is not understood: {detail}"),
+                )
+            }
+            Problem::LargeInput(most) => {
+                let most = size(*most);
+                self.pick(
+                    format!("por la entrada han llegado más de {most}"),
+                    format!("more than {most} came in the input"),
+                )
+            }
+            Problem::NoInput => self
+                .pick(
+                    "falta lo que hay que guardar o probar, en JSON, por la entrada",
+                    "what to save or try has to come in the input, in JSON",
+                )
+                .to_string(),
+            Problem::Agent => self
+                .pick(
+                    "esto lo decide una persona, y la orden viene de un agente. Hazlo desde tu \
+                    terminal o desde los ajustes de tu programa.",
+                    "a person decides this, and the order comes from an agent. Do it from your \
+                    terminal or from the settings of your program.",
+                )
+                .to_string(),
+            Problem::NoPiece(file) => {
+                let file = clean::text(file);
+                self.pick(
+                    format!("«{file}» no es uno de sus archivos"),
+                    format!("\"{file}\" is not one of its files"),
+                )
+            }
+            Problem::NotText(file) => {
+                let file = clean::text(file);
+                self.pick(format!("{file} no es texto"), format!("{file} is not text"))
             }
             Problem::NameTaken(name) => self.pick(
                 format!("stardome.toml ya tiene otro módulo {name}. Quítalo antes."),
@@ -3099,6 +3191,15 @@ impl Lang {
 
     pub(crate) fn mistakes(self, file: &str, mistakes: &[Mistake]) -> Vec<String> {
         mistakes.iter().take(MENTIONED).map(|one| self.mistake(file, one)).collect()
+    }
+
+    pub(crate) fn bare(self, mistakes: &[Mistake]) -> Vec<String> {
+        let start = format!("{}: ", config::FILE);
+        let one = |one: &Mistake| {
+            let text = self.mistake(config::FILE, &Mistake { line: None, what: one.what.clone() });
+            text.strip_prefix(&start).map(str::to_string).unwrap_or(text)
+        };
+        mistakes.iter().take(MENTIONED).map(one).collect()
     }
 
     fn set_to(self, key: &str, value: Option<&str>) -> String {

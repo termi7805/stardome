@@ -577,14 +577,25 @@ impl Lang {
         };
         tell(self.pick("Sus archivos", "Its files"), files);
         if let Some(changed) = changed {
-            let list = match changed.is_empty() {
-                true => self
+            let part = |part: &String| match &part[..] {
+                "source" => self.pick("la versión de Git", "the version in Git"),
+                "command" => self.pick("la orden", "the command"),
+                "program" => self.pick("el programa", "the program"),
+                "network" => self.pick("la red", "the network"),
+                "in" => self.pick("lo que lee", "what it reads"),
+                _ => self.pick("sus archivos", "its files"),
+            };
+            let parts = changed.parts.iter().flatten().map(part).collect::<Vec<_>>().join(", ");
+            let list = match (changed.files.is_empty(), parts.is_empty()) {
+                (true, true) => self
                     .pick(
-                        "la orden, el programa o los permisos",
-                        "the command, program or permissions",
+                        "se aprobó con una versión anterior de Stardome, que no apuntaba todo",
+                        "it was approved with an earlier Stardome, which did not note everything",
                     )
                     .to_string(),
-                false => self.some(changed),
+                (true, false) => parts,
+                (false, true) => self.some(&changed.files),
+                (false, false) => format!("{parts} ({})", self.some(&changed.files)),
             };
             tell(self.pick("Qué ha cambiado", "What changed"), list);
         }

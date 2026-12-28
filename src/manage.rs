@@ -17,7 +17,7 @@ use crate::dependencies::{self, ECOSYSTEMS};
 use crate::dismissals::{self, Entry};
 use crate::git::{self, Repo};
 use crate::module::Module;
-use crate::scope::{self, Kept};
+use crate::scope;
 use crate::texts::{Lang, Problem};
 use crate::{Console, Limits, clean, own, programs};
 
@@ -63,7 +63,7 @@ pub fn settings(
         "scope": "project",
         "file": config::FILE,
         "exists": !matches!(kept.folder, Ok(None)),
-        "base": base(&kept),
+        "base": kept.base(),
         "applied": kept.same,
         "mistakes": lang.mistakes(config::FILE, &mistakes),
         "default": {
@@ -589,11 +589,4 @@ pub fn restore(
     let current = scope::in_folder(&repo, limits, dismissals::FILE, dismissals::LARGEST);
     let removed = dismissals::remove(&repo.root, current, finding, file)?;
     Ok(lang.restored(&removed))
-}
-
-fn base(kept: &Kept) -> Option<String> {
-    match &kept.source {
-        Source::Base(name) => Some(clean::text(name)),
-        Source::Folder | Source::NoCommits => None,
-    }
 }

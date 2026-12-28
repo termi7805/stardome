@@ -1,3 +1,4 @@
+pub mod manage;
 mod texts;
 mod trial;
 

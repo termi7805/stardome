@@ -6,6 +6,7 @@ mod defenses;
 mod dependencies;
 mod dismissals;
 mod earlier;
+mod edit;
 mod environment;
 mod findings;
 mod git;
@@ -68,8 +69,10 @@ pub fn modules(lang: Lang) -> Vec<Arc<dyn Module>> {
     ]
 }
 
+pub const AGENT: &str = "STARDOME_AGENT";
 pub const COULD_NOT_START: u8 = 2;
 
+#[derive(Clone)]
 pub struct Limits {
     pub file: u64,
     pub total: u64,
@@ -82,6 +85,7 @@ pub struct Limits {
     pub way: Way,
     pub origin: String,
     pub registries: Option<Registries>,
+    pub is_agent: bool,
 }
 
 impl Default for Limits {
@@ -98,6 +102,7 @@ impl Default for Limits {
             way: Way { program: None, outside: Arc::new(Internet) },
             origin: "https://github.com".to_string(),
             registries: None,
+            is_agent: false,
         }
     }
 }
@@ -127,10 +132,19 @@ enum Order {
     Restore { finding: String, file: Option<String> },
     History(history::Order),
     Guidelines { step: Step, json: bool },
-    Add { from: Option<String>, commit: Option<String> },
-    Approve { name: Option<String>, code: Option<String>, json: bool },
-    Revoke(String),
+    Rules { step: Edit, expected: Option<String>, json: bool },
+    Modules { step: Edit, expected: Option<String>, json: bool },
+    Add { from: Option<String>, commit: Option<String>, json: bool },
+    Approve { name: Option<String>, step: own::Step, json: bool },
+    Revoke { name: String, json: bool },
     Serve(String),
+}
+
+enum Edit {
+    List,
+    Put(Option<String>),
+    Remove(String),
+    Try,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -230,16 +244,49 @@ fn execute(
         Order::Guidelines { step, json } => {
             (history::guidelines(&step, json, folder, limits, console.lang)?, 0)
         }
-        Order::Add { from, commit } => {
-            let (from, commit) = (from.as_deref(), commit.as_deref());
-            (own::add(from, commit, folder, modules, limits, console.lang)?, 0)
+        Order::Rules { step, expected, json } => {
+            let (expected, lang) = (expected.as_deref(), console.lang);
+            let text = match &step {
+                Edit::List => rules::manage::list(json, folder, modules, limits, lang)?,
+                Edit::Put(id) => {
+                    let (asked, given) = ((id.as_deref(), expected), edit::input()?);
+                    rules::manage::save(asked, given, json, folder, modules, limits, lang)?
+                }
+                Edit::Remove(id) => {
+                    rules::manage::remove((id, expected), json, folder, modules, limits, lang)?
+                }
+                Edit::Try => {
+                    rules::manage::attempt(edit::input()?, json, folder, modules, limits, lang)?
+                }
+            };
+            (text, 0)
         }
-        Order::Approve { name: Some(name), code, json } => {
-            let asked = (&name[..], code.as_deref());
+        Order::Modules { step, expected, json } => {
+            let (expected, lang) = (expected.as_deref(), console.lang);
+            let text = match &step {
+                Edit::List | Edit::Try => own::list(json, folder, modules, limits, lang)?,
+                Edit::Put(name) => {
+                    let (asked, given) = ((name.as_deref(), expected), edit::input()?);
+                    own::edit::save(asked, given, json, folder, modules, limits, lang)?
+                }
+                Edit::Remove(name) => {
+                    own::edit::remove((name, expected), json, folder, modules, limits, lang)?
+                }
+            };
+            (text, 0)
+        }
+        Order::Add { from, commit, json } => {
+            let asked = (from.as_deref(), commit.as_deref());
+            (own::add(asked, json, folder, modules, limits, console.lang)?, 0)
+        }
+        Order::Approve { name: Some(name), step, json } => {
+            let asked = (&name[..], &step);
             (own::approve(asked, json, folder, modules, limits, console.lang)?, 0)
         }
         Order::Approve { json, .. } => (own::list(json, folder, modules, limits, console.lang)?, 0),
-        Order::Revoke(name) => (own::revoke(&name, folder, limits, console.lang)?, 0),
+        Order::Revoke { name, json } => {
+            (own::revoke(&name, json, folder, limits, console.lang)?, 0)
+        }
         Order::Serve(name) => (own::serve(&name, modules, limits, io::stdin().lock())?, 0),
         Order::Explain(rule) => (explain(&rule, folder, modules, limits, console.lang)?, 0),
         Order::Test => try_rules(folder, modules, limits, console.lang)?,
@@ -346,6 +393,7 @@ fn info(modules: &[Arc<dyn Module>]) -> String {
         "defaultSettings": true,
         "ownRules": true,
         "ownModules": true,
+        "ownEditing": 1,
         "moduleFormat": own::FORMAT,
         "earlierResult": true,
         "historyFormat": history::FORMAT,
@@ -439,6 +487,8 @@ enum Word {
     Download,
     History,
     Guidelines,
+    Rules,
+    Modules,
     Add,
     Approve,
     Revoke,
@@ -459,6 +509,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
     let (mut rest, mut files, mut all) = (Vec::new(), Vec::new(), false);
     let (mut project, mut code) = (None, None);
     let (mut earlier, mut commit) = (None, None);
+    let (mut shown, mut seen, mut expected) = (None, None, None);
     let text = |parser: &mut lexopt::Parser| {
         let value = parser.value().map_err(usage)?;
         Ok::<_, Problem>(value.to_string_lossy().into_owned())
@@ -471,6 +522,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
         let history = word == Some(Word::History);
         let guidelines = word == Some(Word::Guidelines);
         let approve = word == Some(Word::Approve);
+        let edits = matches!(word, Some(Word::Rules | Word::Modules));
+        let answers = matches!(word, Some(Word::Add | Word::Revoke));
         let named = matches!(word, Some(Word::Add | Word::Approve | Word::Revoke | Word::Module));
         let takes_one =
             ignore || restore || named || matches!(word, Some(Word::Explain | Word::Set));
@@ -493,6 +546,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
                     Some("download") => Word::Download,
                     Some("history") => Word::History,
                     Some("guidelines") => Word::Guidelines,
+                    Some("rules") => Word::Rules,
+                    Some("modules") => Word::Modules,
                     Some("add") => Word::Add,
                     Some("approve") => Word::Approve,
                     Some("revoke") => Word::Revoke,
@@ -503,7 +558,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
             Value(value) if download => {
                 ecosystems.push(value.to_string_lossy().into_owned());
             }
-            Value(value) if history && rest.is_empty() || guidelines && rest.len() < 2 => {
+            Value(value)
+                if history && rest.is_empty() || (guidelines || edits) && rest.len() < 2 =>
+            {
                 rest.push(value.to_string_lossy().into_owned());
             }
             Value(value) if takes_one && rule.is_none() => {
@@ -519,6 +576,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
             Long("file") if guidelines => files.push(text(&mut parser)?),
             Long("commit") if word == Some(Word::Add) => commit = Some(text(&mut parser)?),
             Long("confirm") if guidelines || approve => code = Some(text(&mut parser)?),
+            Long("show") if approve => shown = Some(text(&mut parser)?),
+            Long("code") if approve => seen = Some(text(&mut parser)?),
+            Long("expect") if edits => expected = Some(text(&mut parser)?),
             Long("changes") if check => changes = true,
             Long("earlier") if check => {
                 earlier = Some(PathBuf::from(parser.value().map_err(usage)?));
@@ -538,7 +598,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
             }
             Long("default") if matches!(word, Some(Word::Settings | Word::Set)) => default = true,
             Long("remove") if download => remove = true,
-            Long("format") if download || history || guidelines || approve => {
+            Long("format") if download || history || guidelines || approve || edits || answers => {
                 let value = text(&mut parser)?;
                 json = match &value[..] {
                     "json" => true,
@@ -583,9 +643,33 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Order, Problem> {
         (Some(Word::Add), ..) if rule.is_none() && commit.is_some() => {
             Err(Problem::WrongOrigin(String::new()))
         }
-        (Some(Word::Add), ..) => Ok(Order::Add { from: rule, commit }),
-        (Some(Word::Approve), ..) => Ok(Order::Approve { name: rule, code, json }),
-        (Some(Word::Revoke), ..) => Ok(Order::Revoke(rule.unwrap_or_default())),
+        (Some(word @ (Word::Rules | Word::Modules)), ..) => {
+            let mut rest = rest.into_iter();
+            let (asked, name) = (rest.next(), rest.next());
+            let step = match (asked.as_deref(), name) {
+                (None, _) => Edit::List,
+                (Some("put"), name) => Edit::Put(name),
+                (Some("remove"), name) => Edit::Remove(name.unwrap_or_default()),
+                (Some("try"), None) if word == Word::Rules => Edit::Try,
+                (Some("try"), Some(other)) if word == Word::Rules => return unexpected(&other),
+                (Some(other), _) => return unexpected(other),
+            };
+            Ok(match word {
+                Word::Rules => Order::Rules { step, expected, json },
+                _ => Order::Modules { step, expected, json },
+            })
+        }
+        (Some(Word::Add), ..) => Ok(Order::Add { from: rule, commit, json }),
+        (Some(Word::Approve), ..) => {
+            let step = match (shown, seen, code) {
+                (None, None, None) => own::Step::Show,
+                (None, None, Some(code)) => own::Step::Confirm(code),
+                (Some(file), Some(code), None) => own::Step::Read { file, code },
+                _ => return Err(usage(Long("show").unexpected())),
+            };
+            Ok(Order::Approve { name: rule, step, json })
+        }
+        (Some(Word::Revoke), ..) => Ok(Order::Revoke { name: rule.unwrap_or_default(), json }),
         (Some(Word::Module), ..) => Ok(Order::Serve(rule.unwrap_or_default())),
         (Some(Word::Init), ..) => Ok(Order::Init),
         (Some(Word::Info), ..) => Ok(Order::Info),
