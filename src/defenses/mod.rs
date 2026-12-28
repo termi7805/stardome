@@ -28,6 +28,8 @@ static CREDENTIALS: Pattern = Pattern::new(
     r"(?i)\b(allow_?credentials|supports_credentials|credentials)['\x22]?\s*(:|=|\()\s*['\x22]?true\b|Allow-Credentials['\x22]?\s*[,:=]+>?\s*['\x22]?true|\ballow_credentials\(\s*true|\ballowCredentials\(\s*\)|\bAllowCredentials\(\s*\)",
 );
 
+static CHOSEN: Pattern = Pattern::new(r"(?i)origin|\.\.\.");
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Weak {
     Certificate,
@@ -213,15 +215,20 @@ fn marks(text: &Text, language: Language) -> Vec<Mark<Fact>> {
             if taken.range(..range.end).next_back().is_some_and(|(_, end)| *end > range.start) {
                 continue;
             }
-            taken.insert(range.start, range.end);
             let found = &bytes[range.clone()];
+            if rule.by_default && CHOSEN.is_in(found) {
+                continue;
+            }
+            taken.insert(range.start, range.end);
             let near = range.start.saturating_sub(NEAR)..bytes.len().min(range.end + NEAR);
             let fact = Fact {
                 rule: index,
                 weak: rule.weak,
                 now: quote(found),
                 before: None,
-                credentials: rule.weak == Weak::Origin && CREDENTIALS.is_in(&bytes[near]),
+                credentials: rule.weak == Weak::Origin
+                    && !rule.by_default
+                    && CREDENTIALS.is_in(&bytes[near]),
             };
             let kind = format!("{:?} {}", rule.weak, subject(rule.weak, found));
             marks.push(Mark::new(fact, &kind, found, range));

@@ -8,6 +8,7 @@ pub mod toolbox;
 mod versions;
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
@@ -15,8 +16,8 @@ use std::time::Instant;
 use crate::content::{Change, File, RepoPath, Side, Version};
 use crate::module::{Finding, Location, Module, Need, Report, Severity};
 use crate::texts::Lang;
-use declared::Declared;
-use kinds::{Kind, Role};
+use declared::{Declared, Wanted};
+use kinds::{Kind, Reader, Role};
 use place::Finder;
 use scanner::{Answer, Flaw, Package, Staged};
 use toolbox::{Data, Missing, Toolbox};
@@ -61,6 +62,7 @@ struct Told<'a> {
     flaws: Vec<&'a Flaw>,
     was_there: bool,
     malicious: bool,
+    range: Option<(&'a str, bool)>,
 }
 
 struct Lock {
@@ -76,9 +78,18 @@ struct Manifest {
     added: Declared,
 }
 
+struct Asked {
+    version: Arc<Version>,
+    ecosystem: &'static str,
+    wanted: Vec<Wanted>,
+    after: usize,
+    before: Option<usize>,
+}
+
 #[derive(Default)]
 struct View {
     locks: Vec<Lock>,
+    asked: Vec<Asked>,
     gone: Vec<usize>,
     manifests: Vec<Manifest>,
 }
@@ -147,6 +158,9 @@ impl Dependencies {
                         let declared = declared::read(reader, version.bytes());
                         let before = previous.map(|bytes| declared::read(reader, bytes));
                         let added = declared.added(&before.unwrap_or_default());
+                        if reader == Reader::Npm && view.asked.len() < MOST_FILES {
+                            view.asked.extend(ask(version, previous, &added, staged));
+                        }
                         if !added.is_empty() {
                             view.manifests.push(Manifest { path: path.clone(), kind, added });
                         }
@@ -181,17 +195,8 @@ impl Dependencies {
                 unread.push((path.clone(), Unread::Empty));
             }
             let used: BTreeSet<_> = found.iter().map(|package| &package.ecosystem).collect();
-            for ecosystem in used {
-                let what = match data.get(ecosystem) {
-                    Some(Ok(data)) if data.days() > OLD => {
-                        Unread::OldData(ecosystem.clone(), data.days())
-                    }
-                    Some(Ok(_)) => continue,
-                    Some(Err(missing)) => Unread::NoData(ecosystem.clone(), missing.clone()),
-                    None => Unread::NoSource(ecosystem.clone()),
-                };
-                unread.push((path.clone(), what));
-            }
+            unread
+                .extend(used.into_iter().filter_map(|one| Some((path.clone(), state(one, data)?))));
             let mut known = Known::new();
             let previous = lock.before.iter().chain(&view.gone);
             for package in previous.flat_map(|number| packages(*number)) {
@@ -209,7 +214,7 @@ impl Dependencies {
                 }
                 let before = known.get(&key(package)).map(Vec::as_slice);
                 let location = Location { path: path.clone(), side: Side::After, range: place };
-                findings.extend(self.finding(package, before, location));
+                findings.extend(self.finding(package, before, location, None));
             }
             findings.sort_by_key(|finding| std::cmp::Reverse(finding.severity));
             if findings.len() > MOST_FINDINGS {
@@ -217,6 +222,36 @@ impl Dependencies {
                 unread.push((path.clone(), Unread::TooManyFindings));
             }
             report.findings.append(&mut findings);
+        }
+        for asked in &view.asked {
+            let path = &asked.version.path;
+            let Some(found) = &answer.files[asked.after] else { continue };
+            let used: BTreeSet<_> = found.iter().map(|package| &package.ecosystem).collect();
+            unread
+                .extend(used.into_iter().filter_map(|one| Some((path.clone(), state(one, data)?))));
+            let locks = view.locks.iter().filter(|lock| covers(lock, path, asked.ecosystem));
+            let listed: BTreeSet<_> =
+                locks.flat_map(|lock| packages(lock.after)).map(|one| &one.name).collect();
+            let mut known = Known::new();
+            for number in asked.before.iter().chain(&view.gone) {
+                for package in packages(*number) {
+                    known.entry(key(package)).or_default().extend(&package.flaws);
+                }
+            }
+            let finder = Finder::new(&asked.version, asked.ecosystem);
+            for package in found.iter().filter(|one| !listed.contains(&one.name)) {
+                let wanted = asked.wanted.iter().find(|one| one.name == package.name);
+                let Some(wanted) = wanted.filter(|_| !package.flaws.is_empty()) else { continue };
+                if Instant::now() > deadline {
+                    return Err(self.lang.out_of_time().to_string());
+                }
+                let place = [&wanted.written[..], ""].into_iter().find_map(|version| {
+                    finder.find(&Package { version: version.to_string(), ..package.clone() })
+                });
+                let before = known.get(&key(package)).map(Vec::as_slice);
+                let location = Location { path: path.clone(), side: Side::After, range: place };
+                report.findings.extend(self.finding(package, before, location, Some(wanted)));
+            }
         }
         Ok(())
     }
@@ -226,11 +261,21 @@ impl Dependencies {
         package: &Package,
         before: Option<&[&Flaw]>,
         location: Location,
+        wanted: Option<&Wanted>,
     ) -> Option<Finding> {
         let known = before.unwrap_or_default();
         let same = |one: &Flaw, other: &Flaw| !one.ids.is_disjoint(&other.ids);
         let is_new = |flaw: &&Flaw| !known.iter().any(|old| same(old, flaw));
         let mut flaws: Vec<_> = package.flaws.iter().filter(is_new).collect();
+        let always = |flaw: &&Flaw| {
+            wanted.is_none_or(|wanted| {
+                let ends = flaw.fix.as_deref().zip(wanted.below.as_deref());
+                let covers = |(fix, below)| versions::compare(fix, below) != Ordering::Less;
+                wanted.is_exact || flaw.never_ends || ends.is_some_and(covers)
+            })
+        };
+        let is_sure = flaws.iter().any(always);
+        flaws.retain(|flaw| !is_sure || always(flaw));
         let worst = |flaws: &[&Flaw]| flaws.iter().map(|flaw| flaw.severity).max();
         let mut severity = worst(&flaws)?;
         let malicious = flaws.iter().any(|flaw| flaw.malicious);
@@ -248,11 +293,15 @@ impl Dependencies {
         } else if improves || package.only_development {
             severity = severity.min(Severity::Medium);
         }
+        if !is_sure {
+            severity = severity.min(if malicious { Severity::Medium } else { Severity::Low });
+        }
         flaws.sort_by(|one, other| {
             other.severity.cmp(&one.severity).then_with(|| one.shown.cmp(&other.shown))
         });
         let ids: BTreeSet<_> = flaws.iter().flat_map(|flaw| &flaw.ids).cloned().collect();
-        let told = Told { package, flaws, was_there: before.is_some(), malicious };
+        let range = wanted.filter(|one| !one.is_exact).map(|one| (&one.written[..], is_sure));
+        let told = Told { package, flaws, was_there: before.is_some(), malicious, range };
         let (explanation, fix) = self.lang.dependency(&told);
         Some(Finding {
             rule: RULES[usize::from(malicious)].to_string(),
@@ -319,7 +368,7 @@ impl Module for Dependencies {
             };
             views.push((view, unread));
         }
-        let nothing = views.iter().all(|(view, _)| view.locks.is_empty());
+        let nothing = views.iter().all(|(view, _)| view.locks.is_empty() && view.asked.is_empty());
         let answer = match nothing {
             true => Ok(Answer::default()),
             false => scanner::scan(&self.toolbox, &staged, deadline),
@@ -346,13 +395,13 @@ impl Module for Dependencies {
                     self.judge(&view, answer, &data, deadline, (&mut report, &mut unread))?;
                 }
                 Err(trouble) => unread.extend(
-                    view.locks
-                        .iter()
-                        .map(|lock| (lock.version.path.clone(), Unread::Scanner(trouble.clone()))),
+                    (view.locks.iter().map(|lock| &lock.version))
+                        .chain(view.asked.iter().map(|asked| &asked.version))
+                        .map(|version| (version.path.clone(), Unread::Scanner(trouble.clone()))),
                 ),
             }
             unread.extend(uncovered(&view, answer.as_ref().ok()));
-            if !view.locks.is_empty() && !ages.is_empty() {
+            if !(view.locks.is_empty() && view.asked.is_empty()) && !ages.is_empty() {
                 report.remarks.push(self.lang.data_ages(&ages));
             }
             let told = unread.into_iter().map(|(path, what)| (path, self.lang.unread(&what)));
@@ -386,20 +435,54 @@ fn stage<'a>(version: &'a Version, kind: Kind, staged: &mut Vec<Staged<'a>>) -> 
     Some(staged.len() - 1)
 }
 
+fn ask<'a>(
+    version: &Arc<Version>,
+    previous: Option<&[u8]>,
+    added: &Declared,
+    staged: &mut Vec<Staged<'a>>,
+) -> Option<Asked> {
+    let mut wanted = declared::wanted_versions(version.bytes());
+    wanted.retain(|one| added.named.contains_key(&one.name));
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut stage = |wanted: &[Wanted]| {
+        let text = Cow::Owned(declared::as_lock(wanted).into_bytes());
+        staged.push(Staged { name: "package-lock.json", text });
+        staged.len() - 1
+    };
+    let after = stage(&wanted);
+    let mut old = previous.map(declared::wanted_versions).unwrap_or_default();
+    old.retain(|one| wanted.iter().any(|other| other.name == one.name));
+    let before = (!old.is_empty()).then(|| stage(&old));
+    Some(Asked { version: version.clone(), ecosystem: "npm", wanted, after, before })
+}
+
+fn state(ecosystem: &str, data: &BTreeMap<String, Result<Data, Missing>>) -> Option<Unread> {
+    let name = ecosystem.to_string();
+    match data.get(ecosystem) {
+        Some(Ok(data)) if data.days() > OLD => Some(Unread::OldData(name, data.days())),
+        Some(Ok(_)) => None,
+        Some(Err(missing)) => Some(Unread::NoData(name, missing.clone())),
+        None => Some(Unread::NoSource(name)),
+    }
+}
+
+fn covers(lock: &Lock, manifest: &RepoPath, ecosystem: &str) -> bool {
+    let is_right = match lock.kind.role {
+        Role::Lock(_) => true,
+        Role::Pins => manifest.as_bytes().ends_with(b".in"),
+        _ => false,
+    };
+    let home = folder(&lock.version.path);
+    let home = home.strip_suffix(b"gradle/").unwrap_or(home);
+    is_right && lock.kind.ecosystem == ecosystem && folder(manifest).starts_with(home)
+}
+
 fn uncovered(view: &View, answer: Option<&Answer>) -> Vec<(RepoPath, Unread)> {
     let mut unread = Vec::new();
     for Manifest { path, kind, added } in &view.manifests {
-        let covers = |lock: &&Lock| {
-            let is_input = path.as_bytes().ends_with(b".in");
-            let is_right = match lock.kind.role {
-                Role::Lock(_) => true,
-                Role::Pins => is_input,
-                _ => false,
-            };
-            let home = folder(&lock.version.path);
-            let home = home.strip_suffix(b"gradle/").unwrap_or(home);
-            is_right && lock.kind.ecosystem == kind.ecosystem && folder(path).starts_with(home)
-        };
+        let covers = |lock: &&Lock| covers(lock, path, kind.ecosystem);
         let locks: Vec<_> = view.locks.iter().filter(covers).collect();
         if locks.is_empty() {
             let is_direct = matches!(kind.role, Role::Direct(..));
@@ -442,7 +525,7 @@ fn is_old_go(bytes: &[u8]) -> bool {
     let text = String::from_utf8_lossy(bytes);
     let version = text.lines().find_map(|line| line.trim().strip_prefix("go "));
     let version = version.map_or("1.16", str::trim);
-    versions::compare(version, "1.17") == std::cmp::Ordering::Less
+    versions::compare(version, "1.17") == Ordering::Less
 }
 
 #[cfg(test)]

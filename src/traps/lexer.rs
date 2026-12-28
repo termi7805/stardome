@@ -8,6 +8,7 @@ const OPEN: u32 = u32::MAX;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
     Rust,
+    Go,
     Python,
     TypeScript,
     JavaScript,
@@ -151,6 +152,7 @@ impl<'a> Lexer<'a> {
             }
             match language {
                 Language::Rust => self.rust(),
+                Language::Go => self.go(),
                 Language::Python => self.python(&mut fresh, &mut depth),
                 Language::TypeScript | Language::JavaScript => self.javascript(jsx),
             }
@@ -278,6 +280,18 @@ impl<'a> Lexer<'a> {
                     self.push(Kind::Word, end);
                 }
             }
+            _ => self.sign(),
+        }
+    }
+
+    fn go(&mut self) {
+        match self.peek(0) {
+            byte if byte.is_ascii_whitespace() => self.at += 1,
+            b'/' if self.slash_comment(false) => {}
+            quote @ (b'"' | b'\'') => self.string(1, &[quote], true, false),
+            b'`' => self.string(1, b"`", false, true),
+            b'0'..=b'9' => self.number(),
+            byte if is_word(byte) => self.push(Kind::Word, self.word_end()),
             _ => self.sign(),
         }
     }

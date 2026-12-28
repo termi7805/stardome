@@ -148,8 +148,8 @@ STARDOME_BETTERLEAKS=<program> STARDOME_SAMPLES=<project>,<project> \
 Samples can be Git projects or `.jsonl` files with an `input` and a `path` in each line. Then change the version in the README.
 
 ## How dependencies are reviewed
-1. **Files.** The name of each changed file says whether it is a lockfile, a file that asks for dependencies, or a kind that is not reviewed. Without lockfiles, nothing else is started.
-2. **Copies.** The lockfiles, before and after the change, are written to a private temporary folder, each in its own numbered folder and with a fixed name. Nothing else of the project is there.
+1. **Files.** The name of each changed file says whether it is a lockfile, a file that asks for dependencies, or a kind that is not reviewed. Without lockfiles or `package.json`, nothing else is started.
+2. **Copies.** The lockfiles, before and after the change, are written to a private temporary folder, each in its own numbered folder and with a fixed name. For a `package.json`, a lockfile is written with the lowest version that each new or changed dependency allows. Nothing else of the project is there.
 3. **OSV-Scanner** runs once for all of them, without internet, with an empty environment and with an empty settings file that replaces any other.
 4. **Comparison.** What it finds in each lockfile is compared with what the previous version had, by the identifiers of each vulnerability and their aliases. Only what was not there is reported.
 5. **Place.** OSV-Scanner does not give the line. Stardome looks for the name and version in the lockfile, and reports the whole file if it cannot find them.
@@ -157,6 +157,7 @@ Samples can be Git projects or `.jsonl` files with an `input` and a `path` in ea
 - **One finding per package and version,** and not one per vulnerability: the fix is the same for all of them. The vulnerabilities are its `detail`, so a [dismissal](#dismissals) stops counting if a new one appears.
 - **Nothing is taken for granted.** An error, an unknown message or an unexpected answer from OSV-Scanner makes the review incomplete.
 - **A lockfile is only believed about itself.** If a file that asks for dependencies changes, its new names must be in the lockfile that covers it, in its folder or in one above.
+- **A range is not a version.** `^4.17.10` allows 4.17.10 and later ones. If the lockfile does not say which one is installed, a vulnerability is only taken as certain when it reaches every version of the range: the version that fixes it is outside, or there is none. Otherwise the finding is low and says so.
 - **`requirements.txt` is filtered first.** OSV-Scanner takes `a>=2.0` for version 2.0 and reports vulnerabilities that may not be there. Only exact versions are given to it, and the rest is listed under "Not reviewed".
 - **The data is checked.** Its size and sum are written down when it is downloaded and checked in every review. Its date is when it was last confirmed to be the latest.
 

@@ -227,3 +227,30 @@ fn the_real_scanner_reviews_offline() {
     assert_eq!(found("go.mod", None, &go("0.3.5")), finding("high", "golang.org/x/text"));
     assert!(found("go.mod", Some(&go("0.3.5")), &go("0.3.7")).is_empty());
 }
+
+#[test]
+#[ignore = "needs OSV-Scanner and its data"]
+fn the_real_scanner_reviews_a_manifest_without_its_lockfile() {
+    let data = PathBuf::from(env::var_os("STARDOME_DATA").unwrap());
+    let found = |section: &str, wanted: &str| {
+        let project = Project::with(&[("package.json", "{}\n")]);
+        project.write(
+            "package.json",
+            format!("{{\n  \"{section}\": {{\n    \"lodash\": \"{wanted}\"\n  }}\n}}\n"),
+        );
+        let (_, summary) = summary(&project, &data);
+        assert_eq!(summary["complete"], false, "{summary}");
+        let findings = summary["findings"].as_array().unwrap();
+        let texts = findings.iter().map(|finding| finding["text"].as_str().unwrap().to_string());
+        assert!(findings.iter().all(|finding| finding["places"][0]["line"] == 3), "{summary}");
+        let severity = told(&summary).pop().map(|one| one.0).unwrap_or_default();
+        (severity, texts.collect::<String>())
+    };
+    let (severity, text) = found("dependencies", "4.17.10");
+    assert!(severity == "high" && text.starts_with("lodash 4.17.10 has"), "{severity} {text}");
+    assert_eq!(found("devDependencies", "4.17.10").0, "medium");
+    let (severity, text) = found("dependencies", "^4.17.10");
+    assert!(text.contains("4.17.10") && ["low", "high"].contains(&&severity[..]), "{text}");
+    let (severity, text) = found("dependencies", "^3.0.0");
+    assert!(severity == "high" && text.contains("any version it allows"), "{severity} {text}");
+}

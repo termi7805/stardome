@@ -1033,7 +1033,8 @@ mod tests {
         assert!(MODULES.iter().all(|name| renamed::name(name).is_none()));
         assert!(rules.clone().all(|rule| renamed::name(rule).is_none()));
         let new = ["stardome:dependencies", "stardome:defenses", "stardome:environment"];
-        let mut old = rules.filter(|rule| !new.contains(&owner(rule)));
+        let later = "stardome:traps/weaker-check";
+        let mut old = rules.filter(|rule| !new.contains(&owner(rule)) && **rule != later);
         assert!(old.all(|rule| renamed::NAMES.iter().any(|(_, new)| new == rule)));
     }
 

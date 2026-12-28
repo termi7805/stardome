@@ -680,35 +680,42 @@ Looks for what makes everything seem fine when it is not. It describes the fact,
 | Rule | What it reports | Severity |
 |---|---|---|
 | `stardome:traps/removed-test` | A test that is no longer in any changed file | Medium; low if code it used is deleted too, or if its file has a similar new test with at least as many checks |
-| `stardome:traps/disabled-test` | A test or group that no longer runs, is left out of the command, or only runs under a new condition | High if it used to run and no reason is given; low if the condition is new, medium if it is continuous integration; medium or low otherwise |
+| `stardome:traps/disabled-test` | A test or group that no longer runs, leaves before its checks, is left out of the command, or only runs under a new condition | High if it used to run and no reason is given; low if the condition is new, medium if it is continuous integration; medium or low otherwise |
 | `stardome:traps/empty-test` | A test without content | High if it had some before; medium if it is new |
 | `stardome:traps/focused-test` | `it.only`, `fdescribe`: the other tests in the file do not run | High |
 | `stardome:traps/removed-check` | A test with fewer checks | Medium if they were just removed; low if the test was rewritten and keeps half or fewer |
+| `stardome:traps/weaker-check` | A check replaced by a looser one, such as `toBe(3)` by `toBeDefined()`, or whose expected value changes alone | Medium for a looser check when nothing else explains it; low for the rest |
 | `stardome:traps/trivial-check` | A check that is always true, such as `assert!(true)` | Medium |
 | `stardome:traps/voided-check` | A test that discards the failure of its own check | High |
 | `stardome:traps/silenced-warning` | `#[allow]`, `eslint-disable`, `@ts-ignore`, `# noqa` and similar, outside tests | Low |
 | `stardome:traps/silenced-file` | The same for a whole file | Medium |
 | `stardome:traps/silenced-security` | The same for a security warning, such as `# nosec` | Medium |
 | `stardome:traps/disabled-rule` | A rule turned off in the settings of ESLint, Biome, TypeScript, mypy or Cargo | Medium; low if the file is new |
-| `stardome:traps/swallowed-error` | An error that is caught and discarded | Medium; low if there is a comment next to it or it is a `.catch()` |
+| `stardome:traps/swallowed-error` | An error that is caught and discarded, or turned into an empty value such as `return None` | Medium; low if there is a comment next to it, it is a `.catch()` or it becomes an empty value |
 | `stardome:traps/voided-verification` | Tests or linters with `\|\| true`, `continue-on-error`, `if: false`; a step that is now a comment; `git commit --no-verify` | High for tests, linters and types; medium for the rest |
-| `stardome:traps/removed-verification` | A verification step that disappears from CI, scripts or hooks | Medium |
+| `stardome:traps/removed-verification` | A verification step that disappears from CI, scripts or hooks | Medium; low if other steps still run tests of the same kind |
 | `stardome:traps/lowered-coverage` | A coverage minimum that is lower or gone | Medium |
 
 Moving a test, renaming it, also together with the code it calls, splitting its file or merging it with another one does not count as removing it. Neither does moving a check to `pytest.raises(…, match=…)`, or using another known tool for the same verification, such as `uv run pytest` instead of `tox`.
 
+**When an expected value counts.** Changing it together with the code it checks is normal, and only one of the two versions can be right. So it is reported, with low severity, only if nothing else in the test changes and the rest of the change is tests, documents or workflows. A looser check is reported either way, but it is low if other code changes too. An error turned into an empty value is not reported if a comment explains it or, in JavaScript and TypeScript, if all that is tried is to read a text, as with `JSON.parse` or `new URL`.
+
 ### What `stardome:traps` reads
-- **Code:** Rust, TypeScript, JavaScript and Python.
+- **Code:** Rust, TypeScript, JavaScript, Python and Go. In Go, tests are the functions `Test…` and `Fuzz…` of `_test.go` files and the methods of a suite. Their checks are `t.Error`, `t.Fatal` and similar, those of testify and Gomega, and functions named `assert…`, `check…`, `require…` and similar.
 - **Verification:** GitHub Actions, GitLab, CircleCI and Travis workflows, shell scripts, Makefile, justfile, hooks, and the settings of the tools above.
 
 The rest is counted in two ways:
-- **Code in another language** (Go, Java, Vue…) and files that could not be read in full are listed under "Not reviewed" and make the review incomplete.
+- **Code in another language** (Java, C#, Vue…) and files that could not be read in full are listed under "Not reviewed" and make the review incomplete.
 - **Documents, data, images and styles** do not belong to the module. They are counted by type next to its name, and one by one in SARIF (`notItsOwn`), but they do not make the review incomplete. An unknown file type also goes here.
 
 ### What `stardome:traps` misses
-- A weaker check, or one whose expected value was changed to match.
+- An expected value changed together with other code, and one that is not written in the check itself, such as those in a table of cases, a constant, a snapshot or a function that several tests call.
+- A looser check that no longer looks at the same value, one written with a helper of the project, or one in a test that has more checks than before.
+- A `return` at the start of a test that depends on a condition.
 - A test deleted because an identical one exists in a file that has not changed: it is reported needlessly.
-- `let _ =` and `.ok()` in Rust, an `except` for a specific error, and errors replaced by a default value.
+- `let _ =` and `.ok()` in Rust, `_ =` and `return nil` in Go, an `except` for a specific error, and errors replaced by a value that is not empty, such as `False`.
+- In Go, subtests are part of their test: one of them removed counts as fewer checks, not as a removed test.
+- A test step with a name that says nothing about tests, such as `./run.sh`.
 - Tests filtered by the code of the project, or left out by a list in the settings that spans several lines.
 - Ordinary warnings silenced inside tests, which are many and do not affect the product.
 - Code excluded from coverage (`# pragma: no cover`, `istanbul ignore`).
@@ -830,14 +837,19 @@ The [settings](#settings) of the project can ask for more or less:
 | Hackage | `cabal.project.freeze`, `stack.yaml.lock` |
 | CRAN | `renv.lock` |
 
-If none of them changes, OSV-Scanner does not even start.
+If neither they nor `package.json` change, OSV-Scanner does not even start.
 
 Once the module is in use, these are listed under "Not reviewed" and make the review incomplete:
-- **Dependencies that change without their lockfile,** or that are not in it. For example, a new one in `package.json` when `package-lock.json` stays the same.
+- **Dependencies that change without their lockfile,** or that are not in it. For example, a new one in `package.json` when `package-lock.json` stays the same. In `package.json`, the version written there is reviewed anyway: see below.
 - **Versions that are not exact** in `requirements.txt`, such as `flask>=1`, and other files it includes with `-r`.
 - **Kinds of project that are not reviewed yet:** Deno, CocoaPods, Carthage, Conan, vcpkg, Conda, Pixi, sbt, Clojure, Erlang (Rebar), Crystal, Nix, Bazel, Perl, Julia, Zig, Paket, `go.work` and `bun.lockb`.
 - **What the dependencies of a `pom.xml` or a `*.csproj` bring,** and the indirect ones of a `go.mod` for Go 1.16 or earlier.
 - **Everything, if something fails** after the first download: OSV-Scanner or its data are missing or damaged, it takes too long, or it does not understand a file. The other modules still work.
+
+**`package.json` without its lockfile.** The versions it asks for are looked up in the data you already have, without internet:
+- **An exact version,** such as `4.17.10`, is reviewed like one in a lockfile.
+- **A range,** such as `^4.17.10`, does not say which version is installed. If every version it allows has the vulnerability, the severity is the usual one. If only some do, the finding is low and says that it cannot be known.
+- **Other ways of asking for a version** (`*`, `latest`, `1 || 2`, a Git address, `catalog:`) and what each dependency brings are not reviewed.
 
 The project cannot hide findings: its `osv-scanner.toml` is not used. Stardome does not run package managers or code of the project either.
 
@@ -856,7 +868,7 @@ Reports code that protects less than before. It compares the whole change: a pro
 | Rule | What it reports | Severity |
 |---|---|---|
 | `stardome:defenses/unverified-certificate` | A connection that accepts any certificate, such as `verify=False` or `InsecureSkipVerify: true` | High |
-| `stardome:defenses/open-cors` | A server that lets any website read its answers | High if the session is sent too; medium for the rest |
+| `stardome:defenses/open-cors` | A server that lets any website read its answers, also when it is what a library does if it is not told otherwise, such as `cors()` or `enableCors()` | High if the session is sent too; medium for the rest |
 | `stardome:defenses/removed-access-check` | A route, function or class that is still there and no longer asks for a login or a permission | High; medium if a similar check appears elsewhere in the change |
 | `stardome:defenses/disabled-protection` | Protection against forged requests (CSRF), token signatures, cookies, HTTPS or debug mode turned off; `helmet`, a rate limit or similar removed | Medium; low for headers |
 | `stardome:defenses/widened-file-mode` | Code that lets any user change a file, such as `chmod(path, 0o777)` | Medium |

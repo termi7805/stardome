@@ -465,3 +465,102 @@ fn a_broken_file_does_not_hide_the_others() {
     assert_eq!(log["runs"][0]["results"].as_array().unwrap().len(), 2);
     assert_eq!(support::unreviewed(&log), ["a.py"]);
 }
+
+#[test]
+fn open_cors_through_the_defaults_is_told() {
+    let cases = [
+        (
+            "a.js",
+            "const cors = require('cors')\napp.use(cors({ origin: 'https://a.example' }))\n",
+            "const cors = require('cors')\napp.use(cors())\n",
+        ),
+        (
+            "a.ts",
+            "import cors from 'cors'\napp.use(cors({ origin: list }))\n",
+            "import cors from 'cors'\napp.use(cors({ maxAge: 9 }))\n",
+        ),
+        (
+            "b.ts",
+            "import { cors } from 'hono/cors'\napp.use(cors({ origin: 'https://a.example' }))\n",
+            "import { cors } from 'hono/cors'\napp.use('/a/*', cors())\n",
+        ),
+        (
+            "c.js",
+            "const cors = require('@koa/cors')\napp.use(cors({ origin }))\n",
+            "const cors = require('@koa/cors')\napp.use(cors())\n",
+        ),
+        ("d.js", "app.use(a)\n", "app.use(require('cors')())\n"),
+        (
+            "e.ts",
+            "import cors from '@fastify/cors'\nawait app.register(cors, { origin: list })\n",
+            "import cors from '@fastify/cors'\nawait app.register(cors)\n",
+        ),
+        ("f.ts", "app.enableCors({ origin: list })\n", "app.enableCors()\n"),
+        (
+            "g.ts",
+            "app.enableCors({ origin: list })\n",
+            "app.enableCors({\n  methods: ['GET'],\n})\n",
+        ),
+        (
+            "h.ts",
+            "const app = await NestFactory.create(A)\n",
+            "const app = await NestFactory.create(A, { cors: true })\n",
+        ),
+        (
+            "a.rb",
+            "use Rack::Cors do\n  allow do\n    origins 'a.example'\n  end\nend\n",
+            "use Rack::Cors do\n  allow do\n    origins \"*\"\n  end\nend\n",
+        ),
+        (
+            "b.rb",
+            "use Rack::Cors do\n  allow do\n    origins 'a.example'\n  end\nend\n",
+            "use Rack::Cors do\n  allow do\n    origins ['*']\n  end\nend\n",
+        ),
+        (
+            "c.rb",
+            "use Rack::Cors do\n  allow do\n    origins 'a.example'\n  end\nend\n",
+            "use Rack::Cors do\n  allow do\n    origins(/.*/)\n  end\nend\n",
+        ),
+        (
+            "d.rb",
+            "use Rack::Cors do\n  allow do\n    origins 'a.example'\n  end\nend\n",
+            "use Rack::Cors do\n  allow do\n    origins { |_, _| true }\n  end\nend\n",
+        ),
+    ];
+    for (path, strong, weak) in cases {
+        assert_eq!(edit(path, strong, weak), [ORIGIN], "{path}: {weak}");
+        assert_eq!(change(&[], &[(path, weak)]), [ORIGIN], "{path}: {weak}");
+        assert_eq!(edit(path, weak, strong), NONE, "{path}: {strong}");
+        assert_eq!(change(&[], &[(path, strong)]), NONE, "{path}: {strong}");
+    }
+}
+
+#[test]
+fn cors_that_does_not_open_by_default_is_left_alone() {
+    let cases = [
+        ("a.js", "import { cors } from './cors'\napp.use(cors())\n"),
+        ("b.js", "app.use(cors())\n"),
+        ("c.ts", "import cors from 'cors'\napp.use(cors(options))\n"),
+        ("d.ts", "import cors from 'cors'\napp.use(cors({ ...options, maxAge: 9 }))\n"),
+        (
+            "e.ts",
+            "import cors from 'cors'\napp.use(cors({ origin: (o, done) => done(null, ok(o)) }))\n",
+        ),
+        ("f.ts", "app.enableCors(options)\n"),
+        ("g.ts", "// app.enableCors()\nconst a = 'app.enableCors()'\n"),
+        ("h.ts", "class A {\n  enableCors() {\n    return 1\n  }\n}\n"),
+        ("i.ts", "import cors from '@fastify/cors'\napp.register(cors, options)\n"),
+        (
+            "a.rb",
+            "use Rack::Cors do\n  allow do\n    origins(/\\Ahttps:\\/\\/a\\.example\\z/)\n  end\nend\n",
+        ),
+        (
+            "b.rb",
+            "use Rack::Cors do\n  allow do\n    origins ENV['A']\n    resource '*', headers: :any\n  end\nend\n",
+        ),
+        ("c.rb", "origins '*'\n"),
+    ];
+    for (path, text) in cases {
+        assert_eq!(change(&[], &[(path, text)]), NONE, "{path}: {text}");
+    }
+}
