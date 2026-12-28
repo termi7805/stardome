@@ -110,7 +110,8 @@ fn info_tells_the_format_and_the_modules() {
     assert_eq!(
         info,
         json!({"version": version, "summaryFormat": 1,
-        "defaultSettings": true, "ownRules": true, "ownModules": true, "moduleFormat": 1,
-        "earlierResult": true, "historyFormat": 1, "modules": modules})
+        "defaultSettings": true, "ownRules": true, "ownModules": true,
+        "ownEditing": 1, "moduleFormat": 1, "earlierResult": true, "historyFormat": 1,
+        "modules": modules})
     );
 }

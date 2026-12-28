@@ -24,6 +24,7 @@ pub struct Approval {
     pub digest: String,
     pub day: u64,
     pub pieces: BTreeMap<String, String>,
+    pub parts: Option<BTreeMap<String, String>>,
 }
 
 pub type Approvals = BTreeMap<String, Vec<Approval>>;
@@ -84,13 +85,15 @@ impl Store {
             let value: Value = serde_json::from_slice(&text).ok()?;
             let is_ours = value["format"] == FORMAT && value["path"] == self.shown();
             let one = |one: &Value| {
-                let pieces = one["files"].as_object()?.iter();
+                let texts = |map: &Value| -> Option<BTreeMap<String, String>> {
+                    let pairs = map.as_object()?.iter();
+                    pairs.map(|(name, sum)| Some((name.clone(), sum.as_str()?.into()))).collect()
+                };
                 Some(Approval {
                     digest: one["digest"].as_str()?.to_string(),
                     day: one["day"].as_u64()?,
-                    pieces: pieces
-                        .map(|(path, sum)| Some((path.clone(), sum.as_str()?.to_string())))
-                        .collect::<Option<_>>()?,
+                    pieces: texts(&one["files"])?,
+                    parts: texts(&one["parts"]),
                 })
             };
             let modules = value["modules"].as_object().filter(|_| is_ours)?.iter();
@@ -110,8 +113,11 @@ impl Store {
 
     fn save(&self, approvals: &Approvals) -> io::Result<()> {
         make(&self.folder)?;
-        let one =
-            |one: &Approval| json!({"digest": one.digest, "day": one.day, "files": one.pieces});
+        let one = |one: &Approval| {
+            json!({
+                "digest": one.digest, "day": one.day, "files": one.pieces, "parts": one.parts,
+            })
+        };
         let modules: BTreeMap<_, Vec<_>> =
             approvals.iter().map(|(name, list)| (name, list.iter().map(one).collect())).collect();
         let text = json!({"format": FORMAT, "path": self.shown(), "modules": modules});

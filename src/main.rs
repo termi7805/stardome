@@ -26,6 +26,7 @@ fn main() -> ExitCode {
             history: stardome::history_place(),
             own: stardome::own_place(),
             way,
+            is_agent: env::var_os(stardome::AGENT).is_some_and(|mark| !mark.is_empty()),
             ..limits
         },
         &mut console,

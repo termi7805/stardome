@@ -113,10 +113,136 @@ fn any_change_in_what_runs_asks_again() {
         desk.project.write("a.js", "eval(z)\n");
         assert!(desk.notes().contains("changed since it was approved"), "{settings}");
     }
-    desk.project.write(FILE, format!("{REVIEW}level = \"warn\"\nin = \"a.js\"\n"));
+    desk.project.write(FILE, format!("{REVIEW}level = \"warn\"\n"));
     desk.to_base();
     desk.project.write("a.js", "eval(w)\n");
     assert_eq!(desk.told(), ["a.js:1 company:review/no-eval"]);
+}
+
+#[test]
+fn it_says_what_changed_and_when_it_was_approved() {
+    let narrow = format!("{REVIEW}in = [\"src\", \"lib\"]\nnetwork = [\"a.example.com\"]\n");
+    let desk = Desk::approved(&narrow, EVAL, &[("a.js", "one()\n")]);
+    let state = || desk.json(&["modules", "--format", "json"])["modules"][0].clone();
+    let now = state();
+    assert_eq!((&now["state"], &now["changedParts"]), (&json!("approved"), &Value::Null));
+    assert_eq!((&now["in"], &now["sites"]), (&json!(["src", "lib"]), &json!(["a.example.com"])));
+    assert_eq!(now["command"], json!(["python3", "security/review.py"]));
+    assert_eq!((&now["inBase"], &now["inFolder"]), (&json!(true), &json!(true)));
+    let day = now["lastApproval"].clone();
+    assert!(day.is_string());
+
+    let same = narrow.replace("\"src\", \"lib\"", "\"lib\", \"src\"");
+    for (settings, parts) in [
+        (same, json!(null)),
+        (narrow.replace("\"src\", ", ""), json!(["in"])),
+        (narrow.replace("in = [\"src\", \"lib\"]\n", ""), json!(["in"])),
+        (narrow.replace("a.example.com", "b.example.com"), json!(["network"])),
+        (narrow.replace("review.py", "review.py x"), json!(["command"])),
+    ] {
+        desk.project.write(FILE, &settings);
+        desk.to_base();
+        let now = state();
+        let expected = if parts.is_null() { "approved" } else { "changed" };
+        assert_eq!((&now["state"], &now["changedParts"]), (&json!(expected), &parts), "{settings}");
+        assert_eq!(now["lastApproval"], day);
+        if !parts.is_null() {
+            assert_eq!(desk.offer("company:review")["changedParts"], parts);
+        }
+    }
+    desk.project.write(FILE, &narrow);
+    desk.project.write("security/review.py", "print(1)\n");
+    desk.to_base();
+    assert_eq!(state()["changedParts"], json!(["files"]));
+    assert_eq!(state()["changed"], json!(["security/review.py"]));
+    desk.project.write(FILE, narrow.replace("review.py", "review.py x"));
+    let both = desk.json(&["modules", "--format", "json"])["modules"].clone();
+    let places: Vec<_> = both.as_array().unwrap().iter().map(|one| &one["inFolder"]).collect();
+    assert_eq!(places, [false, true]);
+}
+
+#[test]
+fn an_approval_from_before_asks_again() {
+    let desk = Desk::approved(REVIEW, EVAL, &[("a.js", "one()\n")]);
+    let folder = desk.limits.own.clone().unwrap();
+    let files = fs::read_dir(&folder).unwrap().flatten().map(|entry| entry.path());
+    let place = files.into_iter().find(|path| path.extension().is_some()).unwrap();
+    let mut kept: Value = serde_json::from_str(&fs::read_to_string(&place).unwrap()).unwrap();
+    let old = &mut kept["modules"]["company:review"][0];
+    old["digest"] = "0".repeat(64).into();
+    old.as_object_mut().unwrap().remove("parts");
+    fs::write(&place, kept.to_string()).unwrap();
+    let now = desk.json(&["approve", "--format", "json"])["modules"][0].clone();
+    assert_eq!((&now["state"], &now["changedParts"]), (&json!("changed"), &json!(null)));
+    let offer = desk.approve();
+    assert!(offer["text"].as_str().unwrap().contains("an earlier Stardome"));
+    desk.project.write("a.js", "eval(x)\n");
+    assert_eq!(desk.told(), ["a.js:1 company:review/no-eval blocks"]);
+}
+
+#[test]
+fn what_is_shown_is_what_is_approved() {
+    let settings = format!("{REVIEW}files = \"security/**\"\n");
+    let large = "ñ".repeat(300 << 10);
+    let hostile = "a\u{202e}b\u{1b}[2J\n";
+    let desk = Desk::new(
+        &settings,
+        EVAL,
+        &[("security/large.txt", &large), ("security/odd.txt", hostile)],
+    );
+    desk.project.write("security/x.bin", b"\x00\xff");
+    desk.to_base();
+    let code = desk.offer("company:review")["code"].as_str().unwrap().to_string();
+    let show = |file: &str, code: &str, more: &[&str]| {
+        let args = ["approve", "company:review", "--show", file, "--code", code];
+        desk.run(&[&args[..], more].concat())
+    };
+    let told = |file: &str| -> Value {
+        let answer = show(file, &code, &["--format", "json"]);
+        serde_json::from_str(&answer.out).unwrap_or_else(|_| panic!("{}", answer.err))
+    };
+    desk.project.write("security/review.py", "print('another one')\n");
+    let seen = told("security/review.py");
+    assert_eq!(seen["content"], format!("{START}{EVAL}"));
+    assert_eq!((&seen["binary"], &seen["cut"]), (&json!(false), &json!(false)));
+    let seen = told("security/large.txt");
+    assert_eq!((&seen["binary"], &seen["cut"]), (&json!(false), &json!(true)));
+    let seen = told("security/x.bin");
+    assert_eq!((&seen["binary"], &seen["content"]), (&json!(true), &json!(null)));
+    let plain = show("security/odd.txt", &code, &[]).out;
+    assert!(!plain.contains(['\u{202e}', '\u{1b}']) && plain.contains("a\\u{202e}b"), "{plain}");
+    for file in ["stardome.toml", "../a", "/etc/passwd", "security/none"] {
+        assert_eq!(show(file, &code, &[]).code, 2, "{file}");
+    }
+
+    desk.to_base();
+    let late = show("security/review.py", &code, &["--format", "json"]);
+    assert_eq!((late.code, &late.out[..]), (2, ""));
+    assert_eq!(desk.run(&["approve", "company:review", "--confirm", &code]).code, 2);
+    for args in [
+        &["--show", "security/review.py"][..],
+        &["--code", &code],
+        &["--show", "x", "--code", &code, "--confirm", &code],
+    ] {
+        assert_eq!(desk.run(&[&["approve", "company:review"][..], args].concat()).code, 2);
+    }
+    assert_eq!(desk.json(&["approve", "--format", "json"])["modules"][0]["state"], "pending");
+}
+
+#[test]
+fn an_agent_approves_and_withdraws_nothing() {
+    let mut desk = Desk::new(REVIEW, EVAL, &[("a.js", "one()\n")]);
+    desk.limits.is_agent = true;
+    let code = desk.offer("company:review")["code"].as_str().unwrap().to_string();
+    let confirm = ["approve", "company:review", "--confirm", &code];
+    assert!(desk.run(&confirm).err.contains("a person decides this"));
+    desk.limits.is_agent = false;
+    assert_eq!(desk.json(&["approve", "--format", "json"])["modules"][0]["state"], "pending");
+    assert_eq!(desk.run(&confirm).code, 0);
+    desk.limits.is_agent = true;
+    assert_eq!(desk.run(&["revoke", "company:review"]).code, 2);
+    desk.limits.is_agent = false;
+    assert_eq!(desk.json(&["revoke", "company:review", "--format", "json"])["state"], "revoked");
 }
 
 #[test]

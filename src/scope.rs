@@ -10,7 +10,6 @@ use std::sync::Arc;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
-use crate::Limits;
 use crate::config::personal::Personal;
 use crate::config::{self, Applied, Source, Written, Wrong};
 use crate::content::{Change, Content, File, RepoPath, Version};
@@ -20,6 +19,7 @@ use crate::ignored;
 use crate::module::Module;
 use crate::temporary::Temporary;
 use crate::texts::{Problem, Reason};
+use crate::{Limits, clean};
 
 const COMPARISONS: usize = 100_000_000;
 
@@ -97,6 +97,15 @@ pub struct Kept {
     pub folder: Result<Option<Vec<u8>>, Wrong>,
     pub same: bool,
     pub tip: Option<String>,
+}
+
+impl Kept {
+    pub fn base(&self) -> Option<String> {
+        match &self.source {
+            Source::Base(name) => Some(clean::text(name)),
+            Source::Folder | Source::NoCommits => None,
+        }
+    }
 }
 
 pub fn in_folder(
