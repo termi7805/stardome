@@ -41,7 +41,9 @@ fn without_a_file_the_usual_settings_are_told() {
     let project = Project::with(&[("a.txt", "a\n")]);
     let told = settings(&project);
     assert_eq!(told["modules"][0]["name"], "stardome:secrets");
-    assert_eq!(actions(&told), [("block", false); 6]);
+    let actions = actions(&told);
+    assert_eq!(actions[..6], [("block", false); 6]);
+    assert_eq!((actions.len(), actions[6]), (7, ("off", false)));
     for (key, value) in [
         ("format", json!(1)),
         ("exists", json!(false)),
@@ -76,12 +78,13 @@ fn a_change_keeps_the_rest_of_the_file() {
             ("block", false),
             ("block", false),
             ("block", false),
-            ("block", false)
+            ("block", false),
+            ("off", false)
         ]
     );
 
     assert_eq!(run(&project, &["set", "stardome:traps", "default"]).0, 0);
-    assert_eq!(actions(&settings(&project)), [("block", false); 6]);
+    assert_eq!(actions(&settings(&project))[..6], [("block", false); 6]);
     assert_eq!(run(&project, &["set", "ignored_settings", "block"]).0, 0);
     assert_eq!(settings(&project)["ignoredSettings"], "block");
     assert_eq!(run(&project, &["set", "ignored_settings", "warn"]).0, 0);
@@ -143,7 +146,8 @@ fn the_first_change_creates_the_file() {
             ("off", true),
             ("block", false),
             ("block", false),
-            ("block", false)
+            ("block", false),
+            ("off", false)
         ]
     );
     assert!(written(&project).starts_with("# Stardome settings."));

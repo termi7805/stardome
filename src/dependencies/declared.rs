@@ -11,13 +11,16 @@ use super::scanner::plain;
 pub struct Declared {
     pub named: BTreeMap<String, Vec<String>>,
     pub lines: BTreeMap<String, usize>,
+    pub elsewhere: BTreeSet<String>,
 }
 
 const LOCAL: [&str; 5] = ["workspace:", "file:", "link:", "portal:", "path:"];
 
 impl Declared {
     fn add(&mut self, name: &str, wanted: &str) {
-        if !LOCAL.iter().any(|start| wanted.starts_with(start)) {
+        if LOCAL.iter().any(|start| wanted.starts_with(start)) {
+            self.elsewhere.insert(name.to_string());
+        } else {
             self.named.entry(name.to_string()).or_default().push(wanted.to_string());
         }
     }
@@ -37,20 +40,40 @@ impl Declared {
 }
 
 pub fn read(reader: Reader, bytes: &[u8]) -> Declared {
+    understood(reader, bytes).unwrap_or_else(|| {
+        let text = String::from_utf8_lossy(bytes);
+        let marks = if let Reader::Lines(marks) = reader { marks } else { CODE };
+        lines(text.trim_start_matches('\u{feff}'), marks)
+    })
+}
+
+pub fn understood(reader: Reader, bytes: &[u8]) -> Option<Declared> {
     let text = String::from_utf8_lossy(bytes);
     let text = text.trim_start_matches('\u{feff}');
-    let read = match reader {
+    match reader {
         Reader::Npm => json(text, npm),
         Reader::Composer => json(text, composer),
         Reader::Cargo => toml(text, cargo),
         Reader::Python => toml(text, python),
         Reader::Pipfile => toml(text, pipfile),
         Reader::Lines(_) => None,
-    };
-    read.unwrap_or_else(|| match reader {
-        Reader::Lines(marks) => lines(text, marks),
-        _ => lines(text, CODE),
-    })
+    }
+}
+
+pub fn requirements(text: &str) -> Declared {
+    let mut declared = Declared::default();
+    let Pinned { text, loose } = pinned(text);
+    for line in text.lines().chain(loose.iter().map(String::as_str)).map(str::trim) {
+        let is_name = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+        let after = line.trim_start_matches(is_name).trim_start().chars().next();
+        let starts = line.starts_with(|c: char| c.is_ascii_alphanumeric());
+        if starts && after.is_none_or(|next| "[<>=!~;@(".contains(next)) {
+            requirement(line, &mut declared);
+        } else if !line.is_empty() && !line.starts_with('-') {
+            *declared.lines.entry(line.to_string()).or_default() += 1;
+        }
+    }
+    declared
 }
 
 fn lines(text: &str, marks: &[&str]) -> Declared {
@@ -73,6 +96,7 @@ fn json(text: &str, read: fn(&Value, &mut Declared)) -> Option<Declared> {
 }
 
 fn npm(value: &Value, declared: &mut Declared) {
+    declared.elsewhere.extend(value["name"].as_str().map(str::to_string));
     for section in ["dependencies", "devDependencies", "optionalDependencies"] {
         for (name, wanted) in value[section].as_object().into_iter().flatten() {
             let wanted = wanted.as_str().unwrap_or_default();
@@ -87,6 +111,31 @@ fn npm(value: &Value, declared: &mut Declared) {
         for (name, wanted) in value[section].as_object().into_iter().flatten() {
             *declared.lines.entry(format!("{section} {name} {wanted}")).or_default() += 1;
         }
+    }
+    for table in [&value["overrides"], &value["resolutions"], &value["pnpm"]["overrides"]] {
+        replaced(table, "", &mut declared.elsewhere);
+    }
+}
+
+fn replaced(table: &Value, parent: &str, elsewhere: &mut BTreeSet<String>) {
+    for (key, wanted) in table.as_object().into_iter().flatten() {
+        let name = if key == "." { parent } else { replaced_name(key) };
+        match wanted.as_str() {
+            Some(wanted) if wanted.contains([':', '/']) => _ = elsewhere.insert(name.to_string()),
+            _ => replaced(wanted, name, elsewhere),
+        }
+    }
+}
+
+pub fn replaced_name(key: &str) -> &str {
+    let key = key.rsplit('>').next().unwrap_or(key).trim();
+    let key = key
+        .rfind('@')
+        .filter(|at| *at > 0 && !key[..*at].ends_with('/'))
+        .map_or(key, |at| &key[..at]);
+    match key.rfind("/@").or_else(|| if key.starts_with('@') { None } else { key.rfind('/') }) {
+        Some(at) => &key[at + 1..],
+        None => key,
     }
 }
 
@@ -203,6 +252,8 @@ pub fn as_lock(wanted: &[Wanted]) -> String {
 }
 
 fn composer(value: &Value, declared: &mut Declared) {
+    let own = value["name"].as_str();
+    declared.elsewhere.extend(own.map(|name| plain("Packagist", name).into_owned()));
     for section in ["require", "require-dev"] {
         let wanted = value[section].as_object().into_iter().flatten();
         for (name, wanted) in wanted.filter(|(name, _)| name.contains('/')) {
@@ -222,7 +273,17 @@ fn inside<'a, 'b>(table: &'a DeTable<'b>, path: &[&str]) -> Option<&'a DeTable<'
     path.iter().try_fold(table, |table, key| table.get(*key)?.get_ref().as_table())
 }
 
+fn text_in(table: &DeTable, path: &[&str], key: &str) -> Option<String> {
+    Some(inside(table, path)?.get(key)?.get_ref().as_str()?.to_string())
+}
+
 fn cargo(table: &DeTable, declared: &mut Declared) {
+    declared.elsewhere.extend(text_in(table, &["package"], "name"));
+    let replaced = inside(table, &["replace"]).into_iter().flatten();
+    declared.elsewhere.extend(replaced.filter_map(|(name, _)| {
+        let name = name.get_ref().rsplit('#').next()?;
+        Some(name.split([':', '@']).next()?.to_string())
+    }));
     crates(table, declared);
     inside(table, &["workspace"]).into_iter().for_each(|table| crates(table, declared));
     for (_, target) in inside(table, &["target"]).into_iter().flatten() {
@@ -248,24 +309,45 @@ fn wanted(table: &DeTable, declared: &mut Declared, python: bool) {
                 continue;
             }
         }
-        let text = match value.get_ref() {
-            DeValue::String(text) => text.to_string(),
-            DeValue::Table(options) => {
-                let key = |key: &str| Some(options.get(key)?.get_ref().as_str()?.to_string());
-                if options.contains_key("path") || options.contains_key("workspace") {
-                    continue;
-                }
-                name = key("package").unwrap_or(name);
-                let keys = ["version", "git", "branch", "tag", "rev", "url"];
-                keys.iter().filter_map(|one| key(one)).collect::<Vec<_>>().join(" ")
+        match value.get_ref() {
+            DeValue::String(text) => declared.add(&name, text),
+            DeValue::Array(several) => {
+                let several = several.iter().map(|one| one.get_ref());
+                several.for_each(|one| option(&name, one, declared));
             }
-            _ => String::new(),
-        };
-        declared.add(&name, &text);
+            one => option(&name, one, declared),
+        }
     }
 }
 
+fn option(name: &str, value: &DeValue, declared: &mut Declared) {
+    let DeValue::Table(options) = value else {
+        return declared.add(name, value.as_str().unwrap_or_default());
+    };
+    let key = |key: &str| Some(options.get(key)?.get_ref().as_str()?.to_string());
+    let name = key("package").unwrap_or_else(|| name.to_string());
+    if options.contains_key("path") {
+        declared.elsewhere.insert(name);
+        return;
+    }
+    if options.contains_key("workspace") {
+        return;
+    }
+    let places = ["git", "branch", "tag", "rev", "url", "registry", "registry-index"];
+    let places = places.iter().chain(&["source", "index", "file"]);
+    let places = places.filter_map(|one| Some(format!("{one}:{}", key(one)?)));
+    let all = key("version").into_iter().chain(places).collect::<Vec<_>>();
+    declared.add(&name, &all.join(" "));
+}
+
 fn python(table: &DeTable, declared: &mut Declared) {
+    for path in [&["project"][..], &["tool", "poetry"]] {
+        let own = text_in(table, path, "name");
+        declared.elsewhere.extend(own.map(|name| plain("PyPI", &name).into_owned()));
+    }
+    let sources = inside(table, &["tool", "uv", "sources"]).into_iter().flatten();
+    let sources = sources.map(|(name, _)| plain("PyPI", name.get_ref()).into_owned());
+    declared.elsewhere.extend(sources);
     let list = |value: &DeValue, declared: &mut Declared| {
         for one in value.as_array().into_iter().flatten() {
             if let Some(text) = one.get_ref().as_str() {
@@ -301,8 +383,14 @@ fn requirement(text: &str, declared: &mut Declared) {
     let text = text.trim();
     let end = text.find(|c: char| !c.is_ascii_alphanumeric() && !"-_.".contains(c));
     let (name, wanted) = text.split_at(end.unwrap_or(text.len()));
-    if !name.is_empty() && !wanted.contains("file:") {
-        declared.add(&plain("PyPI", name), wanted.trim());
+    if name.is_empty() {
+        return;
+    }
+    let name = plain("PyPI", name);
+    if wanted.contains("file:") {
+        declared.elsewhere.insert(name.into_owned());
+    } else {
+        declared.add(&name, wanted.trim());
     }
 }
 

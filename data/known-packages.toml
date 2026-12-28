@@ -1,0 +1,79 @@
+origin = "Written by hand for Stardome: names of well-known public packages, from general knowledge. Not copied from any list. Only the names are here, and names carry no license."
+
+npm = """
+react react-dom react-router react-router-dom react-redux react-hook-form react-query react-native react-scripts react-select react-icons
+preact preact-render-to-string solid-js svelte vue vue-router vuex pinia nuxt next next-auth next-themes gatsby astro remix angular jquery backbone ember-source
+redux redux-thunk redux-saga reselect immer immutable mobx mobx-react zustand jotai recoil xstate swr
+express express-session express-validator express-rate-limit koa koa-router fastify restify connect body-parser cookie-parser cookie-session cors helmet morgan multer compression serve-static
+lodash lodash-es underscore ramda async bluebird rxjs moment moment-timezone dayjs date-fns luxon uuid nanoid
+axios request got node-fetch cross-fetch isomorphic-fetch superagent undici ky form-data follow-redirects
+chalk colors kleur picocolors ansi-styles strip-ansi supports-color commander yargs yargs-parser minimist inquirer prompts ora figlet boxen
+debug winston pino bunyan log4js dotenv dotenv-expand cross-env cross-spawn execa shelljs rimraf mkdirp glob globby minimatch micromatch chokidar fs-extra graceful-fs
+typescript ts-node ts-jest ts-loader tslib tslint tsx tsup eslint eslint-config-prettier eslint-plugin-import eslint-plugin-react eslint-plugin-react-hooks eslint-plugin-prettier prettier husky lint-staged
+webpack webpack-cli webpack-dev-server webpack-merge rollup vite vitest esbuild parcel gulp grunt browserify terser uglify-js nodemon concurrently turbo lerna
+babel-loader babel-jest babel-eslint css-loader style-loader sass-loader file-loader url-loader html-webpack-plugin mini-css-extract-plugin
+jest jest-environment-jsdom mocha chai sinon ava karma jasmine cypress playwright puppeteer nock supertest jsdom cheerio nyc
+sass node-sass less stylus postcss postcss-loader autoprefixer tailwindcss tailwind-merge bootstrap styled-components classnames clsx
+mongoose mongodb mysql mysql2 pg pg-promise sqlite3 better-sqlite3 redis ioredis sequelize typeorm knex prisma drizzle-orm
+jsonwebtoken passport passport-local passport-jwt bcrypt bcryptjs crypto-js validator joi yup zod ajv
+socket.io socket.io-client ws graphql graphql-tag apollo-server apollo-client openai langchain ethers web3
+electron electron-builder sharp jimp canvas three chart.js d3 leaflet marked markdown-it highlight.js prismjs handlebars mustache ejs pug nunjucks
+semver qs query-string path-to-regexp mime mime-types iconv-lite js-yaml yaml xml2js fast-xml-parser csv-parse papaparse
+nodemailer aws-sdk firebase firebase-admin stripe twilio discord.js telegraf bull bullmq amqplib kafkajs cron node-cron node-schedule
+event-stream eventemitter3 inherits isarray safe-buffer readable-stream through2 left-pad is-odd color color-convert color-name
+core-js regenerator-runtime framer-motion formik axios-retry axios-mock-adapter storybook zone.js
+"""
+
+npm_scopes = """
+@angular @angular-devkit @anthropic-ai @apollo @astrojs @aws-cdk @aws-sdk @azure @babel @chakra-ui @commitlint @emotion @eslint @expo @faker-js
+@fastify @floating-ui @fortawesome @google-cloud @grpc @headlessui @heroicons @hookform @jest @langchain @mui @nestjs @next @ngrx @nuxt @octokit
+@opentelemetry @playwright @prisma @radix-ui @reduxjs @remix-run @rollup @sentry @smithy @storybook @stripe @supabase @sveltejs @swc @tailwindcss
+@tanstack @testing-library @trpc @types @typescript-eslint @vercel @vitejs @vitest @vue @vueuse
+"""
+
+PyPI = """
+requests urllib3 httpx aiohttp httplib2 certifi charset-normalizer idna chardet websockets websocket-client grpcio
+numpy pandas scipy matplotlib seaborn plotly bokeh scikit-learn scikit-image statsmodels sympy networkx numba cython polars pyarrow dask xarray
+torch torchvision torchaudio tensorflow keras jax transformers datasets tokenizers accelerate diffusers huggingface-hub sentence-transformers spacy nltk gensim xgboost lightgbm catboost
+openai anthropic langchain tiktoken
+django djangorestframework django-cors-headers django-filter django-environ django-redis django-allauth flask flask-cors flask-login flask-sqlalchemy flask-wtf flask-migrate flask-restful
+fastapi starlette uvicorn gunicorn tornado bottle sanic pyramid werkzeug jinja2 markupsafe itsdangerous click typer rich colorama tqdm termcolor tabulate
+sqlalchemy alembic psycopg psycopg2 psycopg2-binary asyncpg pymysql mysqlclient mysql-connector-python pymongo redis celery kombu peewee
+pydantic pydantic-settings marshmallow attrs cattrs jsonschema orjson ujson simplejson pyyaml toml tomli tomlkit lxml beautifulsoup4 html5lib defusedxml xmltodict
+pytest pytest-cov pytest-mock pytest-asyncio pytest-xdist pytest-django tox nox coverage mock hypothesis faker factory-boy responses freezegun selenium playwright scrapy
+black isort flake8 pylint mypy ruff bandit autopep8 pycodestyle pyflakes pre-commit
+setuptools wheel pip virtualenv pipenv poetry build twine packaging six typing-extensions
+boto3 botocore s3transfer awscli google-cloud-storage google-auth google-api-python-client azure-storage-blob azure-identity stripe twilio sendgrid slack-sdk
+cryptography pycryptodome pycryptodomex pynacl paramiko bcrypt passlib pyjwt python-jose oauthlib requests-oauthlib authlib
+python-dateutil python-dotenv python-multipart python-telegram-bot pytz tzdata arrow pendulum pillow opencv-python opencv-python-headless imageio reportlab pypdf pypdf2 openpyxl xlrd xlsxwriter python-docx
+psutil watchdog schedule apscheduler loguru structlog sentry-sdk tenacity cachetools joblib cloudpickle pygments markdown docutils sphinx mkdocs mkdocs-material
+jupyter jupyterlab notebook ipython ipykernel ipywidgets nbconvert gradio streamlit pygame pyinstaller pywin32 pyserial pyzmq fabric ansible docker kubernetes discord
+"""
+
+"crates.io" = """
+serde serde_json serde_derive serde_yaml serde_urlencoded serde_with toml toml_edit bincode postcard prost ron csv quick-xml
+tokio tokio-util tokio-stream tokio-rustls futures futures-util futures-core async-trait async-std async-stream smol mio pin-project pin-project-lite
+reqwest hyper hyper-util hyper-rustls hyper-tls http http-body tower tower-http axum actix-web actix-rt rocket warp tide tonic ureq surf tungstenite tokio-tungstenite
+clap clap_derive structopt argh lexopt anyhow thiserror eyre color-eyre miette
+log env_logger tracing tracing-subscriber tracing-log fern slog pretty_env_logger
+rand rand_core rand_chacha getrandom uuid chrono time humantime regex regex-syntax aho-corasick memchr nom pest pest_derive logos
+syn quote proc-macro2 proc-macro-error darling paste cfg-if bitflags lazy_static once_cell itertools either smallvec arrayvec indexmap hashbrown ahash fxhash rustc-hash dashmap parking_lot crossbeam crossbeam-channel crossbeam-utils rayon
+bytes byteorder libc nix winapi windows windows-sys rustix tempfile walkdir globset ignore glob dirs which notify semver url percent-encoding base64 hex
+sha1 sha2 md-5 hmac digest aes aes-gcm chacha20poly1305 ed25519-dalek curve25519-dalek rsa ring rustls openssl openssl-sys native-tls webpki-roots argon2 bcrypt jsonwebtoken secp256k1
+sqlx diesel rusqlite postgres tokio-postgres redis mongodb sea-orm
+criterion proptest quickcheck insta mockall serial_test rstest trybuild wiremock
+wasm-bindgen web-sys js-sys wasm-bindgen-futures yew leptos dioxus tauri egui eframe iced winit wgpu bevy glam nalgebra ndarray num num-traits num-bigint num-derive
+cc bindgen cmake pkg-config flate2 zip tar zstd image png ratatui crossterm colored termcolor indicatif console dialoguer rustyline
+ethers solana-sdk rust_decimal strum strum_macros derive_more typenum generic-array zeroize subtle
+"""
+
+Packagist = """
+symfony/console symfony/http-foundation symfony/http-kernel symfony/routing symfony/event-dispatcher symfony/process symfony/finder symfony/yaml symfony/mailer symfony/validator symfony/translation symfony/framework-bundle symfony/dotenv symfony/http-client
+laravel/framework laravel/sanctum laravel/passport laravel/tinker laravel/socialite laravel/horizon laravel/telescope laravel/pint laravel/sail illuminate/support illuminate/database
+guzzlehttp/guzzle guzzlehttp/psr7 guzzlehttp/promises monolog/monolog psr/log psr/container psr/http-message psr/cache psr/simple-cache
+doctrine/orm doctrine/dbal doctrine/annotations doctrine/collections doctrine/inflector doctrine/migrations
+phpunit/phpunit mockery/mockery pestphp/pest fakerphp/faker phpstan/phpstan vimeo/psalm squizlabs/php_codesniffer friendsofphp/php-cs-fixer
+twig/twig nesbot/carbon ramsey/uuid vlucas/phpdotenv league/flysystem league/oauth2-client league/commonmark league/csv firebase/php-jwt predis/predis phpmailer/phpmailer
+nikic/php-parser nikic/fast-route composer/composer slim/slim cakephp/cakephp yiisoft/yii2 codeigniter4/framework drupal/core spatie/laravel-permission livewire/livewire filament/filament inertiajs/inertia-laravel
+aws/aws-sdk-php stripe/stripe-php sentry/sentry intervention/image barryvdh/laravel-debugbar dompdf/dompdf phpoffice/phpspreadsheet mpdf/mpdf phpseclib/phpseclib
+"""

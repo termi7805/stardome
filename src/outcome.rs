@@ -6,7 +6,7 @@ use crate::config::{self, Action, Applied, Treatment};
 use crate::content::{Change, RepoPath, Side};
 use crate::dismissals::{self, Dismissals, Entry};
 use crate::findings::{self, Notice, Origin};
-use crate::module::{self, Failure, Finding, Module, Need, Report};
+use crate::module::{self, Failure, Finding, Module, Need, Refusal, Report};
 use crate::scope::{Base, Collected, Scope, Unreviewed};
 use crate::texts::{Lang, Reason};
 
@@ -118,8 +118,12 @@ pub fn review(
         .count();
     let files = worktree.files.len();
     let held = |module: &dyn Module| {
-        let refusal = module.refusal().filter(|_| settings.works(module));
-        refusal.map(Failure::Held)
+        let not_consented = || {
+            let text = lang.needs_consent(module.name());
+            (!settings.consents(module.name())).then_some(Refusal { text, waits: false })
+        };
+        let refusal = module.refusal().or_else(not_consented);
+        refusal.filter(|_| settings.works(module)).map(Failure::Held)
     };
     let mut states: Vec<_> = modules
         .iter()
@@ -144,6 +148,7 @@ pub fn review(
         let is_its_own = matches!(origin, Origin::Current | Origin::Staged);
         settings.works(module)
             && module.refusal().is_none()
+            && settings.consents(module.name())
             && (is_its_own || module.reads_ignored())
     };
     for (state, module) in states.iter_mut().zip(modules).filter(|(state, _)| state.asleep) {

@@ -6,7 +6,7 @@ Security review for changes made by coding agents: local, without AI and split i
 
 It compares the code before and after a change and reports what is new: secrets written in the code, disabled tests, silenced warnings, wider permissions, or hidden text meant to trick an agent.
 
-**Status:** in development. `stardome check` already reviews changes with six modules: [`stardome:secrets`](#the-stardomesecrets-module), [`stardome:traps`](#the-stardometraps-module), [`stardome:agents`](#the-stardomeagents-module), [`stardome:dependencies`](#the-stardomedependencies-module), [`stardome:defenses`](#the-stardomedefenses-module) and [`stardome:environment`](#the-stardomeenvironment-module). [`stardome.toml`](#settings) decides what blocks and what only warns, and a single finding can be [dismissed with a reason](#dismissals).
+**Status:** in development. `stardome check` already reviews changes with seven modules: [`stardome:secrets`](#the-stardomesecrets-module), [`stardome:traps`](#the-stardometraps-module), [`stardome:agents`](#the-stardomeagents-module), [`stardome:dependencies`](#the-stardomedependencies-module), [`stardome:defenses`](#the-stardomedefenses-module), [`stardome:environment`](#the-stardomeenvironment-module) and [`stardome:packages`](#the-stardomepackages-module), which is off until you turn it on. [`stardome.toml`](#settings) decides what blocks and what only warns, and a single finding can be [dismissed with a reason](#dismissals).
 
 ## Installing
 > **There is nothing to download yet.** No version has been published and this repository is still private. For now, [build it](#building). This section describes how it will work from the first version on.
@@ -310,6 +310,7 @@ A project that sets one thing follows your default settings in the rest, also wh
 - **They only count on your computer.** Another person, or a server, does not have them. What the whole team needs goes in `stardome.toml`.
 - **Asking for less is said in every review:** if your default settings ask for less than usual, and if a project asks for less than them.
 - **With mistakes, they are not used** and every review is incomplete until they are fixed.
+- **They are the only place that turns on [`stardome:packages`](#the-stardomepackages-module),** because it uses the internet.
 - **`stardome:dependencies` still waits** for its first download. Your default settings only say what to do with it afterwards.
 
 ### Which settings are used
@@ -788,7 +789,7 @@ stardome download
 It downloads OSV-Scanner and the data for the kinds of dependencies in the project. To choose them, name them: `stardome download npm PyPI`. Before downloading, it says what, from where and how big it is. The npm data is by far the largest, over 200 MB, because it lists every known malicious package.
 
 - **What is sent.** Only requests for those files, to `github.com` and `osv-vulnerabilities.storage.googleapis.com`. Those servers see your address and which kinds of dependencies you ask for (npm, PyPI…), never which ones you have.
-- **`stardome check` never uses the internet,** and downloads nothing on its own. OSV-Scanner runs in its offline mode.
+- **`stardome check` never uses the internet for this,** and downloads nothing on its own. OSV-Scanner runs in its offline mode.
 - **Updating the data:** run `stardome download` again. Without names, it covers what the project needs and what you already had. It only downloads what has changed.
 - **How old it is.** From the first download on, every review that uses the data says its date. When it is more than 30 days old, the review is incomplete until you update it.
 - **`stardome tools`** says what is there, its date and its size, in one line of JSON.
@@ -861,6 +862,62 @@ The project cannot hide findings: its `osv-scanner.toml` is not used. Stardome d
 - A new vulnerability in a version you already had. To see those, review the whole project with `stardome check`.
 - Whether a `package-lock.json` tells the truth: what it says is what is reviewed.
 - Kinds of dependency files that are not in any of these lists.
+
+## The `stardome:packages` module
+Looks at the packages that a change adds and reports the ones that do not exist, are very recent or have a name almost equal to a well-known one. An agent can make up the name of a package, and someone else can register it.
+
+**It is off until you turn it on,** because it asks the public registries over the internet:
+
+```
+stardome set stardome:packages block --default
+```
+
+That goes in your [default settings](#default-settings). **A project cannot turn it on:** if its `stardome.toml` asks for it and you have not, nothing is sent and the review is incomplete, saying why. Once it is on, a project can set it to `"warn"` or `"off"`.
+
+| Rule | What it reports | Severity |
+|---|---|---|
+| `stardome:packages/nonexistent-package` | The public registry has no package with that name | High |
+| `stardome:packages/similar-name` | The name is almost equal to the one of a well-known package: one letter more, less, changed or swapped, or other separators | High if it is also very recent; low if it is over a year old; medium for the rest |
+| `stardome:packages/recent-package` | The registry has nothing of it from more than 30 days ago | Medium |
+
+With `recommended`, a very recent package only warns. With `strict`, it blocks.
+
+- **Only new packages.** A new version of a package that the project already had is not looked at, and neither is one that another file of the project already asks for. In the whole project, with `stardome check`, all of them are new.
+- **Only a clear answer counts.** A package does not exist if the official registry says so, with a 404, and at that moment it does answer for a package that is known to exist. Without a connection, with too many requests or with an odd answer, the package is listed under "Not reviewed" and the review is incomplete.
+
+### What it sends
+One request for each new name, with the name and nothing else: no version, no file, no project and no identifier of yours. The registry sees your address, as when you install a package, and that the request comes from `stardome`.
+
+| Dependencies | Files | Asked to |
+|---|---|---|
+| npm | `package.json` | `registry.npmjs.org` |
+| PyPI | `pyproject.toml`, `Pipfile`, `requirements*.txt`, `requirements*.in` | `pypi.org` |
+| crates.io | `Cargo.toml` | `index.crates.io` |
+| Packagist | `composer.json` | `repo.packagist.org` |
+
+- **The project cannot choose the server.** They are always those four, over HTTPS and without following redirections.
+- **Well-known packages are not asked about,** such as `react` or `requests`. Their names come in `data/known-packages.toml`.
+- **Nothing is saved.** Each review asks again, up to 200 names. The result says how many were looked up and where.
+
+It needs `curl`, and uses the proxy of your system, if there is one.
+
+### What it never sends
+When in doubt, a name is not sent, and the result says which ones and why. That does not make the review incomplete.
+
+- **What does not come from the registry:** a path, a workspace, a Git or web address, a `catalog:`, or another registry named next to it.
+- **Packages of the project itself:** the names in its own `package.json`, `Cargo.toml`, `pyproject.toml` and `composer.json`, and those it replaces with `overrides`, `resolutions`, `[patch]` or `[tool.uv.sources]`.
+- **Everything of a kind, if there is another registry for it.** It is looked for in the project (`.npmrc`, `.yarnrc`, `.yarnrc.yml`, `bunfig.toml`, `pnpm-workspace.yaml`, `publishConfig`, `pip.conf`, `uv.toml`, `pyproject.toml`, `Pipfile`, the options of `requirements.txt`, `.cargo/config.toml` and the `repositories` of `composer.json`), also as it was before the change and in files that Git ignores; in the folders above it; and in your own settings and environment variables. If one of those files cannot be read, nothing of that kind is sent either.
+- **npm scopes that are not known to be public,** such as `@company/tool`. The registry says that a private package does not exist, so there would be no way to tell.
+
+Similar names are looked for on your computer, so they are also reported for packages that are not sent because of the registry or the scope.
+
+### What `stardome:packages` misses
+- **A private registry that leaves no trace** in the project or on your computer, such as one that is only set in CI. A name without a scope would be sent, and reported as nonexistent. Say in the project which registry it comes from.
+- Go, Maven, NuGet, RubyGems and the other kinds, and what is written in `setup.py`. The result says which files were not looked at.
+- The packages that your dependencies bring, and a lockfile that changes on its own.
+- Whether the version exists, and very recent versions of a package that already existed.
+- Whether a package is harmful: an old one with a different name can be. For the known ones, use [`stardome:dependencies`](#the-stardomedependencies-module).
+- Names that imitate a package that is not in the list, or that add a word to it, such as `react-official`.
 
 ## The `stardome:defenses` module
 Reports code that protects less than before. It compares the whole change: a protection that moves to another place or file, or is written in another way, has not been lost, and what was already weak is not reported. Each finding says what there was before, or what happens if nothing is said.

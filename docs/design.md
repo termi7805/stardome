@@ -48,7 +48,7 @@ stardome add user/module  brings a module from Git, with its version pinned
 | `stardome:patterns` | Injection, weak cryptography and similar | Opengrep |
 | `stardome:packages` | New dependencies that do not exist, are very recent or have a misleading name | Our own, with internet |
 
-The first version has `stardome:secrets`, `stardome:traps`, `stardome:agents` and `stardome:dependencies`. Those four, `stardome:defenses` and `stardome:environment` already work: [`stardome:secrets`](../README.md#the-stardomesecrets-module), [`stardome:traps`](../README.md#the-stardometraps-module), [`stardome:agents`](../README.md#the-stardomeagents-module), [`stardome:dependencies`](../README.md#the-stardomedependencies-module), [`stardome:defenses`](../README.md#the-stardomedefenses-module) and [`stardome:environment`](../README.md#the-stardomeenvironment-module). Their rules are in the README.
+The first version has `stardome:secrets`, `stardome:traps`, `stardome:agents` and `stardome:dependencies`. Those four, `stardome:defenses`, `stardome:environment` and `stardome:packages` already work: [`stardome:secrets`](../README.md#the-stardomesecrets-module), [`stardome:traps`](../README.md#the-stardometraps-module), [`stardome:agents`](../README.md#the-stardomeagents-module), [`stardome:dependencies`](../README.md#the-stardomedependencies-module), [`stardome:defenses`](../README.md#the-stardomedefenses-module), [`stardome:environment`](../README.md#the-stardomeenvironment-module) and [`stardome:packages`](../README.md#the-stardomepackages-module). Their rules are in the README.
 
 **Names.** The `stardome:` prefix is reserved for the official modules: Stardome refuses to start with any other module that uses it. A rule is named after its module, as in `stardome:traps/empty-test`. The names of rules and settings are always in English; the messages, in the language of the person.
 
@@ -169,6 +169,17 @@ STARDOME_DATA=<folder that has stardome/ inside> \
   cargo test --test dependencies the_real_scanner -- --ignored
 ```
 
+## How new packages are looked up
+1. **Names.** The files that ask for dependencies are read as in `stardome:dependencies`. Only names that no file of the project had count.
+2. **What is private.** `src/packages/sources.rs` looks for other registries, and `declared.rs` for what comes from another place. What is left, and is not a well-known name, is asked.
+3. **Requests.** `curl` runs once for each name, a few at a time, with limits of time and size and without the settings of `curl` itself. The name must have the usual characters of its registry before it becomes part of an address.
+4. **Check of the answer.** It must be about that package. If there is a 404, one more request asks for a package that exists: a network that answers 404 to everything is not believed.
+
+- **The date is the one the registry writes.** Packagist also gives the date of the commit, which its author chooses: it is not used.
+- **Settings only close.** The worst that a project can do with its files is to keep a name from being looked up, and that is always said.
+- **The person turns it on, and nobody else.** `Settings::consents` only looks at the default settings of the person. The settings of a project count for everything else, but those of a repository that was just cloned were written by someone else, and here they would make this computer send something.
+- **The list of well-known names is our own.** It is in `data/known-packages.toml`, written by hand. A name in it is taken as existing, so only add names you are sure of. Similar names are only looked for from five characters on, and not within the same scope or vendor.
+
 ## Settings
 Profiles, modules, exceptions, [your own rules](../README.md#your-own-rules) and [your own modules](../README.md#your-own-modules) are in the [README](../README.md#settings).
 
@@ -272,7 +283,7 @@ What is kept and how it counts is in the [README](../README.md#history-and-guide
 - It reviews code that may be hostile: it does not build it, does not run it and does not trust the settings that the change brings.
 - It reads the repository with basic `git` commands, which do not run filters or diff programs, and overrides whatever its configuration could launch. Stardome reads the files itself, without following links.
 - It cleans the text that comes from the repository so that it cannot alter the terminal or change the order of what is read.
-- OSV-Scanner, the only external tool of the official modules, has a pinned version and is checked to be the authentic one every time. The internet is only used by `stardome download`, `stardome add` and your own modules that you let use it.
+- OSV-Scanner, the only external tool of the official modules, has a pinned version and is checked to be the authentic one every time. The internet is only used by `stardome download`, `stardome add`, `stardome:packages` if you turn it on, and your own modules that you let use it.
 - Secrets that are found are always shown masked.
 - An incomplete review counts as incomplete, not as clean.
 
@@ -285,7 +296,7 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 - It is not good at finding logic failures or badly planned permissions.
 - It can give false findings and leave problems undetected.
 - Whoever can write in `.git` can move the base branch or hide new files with `.git/info/exclude`; if they are agent settings, they are shown but do not block. To avoid the first, give the commit with `--base`.
-- Whoever can write in the configuration folder can change the default settings. Every review says what they lower. A repository that holds that folder, such as one with the personal settings of a computer, does not get a finding for it.
+- Whoever can write in the configuration folder can change the default settings, also to turn on `stardome:packages`. Every review says what they lower. A repository that holds that folder, such as one with the personal settings of a computer, does not get a finding for it.
 - Whoever can write in the data folder of Stardome can change the vulnerability data together with its written sum and date. That sum tells damage, not deceit. OSV-Scanner itself cannot be changed that way: its sum is inside Stardome.
 - Whoever can write in the data folder can also change the history, and accept guidelines. Nothing in the project can.
 - On Windows, the project configuration can make Git open a network path. This is unsolved.
@@ -315,7 +326,9 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 | `stardome:dependencies` is not in use until the person downloads what it needs | Otherwise, every change in dependencies would leave the review incomplete for people who never asked for it. It is still said, in `pending`, so that it does not look like "no problems". Once downloaded, or if the settings ask for it, whatever is missing makes the review incomplete |
 | The first download is kept whole or not at all | If only some kinds were kept after canceling, the module would be in use and the others would leave the review incomplete |
 | A program that downloads cancels by closing the standard input | It works the same on every system, and also if that program closes or fails. Stardome has time to delete what was half done |
-| `curl` for downloads, and not a library | Few commands need the internet. Without network code in the program, a review cannot use it by mistake |
+| `curl` for downloads, and not a library | Few commands need the internet. Without network code in the program, a review cannot use it by mistake: only `stardome:packages` does, when it is on |
+| `stardome:packages` uses `curl` too, and only in that module | It adds no library, and it stays easy to see that the rest of a review does not use the internet |
+| `stardome:packages` does not make the review incomplete for private names | It would never be complete in a project that has them. What was not asked is still said |
 | Data that is more than 30 days old makes the review incomplete | New vulnerabilities appear every day: with old data, "nothing found" says little |
 | `stardome:defenses` and `stardome:environment` compare the whole change, not file by file | Moving code would look like removing a protection in one place and adding a weakness in another |
 | Access checks are recognised by the marks of the frameworks and by their name | Understanding what each program does is not possible without running it. A few well-known marks give few false alarms, and the README says what is left out |

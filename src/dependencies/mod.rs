@@ -1,6 +1,6 @@
-mod declared;
+pub mod declared;
 pub mod download;
-mod kinds;
+pub mod kinds;
 mod place;
 mod scanner;
 mod texts;
@@ -10,6 +10,7 @@ mod versions;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -23,6 +24,7 @@ use scanner::{Answer, Flaw, Package, Staged};
 use toolbox::{Data, Missing, Toolbox};
 
 pub use kinds::ECOSYSTEMS;
+pub use scanner::same_name;
 
 pub const NAME: &str = "stardome:dependencies";
 const RULES: [&str; 2] =
@@ -414,6 +416,12 @@ impl Module for Dependencies {
 
 pub fn ecosystem(path: &RepoPath) -> Option<&'static str> {
     kinds::of(path).map(|kind| kind.ecosystem).filter(|name| !name.is_empty())
+}
+
+pub fn place(version: &Version, ecosystem: &str, name: &str, wanted: &str) -> Option<Range<usize>> {
+    let finder = Finder::new(version, ecosystem);
+    let quoted = finder.find(&Package::named(ecosystem, &format!("\"{name}\""), wanted));
+    quoted.or_else(|| finder.find(&Package::named(ecosystem, name, wanted)))
 }
 
 fn pins(bytes: &[u8], before: Option<&[u8]>) -> Option<(String, Vec<String>)> {

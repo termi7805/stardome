@@ -15,6 +15,7 @@ mod manage;
 mod module;
 mod outcome;
 mod own;
+mod packages;
 mod programs;
 mod rules;
 mod sarif;
@@ -41,6 +42,7 @@ pub use history::place as history_place;
 pub use module::{Finding, Location, Module, Report, Severity, silence_module_panics};
 pub use outcome::Verdict;
 pub use own::place as own_place;
+pub use packages::Registries;
 
 use config::Mistake;
 use config::rules::Rule;
@@ -62,6 +64,7 @@ pub fn modules(lang: Lang) -> Vec<Arc<dyn Module>> {
         Arc::new(dependencies::Dependencies::new(lang)),
         Arc::new(defenses::Defenses { lang }),
         Arc::new(environment::Environment { lang }),
+        Arc::new(packages::Packages::new(lang)),
     ]
 }
 
@@ -77,6 +80,7 @@ pub struct Limits {
     pub history: Option<PathBuf>,
     pub own: Option<PathBuf>,
     pub origin: String,
+    pub registries: Option<Registries>,
 }
 
 impl Default for Limits {
@@ -91,6 +95,7 @@ impl Default for Limits {
             history: None,
             own: None,
             origin: "https://github.com".to_string(),
+            registries: None,
         }
     }
 }
@@ -254,7 +259,8 @@ fn examine(
 ) -> Result<Outcome, Problem> {
     let collected = scope::collect(folder, request, modules, limits)?;
     let settings = &collected.config.settings;
-    let modules = rules::with_own(modules, settings, console.lang);
+    let modules = packages::placed(modules, folder, limits, console.lang);
+    let modules = rules::with_own(&modules, settings, console.lang);
     let (config, only_changes) = (&collected.config, collected.scope.only_changes);
     let modules = &own::with_own(&modules, folder, config, only_changes, limits, console.lang)?[..];
     let running: Vec<_> = modules.iter().filter(|one| settings.works(&***one)).collect();
