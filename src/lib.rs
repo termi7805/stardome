@@ -41,7 +41,7 @@ pub use content::{Change, File, Hunk, RepoPath, Side, Version};
 pub use history::place as history_place;
 pub use module::{Finding, Location, Module, Report, Severity, silence_module_panics};
 pub use outcome::Verdict;
-pub use own::place as own_place;
+pub use own::{Internet, Outside, Way, place as own_place, relay};
 pub use packages::Registries;
 
 use config::Mistake;
@@ -79,6 +79,7 @@ pub struct Limits {
     pub defaults: Option<PathBuf>,
     pub history: Option<PathBuf>,
     pub own: Option<PathBuf>,
+    pub way: Way,
     pub origin: String,
     pub registries: Option<Registries>,
 }
@@ -94,6 +95,7 @@ impl Default for Limits {
             defaults: None,
             history: None,
             own: None,
+            way: Way { program: None, outside: Arc::new(Internet) },
             origin: "https://github.com".to_string(),
             registries: None,
         }

@@ -65,6 +65,7 @@ pub struct Report {
     pub outside: Vec<RepoPath>,
     pub remarks: Vec<String>,
     pub doubts: Vec<String>,
+    pub refused: Option<String>,
 }
 
 #[derive(Clone, Debug)]

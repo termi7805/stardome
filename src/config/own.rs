@@ -10,6 +10,9 @@ const MOST: usize = 20;
 const MOST_WORDS: usize = 50;
 const MOST_PLACES: usize = 100;
 const LONGEST_WORD: usize = 500;
+const MOST_SITES: usize = 20;
+const LONGEST_SITE: usize = 253;
+const LONGEST_LABEL: usize = 63;
 const SPECIAL: &str = "'\"\\$`|&;<>()*?[]{}~#!";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,7 +20,15 @@ pub struct Own {
     pub name: String,
     pub source: Source,
     pub places: Vec<(String, Pattern)>,
-    pub network: bool,
+    pub network: Network,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Network {
+    #[default]
+    None,
+    Sites(Vec<String>),
+    Open,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,8 +49,40 @@ pub enum Flaw {
     Commit(String),
     Command,
     Shell(char),
-    Switch(String),
+    Network,
+    Site(String),
+    TooManySites(usize),
     Files,
+}
+
+impl Network {
+    pub fn read(value: &DeValue) -> Result<Self, Flaw> {
+        let items = match value {
+            DeValue::Boolean(true) => return Ok(Self::Open),
+            DeValue::Boolean(false) => return Ok(Self::None),
+            DeValue::Array(items) if items.is_empty() => return Err(Flaw::Network),
+            DeValue::Array(items) if items.len() > MOST_SITES => {
+                return Err(Flaw::TooManySites(MOST_SITES));
+            }
+            DeValue::Array(items) => items,
+            _ => return Err(Flaw::Network),
+        };
+        let mut sites = Vec::new();
+        for item in items.iter() {
+            let text = item.get_ref().as_str().ok_or(Flaw::Network)?;
+            sites.push(site(text).ok_or_else(|| Flaw::Site(text.to_string()))?);
+        }
+        sites.sort();
+        sites.dedup();
+        Ok(Self::Sites(sites))
+    }
+
+    pub fn sites(&self) -> Option<&[String]> {
+        match self {
+            Self::Sites(sites) => Some(sites),
+            Self::None | Self::Open => None,
+        }
+    }
 }
 
 impl Own {
@@ -57,6 +100,21 @@ pub fn is_name(text: &str) -> bool {
     text.split_once(':').is_some_and(|(owner, name)| {
         rules::is_id(owner) && rules::is_id(name) && !owner.starts_with(OFFICIAL)
     })
+}
+
+fn site(text: &str) -> Option<String> {
+    let is_label = |label: &str| {
+        let fits = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
+        (1..=LONGEST_LABEL).contains(&label.len())
+            && label.bytes().all(fits)
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    let (_, last) = text.rsplit_once('.')?;
+    let is_name = text.len() <= LONGEST_SITE
+        && text.split('.').all(is_label)
+        && last.starts_with(|first: char| first.is_ascii_alphabetic());
+    is_name.then(|| text.to_ascii_lowercase())
 }
 
 pub fn is_commit(text: &str) -> bool {
@@ -99,7 +157,7 @@ pub fn words(value: &DeValue) -> Result<Vec<String>, Flaw> {
     is_right.then_some(words).ok_or(Flaw::Command)
 }
 
-pub fn manifest(bytes: &[u8]) -> Option<(Vec<String>, bool)> {
+pub fn manifest(bytes: &[u8]) -> Option<(Vec<String>, Network)> {
     let text = super::text(bytes, super::LARGEST).ok()?;
     let table = super::table(text).ok()?;
     let table = table.get_ref();
@@ -107,7 +165,8 @@ pub fn manifest(bytes: &[u8]) -> Option<(Vec<String>, bool)> {
     if !table.keys().all(|key| is_known(key.get_ref())) {
         return None;
     }
-    let network = table.get("network").map_or(Some(false), |asked| asked.get_ref().as_bool())?;
+    let network = table.get("network").map(|asked| Network::read(asked.get_ref()));
+    let network = network.unwrap_or(Ok(Network::None)).ok()?;
     Some((words(table.get("command")?.get_ref()).ok()?, network))
 }
 
@@ -137,7 +196,7 @@ impl Reader<'_> {
             return None;
         }
         let (mut command, mut files, mut places) = (None, Vec::new(), Vec::new());
-        let (mut from, mut commit, mut level, mut network) = (None, None, None, false);
+        let (mut from, mut commit, mut level, mut network) = (None, None, None, Network::None);
         for (key, value) in table {
             let (key, at) = (&key.get_ref()[..], key.span().start);
             match key {
@@ -148,9 +207,9 @@ impl Reader<'_> {
                 "files" => files = self.places(value, at),
                 "in" => places = self.places(value, at),
                 "level" => level = self.action(value),
-                "network" => match value.get_ref().as_bool() {
-                    Some(asked) => network = asked,
-                    None => self.odd(at, Flaw::Switch(key.to_string())),
+                "network" => match Network::read(value.get_ref()) {
+                    Ok(asked) => network = asked,
+                    Err(flaw) => self.odd(at, flaw),
                 },
                 "from" => match value.get_ref().as_str().filter(|text| is_origin(text)) {
                     Some(text) => from = Some(text.to_string()),
@@ -210,5 +269,75 @@ impl Reader<'_> {
             }
         }
         places
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(written: &str) -> Result<Network, Flaw> {
+        let text = format!("command = \"x\"\nnetwork = {written}");
+        let table = super::super::table(&text).unwrap();
+        let read = Network::read(table.get_ref().get("network").unwrap().get_ref());
+        let kept = manifest(text.as_bytes()).map(|(_, network)| network);
+        assert_eq!(kept, read.clone().ok());
+        read
+    }
+
+    #[test]
+    fn only_whole_names_are_sites() {
+        let sites = |names: &[&str]| {
+            Ok(Network::Sites(names.iter().map(|name| name.to_string()).collect()))
+        };
+        assert_eq!(read("true"), Ok(Network::Open));
+        assert_eq!(read("false"), Ok(Network::None));
+        assert_eq!(
+            read("[\"B.Example.com\", \"a.io\", \"b.example.com\"]"),
+            sites(&["a.io", "b.example.com"])
+        );
+        assert_eq!(read("[\"xn--maana-pta.example\"]"), sites(&["xn--maana-pta.example"]));
+        for odd in ["\"a.com\"", "[]", "[1]", "[true]", "1", "{}"] {
+            assert_eq!(read(odd), Err(Flaw::Network), "{odd}");
+        }
+        let long = format!("{}.com", "a".repeat(64));
+        let longer = format!("{}com", "a.".repeat(130));
+        for odd in [
+            "",
+            "*",
+            "*.example.com",
+            "a*.com",
+            "localhost",
+            "a.com.",
+            ".a.com",
+            "a..com",
+            "a.com:443",
+            "https://a.com",
+            "a.com/x",
+            "me@a.com",
+            " a.com",
+            "a.com ",
+            "a com.net",
+            "a_b.com",
+            "-a.com",
+            "a-.com",
+            "mañana.example",
+            "а.com",
+            "1.1.1.1",
+            "127.1",
+            "0x7f.0x1",
+            "a.0x7f000001",
+            "[::1]",
+            "::1",
+            "2130706433",
+            "a,b.com",
+            "%61.com",
+            &long,
+            &longer,
+        ] {
+            assert_eq!(read(&format!("['{odd}']")), Err(Flaw::Site(odd.to_string())), "{odd}");
+        }
+        let many: Vec<_> = (0..=MOST_SITES).map(|one| format!("'a{one}.com'")).collect();
+        assert_eq!(read(&format!("[{}]", many.join(","))), Err(Flaw::TooManySites(MOST_SITES)));
     }
 }

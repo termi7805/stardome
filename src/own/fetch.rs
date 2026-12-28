@@ -5,7 +5,7 @@ use std::{fs, io, process};
 use sha1::{Digest, Sha1};
 
 use super::store;
-use crate::config::own::{MANIFEST, is_commit, manifest};
+use crate::config::own::{MANIFEST, Network, is_commit, manifest};
 use crate::content::RepoPath;
 use crate::git::Repo;
 use crate::programs::Fault;
@@ -31,7 +31,7 @@ pub enum Trouble {
 pub struct Fetched {
     pub pieces: Vec<(RepoPath, Vec<u8>)>,
     pub command: Vec<String>,
-    pub network: bool,
+    pub network: Network,
     pub left_out: Vec<RepoPath>,
 }
 

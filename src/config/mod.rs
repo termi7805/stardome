@@ -935,11 +935,9 @@ mod tests {
             ("[modules.\"a:b\"]\ncommand = []", 2, Wrong::OwnModule(Flaw::Command)),
             ("[modules.\"a:b\"]\nfiles = [1]", 2, Wrong::OwnModule(Flaw::Files)),
             ("[modules.\"a:b\"]\nfiles = \"../x\"", 2, Wrong::Pattern("../x".into())),
-            (
-                "[modules.\"a:b\"]\nnetwork = \"yes\"",
-                2,
-                Wrong::OwnModule(Flaw::Switch("network".into())),
-            ),
+            ("[modules.\"a:b\"]\nnetwork = \"yes\"", 2, Wrong::OwnModule(Flaw::Network)),
+            ("[modules.\"a:b\"]\nnetwork = []", 2, Wrong::OwnModule(Flaw::Network)),
+            ("[modules.\"a:b\"]\nnetwork = [1]", 2, Wrong::OwnModule(Flaw::Network)),
             (
                 "[modules.\"stardome-x:b\"]\ncommand = \"x\"",
                 1,

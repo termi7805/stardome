@@ -7,7 +7,11 @@ use std::{env, fs};
 
 use serde_json::Value;
 
+use super::Way;
 use super::exchange::{CHANGE, LARGEST_ANSWER, Request};
+use super::gate::{self, Gate};
+use super::sites::Refused;
+use crate::config::own::Network;
 use crate::content::RepoPath;
 use crate::programs::{self, Fault};
 use crate::temporary::Temporary;
@@ -16,6 +20,10 @@ pub const MEMORY: u64 = 1 << 30;
 pub const TASKS: u32 = 256;
 pub const SCRATCH: u64 = 256 << 20;
 pub const HOME: &str = "/module";
+pub const RELAY: &str = "/run/stardome/relay";
+pub const RELAY_WORD: &str = "module-relay";
+pub const RUN: &str = "run";
+pub const GATE: &str = "/run/stardome/gate";
 const FOLDERS: [&str; 3] = ["/usr/bin", "/bin", "/usr/local/bin"];
 const LINKS: [&str; 6] = ["bin", "sbin", "lib", "lib32", "lib64", "libx32"];
 const SHARED: [&str; 11] = [
@@ -80,6 +88,7 @@ pub enum Trouble {
     Lack(Lack),
     Files(String),
     Start(String),
+    Network(String),
     Limits,
     Slow,
     Endless,
@@ -151,12 +160,19 @@ pub struct Job<'a> {
     pub command: &'a [String],
     pub pieces: &'a [(RepoPath, Vec<u8>)],
     pub request: &'a Request<'a>,
-    pub network: bool,
+    pub network: &'a Network,
+    pub way: &'a Way,
     pub language: &'static str,
 }
 
-pub fn run(job: &Job, deadline: Instant) -> Result<Vec<u8>, Trouble> {
-    if let Some(lack) = lack(job.network) {
+fn relay(job: &Job) -> Result<PathBuf, Trouble> {
+    let program = job.way.program.clone().filter(|program| program.is_file());
+    program.ok_or_else(|| Trouble::Network(String::new()))
+}
+
+pub fn run(job: &Job, deadline: Instant, refused: &mut Refused) -> Result<Vec<u8>, Trouble> {
+    let is_open = *job.network == Network::Open;
+    if let Some(lack) = lack(is_open) {
         return Err(Trouble::Lack(lack));
     }
     let failed = |error: std::io::Error| Trouble::Files(error.to_string());
@@ -183,8 +199,13 @@ pub fn run(job: &Job, deadline: Instant) -> Result<Vec<u8>, Trouble> {
         make_runnable(&root.join("module").join(path)).map_err(failed)?;
     }
     let place = |name: &str| root.join("run").join(name);
+    let sites = job.network.sites();
+    let relay = sites.map(|_| relay(job)).transpose()?;
+    let unlimited = |error: std::io::Error| Trouble::Network(error.to_string());
+    let gate = sites.map(|sites| Gate::open(&root.join("run"), sites, &job.way.outside));
+    let gate = gate.transpose().map_err(unlimited)?;
     let mut options = Vec::new();
-    for option in walls(root, job) {
+    for option in walls(root, job, relay.as_deref()) {
         options.extend_from_slice(option.as_encoded_bytes());
         options.push(0);
     }
@@ -209,7 +230,7 @@ pub fn run(job: &Job, deadline: Instant) -> Result<Vec<u8>, Trouble> {
     }
     command.arg("--");
     let mut blocked = String::new();
-    if job.network {
+    if is_open {
         command.args(["/usr/bin/setpriv", "--pdeathsig=KILL", "/usr/bin/unshare", "--user"]);
         command.args(["--map-current-user", "--pid", "--fork", "--kill-child=KILL"]);
         command.args(["--mount-proc", "--", "/bin/sh", "-c", NESTED, "sh", "/usr/bin/pasta"]);
@@ -225,8 +246,11 @@ pub fn run(job: &Job, deadline: Instant) -> Result<Vec<u8>, Trouble> {
     command.args(["/bin/sh", "-c", SCRIPT, "sh"]);
     command.args(["options", "status", "filter", "input"].map(place));
     command.args([MEMORY.to_string(), TASKS.to_string(), "/usr/sbin/ip".to_string(), blocked]);
+    command.args(relay.iter().flat_map(|_| [RELAY, RELAY_WORD, RUN]));
     command.args(job.command);
-    let answer = programs::run(command, LARGEST_ANSWER, deadline).map_err(|fault| match fault {
+    let answer = programs::run(command, LARGEST_ANSWER, deadline);
+    *refused = gate.map(|gate| gate.close()).unwrap_or_default();
+    let answer = answer.map_err(|fault| match fault {
         Fault::Start(detail) => Trouble::Start(detail),
         Fault::Slow | Fault::Stopped => Trouble::Slow,
         Fault::Endless => Trouble::Endless,
@@ -248,14 +272,15 @@ pub fn run(job: &Job, deadline: Instant) -> Result<Vec<u8>, Trouble> {
     }
 }
 
-fn walls(root: &Path, job: &Job) -> Vec<OsString> {
+fn walls(root: &Path, job: &Job, relay: Option<&Path>) -> Vec<OsString> {
     let mut walls: Vec<OsString> = Vec::new();
     let mut add = |parts: &[&OsStr]| walls.extend(parts.iter().map(|part| part.to_os_string()));
     let words = |text: &'static str| text.split(' ').map(OsStr::new).collect::<Vec<_>>();
     add(&words("--unshare-user --disable-userns --uid 1000 --gid 1000 --unshare-pid"));
     add(&words("--unshare-ipc --unshare-uts --hostname stardome --unshare-cgroup"));
     add(&words("--die-with-parent --new-session --clearenv --ro-bind /usr /usr"));
-    if !job.network {
+    let is_open = *job.network == Network::Open;
+    if !is_open {
         add(&words("--unshare-net"));
     }
     for name in LINKS {
@@ -270,7 +295,7 @@ fn walls(root: &Path, job: &Job) -> Vec<OsString> {
         let path = Path::new("/etc").join(name);
         add(&["--ro-bind-try".as_ref(), path.as_os_str(), path.as_os_str()]);
     }
-    if job.network {
+    if is_open {
         let resolver = root.join("run/resolver");
         add(&["--ro-bind".as_ref(), resolver.as_os_str(), "/etc/resolv.conf".as_ref()]);
     }
@@ -278,6 +303,12 @@ fn walls(root: &Path, job: &Job) -> Vec<OsString> {
     add(&["--size".as_ref(), SCRATCH.to_string().as_ref(), "--tmpfs".as_ref(), "/tmp".as_ref()]);
     for (name, target) in [("module", HOME), ("change", CHANGE)] {
         add(&["--ro-bind".as_ref(), root.join(name).as_os_str(), target.as_ref()]);
+    }
+    if let Some(relay) = relay {
+        let gate = root.join("run").join(gate::NAME);
+        for (place, target) in [(relay, RELAY), (&gate, GATE)] {
+            add(&["--ro-bind".as_ref(), place.as_os_str(), target.as_ref()]);
+        }
     }
     for (name, value) in [
         ("PATH", &FOLDERS.join(":")[..]),
@@ -292,7 +323,7 @@ fn walls(root: &Path, job: &Job) -> Vec<OsString> {
     walls
 }
 
-fn own_addresses(table: &str) -> Vec<String> {
+pub fn own_addresses(table: &str) -> Vec<String> {
     let (mut last, mut found) = ("", Vec::new());
     for line in table.lines() {
         if let Some(address) = line.trim_start().strip_prefix("|-- ") {

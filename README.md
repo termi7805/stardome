@@ -225,7 +225,7 @@ With `--default`, both work on your [default settings](#default-settings) from a
 
 If the project has [its own rules](#your-own-rules), `modules` has one more, `rules`, that is set like the others. `ownRules` in `stardome info` says that this version knows about them.
 
-If it has [its own modules](#your-own-modules), they are in `modules` like the others, and `ownModules` says the `state` of each one: `approved`, `pending`, `changed`, `missing` (it has to be brought from Git) or `unusable`, with a `text` that explains it. `inBase` says whether it is about the version in the base branch or the one in the folder. In the short result, `approvals` has the names of those that wait for an approval. `stardome approve <module> --format json` gives everything to show the person, with a `code`; `--confirm <code>` approves exactly that. `ownModules` in `stardome info` says that this version has them.
+If it has [its own modules](#your-own-modules), they are in `modules` like the others, and `ownModules` says the `state` of each one: `approved`, `pending`, `changed`, `missing` (it has to be brought from Git) or `unusable`, with a `text` that explains it. `inBase` says whether it is about the version in the base branch or the one in the folder. In the short result, `approvals` has the names of those that wait for an approval. `stardome approve <module> --format json` gives everything to show the person, with a `code`; `--confirm <code>` approves exactly that. In it, `network` is `true` if the module has any network, and `sites` is its list of sites, or `null` if there is none: with `network` in `true`, that means the whole internet. `ownModules` in `stardome info` says that this version has them.
 
 **To know what a fix has solved,** save the result and give it to the next review of the same change, with the same `--base`: `stardome check --changes --base <ref> --format summary --earlier <file>`. `earlierResult` in `stardome info` says that this version knows how. The result then says more:
 
@@ -436,7 +436,20 @@ command = "python3 security/review.py"
 | `files` | Other files or folders of the project that it needs, such as a library or a list of words. The ones in the command are already included |
 | `in` | A folder or file, or a list of them: it only receives those. Without it, everything under review |
 | `level` | `"block"`, `"warn"` or `"off"`, as in the other modules |
-| `network` | `true` to let it use the internet. By default, it cannot |
+| `network` | A list of [sites](#limiting-its-network) that it can reach, such as `["api.example.com"]`, or `true` for the whole internet. By default, none |
+
+#### Limiting its network
+```toml
+[modules."company:review"]
+command = "python3 security/review.py"
+network = ["api.example.com"]
+```
+
+The module only reaches those names, over HTTPS on port 443. Everything else is refused: other names, addresses, another DNS server, a redirect to another site, or a name of the list that leads to this computer or to a local network. The review says what was refused, without what was sent. `curl`, Python and other programs that follow `HTTPS_PROXY` work [without changes](docs/modules.md#using-the-network).
+
+- **Each site is a full name.** `example.com` does not include `api.example.com`. There are no wildcards, ports, paths or IP addresses, and up to 20 names. Uppercase does not matter, a final dot is not accepted, and names with other letters are written as `xn--…`.
+- **`network = true` is another thing:** the module reaches any public address.
+- [What the limit does not cover](#what-a-module-can-still-do).
 
 Its name has two parts, with lowercase letters, numbers and hyphens. `stardome:` is only for the official modules. Its findings are like the rest: they follow the profile, the exceptions (`rule = "company:review/no-eval"`) and the dismissals.
 
@@ -462,7 +475,7 @@ To approve exactly this:
   stardome approve company:review --confirm 3f0c9a…
 ```
 
-- **You approve that exact content:** the command, the program, each of its files, the pinned version and the network. If anything changes, it stops running and asks again, saying which files changed. The last five versions you approved keep working, so that going back or another branch does not ask again. `stardome revoke` withdraws them all.
+- **You approve that exact content:** the command, the program, each of its files, the pinned version and the network, with its list of sites. If anything changes, it stops running and asks again, saying which files changed. The last five versions you approved keep working, so that going back or another branch does not ask again. `stardome revoke` withdraws them all.
 - **It is saved outside the project,** in the data folder of Stardome, and for this project only. Nothing in a repository can approve a module.
 - **The version of the base branch runs,** also its files. A change cannot touch the module that reviews it.
 
@@ -482,14 +495,15 @@ commit = "8f2e…"
 Whoever gets the project later brings the missing ones with `stardome add`. A review never downloads anything. What was brought is checked against its commit every time.
 
 ### What limits it
-It runs isolated, without your home folder, the rest of the project, your variables or, unless you allow it, the network, and [with limits](docs/modules.md#where-it-runs) of time, memory, processes and size of its answer. Nothing it starts stays alive. Only Linux allows this, with `bubblewrap` and `systemd`, also in WSL; the network needs `passt` too. **Without isolation it does not run:** on macOS and Windows, or if something is missing, the review is incomplete and says why.
+It runs isolated, without your home folder, the rest of the project, your variables or, unless you allow it, the network, and [with limits](docs/modules.md#where-it-runs) of time, memory, processes and size of its answer. Nothing it starts stays alive. Only Linux allows this, with `bubblewrap` and `systemd`, also in WSL; `network = true` needs `passt` too, and a list of sites does not. **Without isolation it does not run:** on macOS and Windows, or if something is missing, the review is incomplete and says why.
 
 What it answers is not trusted: its text is cleaned and always says which module it comes from, it cannot name rules of others or files it was not given, and an odd answer makes the review incomplete.
 
 ### What a module can still do
 - **A module can lie:** keep a problem quiet or make one up. Approve only what you would run yourself.
 - **There is no way to know everything a command runs.** It can use any program installed in the system, which is not part of the approval, and take as code the files it reviews, such as the settings of a linter. If it does, the change under review could change its answer, but not leave the isolation.
-- **With network, it can send away the code it receives,** and run what it downloads.
+- **With `network = true`, it can send away the code it receives,** and run what it downloads.
+- **With a list of sites, it can still send it to them.** Whoever is behind those names receives what the module sends. The name is checked at the start of each connection, but the rest is encrypted and Stardome does not open it: if the same server or network of servers also has sites of others, the module could reach them through it. A site that lets anyone upload or publish something, such as a code host, is a way out too. Choose names that only serve what you expect.
 - **Whoever can write in your data folder can approve.** So can an agent that runs as you, without isolation, if it uses `stardome approve`. The day it is approved, each review says so.
 - The isolation depends on the kernel of the system.
 

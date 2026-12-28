@@ -247,6 +247,7 @@ What they receive and answer is in [Writing a module](modules.md). In a review, 
 |---|---|
 | A project that nobody knows brings a module | Nothing runs without an approval, which is outside the project. The review is incomplete, never clean |
 | The module is malicious, and somebody approved it | It only has the files under review and its own. No home folder, variables, network, rest of the project or anything to write in that stays. It ends with everything it started |
+| The module may reach a site, and tries to reach others | It has no network of its own. Its only way out is a socket to Stardome, which stays outside the isolation and decides each connection |
 | An agent changes the module or its settings | The base branch counts, for the settings and for the files. When the change gets there, what was approved is no longer the same, and it asks again. Removing it or changing what it runs gives `configuration/lowered` |
 | An agent wants to approve it | Nothing in the project can. The code of `--confirm` comes from the whole content, so it does not approve something that changed in between. An agent that runs as the person, without isolation, can still do it |
 | The answer is hostile | It has limits of size, depth and number. Its rules are always under its name, its paths are looked up among the files it was given, and its text is cleaned and says who wrote it |
@@ -257,6 +258,12 @@ What they receive and answer is in [Writing a module](modules.md). In a review, 
 - **It receives the changed files, not the project.** Ignored files, which usually hold the keys, never reach it.
 - **The limits are checked before starting.** `systemd` accepts them even where the kernel does not apply them; in that case it does not run.
 - **The last five approvals count.** With only one, somebody who changes branch would be asked every time, and would stop reading.
+- **The network of a list of sites is a proxy outside the isolation.** The module runs without network, as if it had none, and gets one socket. Stardome listens on the other side, in its own process, and only accepts `CONNECT` to a name of the list on port 443. It resolves the name itself, each time, and connects to the very address it has checked, so a name that changes in between leads nowhere else. If any of its addresses is not public, belongs to this computer or is in a network this computer is connected to, it is refused. IPv6 is not used, which also leaves out the addresses that hide an IPv4 one.
+- **Usual tools need a port, not a socket.** The same executable of Stardome, started inside the isolation, passes `127.0.0.1:3128` on to the socket. It decides nothing: a module that stops it, replaces it or talks to the socket directly finds the same limit.
+- **The name of the encrypted connection is checked too.** The first message of TLS has to carry the name that was asked for. Without it, with another one or with a hidden one (ECH), nothing is passed on. The rest is not opened: that would need a certificate of ours in the module, and Stardome would see its keys. That leaves out another site behind the same server, asked for inside the encrypted part (domain fronting), what is sent to an accepted site, and whether the module checks the certificate.
+- **What the module sends to the proxy is hostile.** The request and the first message have limits of size and 10 seconds each, and there are 32 connections at once. Everything is closed when the module ends, whatever state it is in.
+- **What was refused is said with its name or address only,** cut and cleaned, and the first five. A path or a header could hold code or keys. A direct attempt, without the proxy, has no route and is not seen.
+- **If the limit cannot be set up, it does not run.** It never falls back to the whole network.
 - **`stardome add` does not follow redirects or use the Git settings of the person.** The place shown is the one it comes from. That leaves private modules out.
 - **The official modules do not use the format in a normal review.** Copying the files and starting programs would make it slower, and would leave it without them where there is no isolation. The format is tested with `stardome module`, which gives `stardome:traps` through it, isolated, and has to find the same.
 
@@ -266,6 +273,9 @@ What they receive and answer is in [Writing a module](modules.md). In a review, 
 | Asking for the approval during the review | Reviews are usually started by another program, and nobody would be there to read it |
 | Approving a name or an author | What matters is what runs, and it changes without the name changing |
 | Asking for a terminal to approve | An agent can open one, and Stardust could not show it in its own window |
+| Limiting the sites with rules of a firewall by address | The addresses of a name change and are shared, DNS would stay open to send data, and it needs more privileges |
+| A list of sites with wildcards | Whoever can create a name under the domain, which many services allow, would be in the list |
+| Opening the encrypted traffic to check all of it | Stardome would see the keys and content of the module, and programs with their own certificates would fail |
 | Giving it the whole project | It is easier for some tools, but it hands over ignored files and code that nobody approved |
 
 ## How the history works
