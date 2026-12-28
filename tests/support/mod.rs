@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod desk;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;

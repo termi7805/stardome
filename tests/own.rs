@@ -2,31 +2,17 @@
 
 mod support;
 
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use stardome::texts::Lang;
-use stardome::{Console, Limits};
-use support::{Answer, Project, own, validate};
+use stardome::Limits;
+use support::Project;
+use support::desk::{Desk, FILE, REVIEW, START};
 use tempfile::TempDir;
 
-const FILE: &str = "stardome.toml";
-const REVIEW: &str = "[modules.\"company:review\"]\ncommand = \"python3 security/review.py\"\n";
-const START: &str = r#"
-import json, os, sys
-change = json.load(sys.stdin)
-def tell(results, **more):
-    run = {"tool": {"driver": {"name": "x"}}, "results": results, **more}
-    print(json.dumps({"version": "2.1.0", "runs": [run]}))
-def result(path, text, rule="no-eval", level="error", **more):
-    place = {"artifactLocation": {"uri": path}, **more}
-    return {"ruleId": rule, "level": level, "message": {"text": text},
-            "locations": [{"physicalLocation": place}]}
-"#;
 const EVAL: &str = r#"
 found = []
 for file in change["files"]:
@@ -39,89 +25,6 @@ for file in change["files"]:
                 found.append(result(after["path"], "eval runs any text", region=region))
 tell(found)
 "#;
-
-struct Desk {
-    project: Project,
-    data: TempDir,
-    limits: Limits,
-}
-
-impl Desk {
-    fn new(settings: &str, script: &str, files: &[(&str, &str)]) -> Self {
-        let script = format!("{START}{script}");
-        let mut all = vec![(FILE, settings), ("security/review.py", &script[..])];
-        all.extend(files);
-        let data = TempDir::new().unwrap();
-        let limits = Limits { own: Some(data.path().join("modules")), ..Limits::default() };
-        Self { project: Project::with(&all), data, limits }
-    }
-
-    fn approved(settings: &str, script: &str, files: &[(&str, &str)]) -> Self {
-        let desk = Self::new(settings, script, files);
-        desk.approve();
-        desk
-    }
-
-    fn run(&self, args: &[&str]) -> Answer {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let mut console = Console { out: &mut out, err: &mut err, color: false, lang: Lang::En };
-        let args = args.iter().map(OsString::from);
-        let modules = own(Lang::En);
-        let code = stardome::run(args, &self.project.root, &modules, &self.limits, &mut console);
-        let text = |bytes| String::from_utf8(bytes).unwrap();
-        Answer { code, out: text(out), err: text(err) }
-    }
-
-    fn json(&self, args: &[&str]) -> Value {
-        let answer = self.run(args);
-        serde_json::from_str(&answer.out).unwrap_or_else(|_| panic!("{}{}", answer.out, answer.err))
-    }
-
-    fn offer(&self, name: &str) -> Value {
-        self.json(&["approve", name, "--format", "json"])
-    }
-
-    fn approve(&self) -> Value {
-        let offer = self.offer("company:review");
-        let code = offer["code"].as_str().unwrap();
-        let answer = self.run(&["approve", "company:review", "--confirm", code]);
-        assert_eq!(answer.code, 0, "{}", answer.err);
-        offer
-    }
-
-    fn summary(&self) -> Value {
-        self.json(&["check", "--changes", "--format", "summary"])
-    }
-
-    fn told(&self) -> Vec<String> {
-        let args = ["check", "--changes", "--format", "sarif"];
-        let log = self.json(&args);
-        validate(&log);
-        let results = log["runs"][0]["results"].as_array().unwrap().iter();
-        let ours = results.filter(|one| one["properties"]["module"] == "company:review");
-        let shown = ours.filter(|one| one["baselineState"] == "new").map(|one| {
-            let place = &one["locations"][0]["physicalLocation"];
-            let line = place["region"]["startLine"].as_u64().unwrap_or(0);
-            let blocks = if one["properties"]["blocks"] == true { " blocks" } else { "" };
-            let uri = place["artifactLocation"]["uri"].as_str().unwrap();
-            format!("{uri}:{line} {}{blocks}", one["ruleId"].as_str().unwrap())
-        });
-        shown.collect()
-    }
-
-    fn notes(&self) -> String {
-        let summary = self.summary();
-        assert_eq!(summary["verdict"], "incomplete", "{summary}");
-        summary["notes"].to_string()
-    }
-
-    fn to_base(&self) {
-        self.project.commit("base");
-        let branches = self.project.git(&["branch", "--format=%(refname:short)"]);
-        let base = branches.lines().find(|name| *name != "work").unwrap();
-        self.project.git(&["branch", "--force", base, "HEAD"]);
-    }
-}
 
 fn says(script: &str) -> Desk {
     let desk = Desk::approved(REVIEW, script, &[("a.js", "one()\n")]);
@@ -685,4 +588,20 @@ fn an_official_module_works_the_same_through_the_format() {
     assert!(official.len() >= 4, "{log:#}");
     assert_eq!(official, through);
     assert_eq!(log["runs"][0]["properties"]["complete"], true, "{log:#}");
+}
+
+#[test]
+fn the_sites_of_a_module_from_git_are_written_and_approved() {
+    let origin = Origin::new();
+    origin.repo.write(
+        "stardome-module.toml",
+        "command = \"python3 run.py\"\nnetwork = [\"b.example.com\", \"a.example.com\"]\n",
+    );
+    origin.repo.commit("sites");
+    let desk = origin.desk();
+    assert_eq!(desk.run(&["add", "some-user/Eval_Check"]).code, 0);
+    let written = fs::read_to_string(desk.project.root.join(FILE)).unwrap();
+    assert!(written.contains("network = [\"a.example.com\", \"b.example.com\"]"), "{written}");
+    let offer = desk.offer("some-user:eval-check");
+    assert_eq!(offer["sites"], json!(["a.example.com", "b.example.com"]));
 }

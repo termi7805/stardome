@@ -2,9 +2,10 @@ use serde_json::Value;
 
 use super::exchange::{LARGEST_ANSWER, Trouble as Odd};
 use super::sandbox::{Lack, MEMORY, TASKS, Trouble};
+use super::sites::{Refused, Why};
 use super::{FetchTrouble, Hold, Offer};
 use crate::clean;
-use crate::config::own::{Flaw, MANIFEST, Source};
+use crate::config::own::{Flaw, MANIFEST, Network, Source};
 use crate::content::RepoPath;
 use crate::scope::Obstacle;
 use crate::texts::{Lang, size};
@@ -93,9 +94,32 @@ impl Lang {
                     part of an argument, write the command as a list: [\"python3\", \"review.py\"]"
                 ),
             ),
-            Flaw::Switch(key) => self.pick(
-                format!("«{key}» tiene que ser true o false"),
-                format!("\"{key}\" must be true or false"),
+            Flaw::Network => self
+                .pick(
+                    "«network» tiene que ser true, false o una lista de sitios, como \
+                    [\"api.example.com\"]",
+                    "\"network\" must be true, false or a list of sites, such as \
+                    [\"api.example.com\"]",
+                )
+                .to_string(),
+            Flaw::Site(text) => {
+                let text = clean::text(text);
+                self.pick(
+                    format!(
+                        "«{text}» no vale en «network». Cada sitio es su nombre completo, como \
+                        api.example.com, sin https://, puerto, ruta, comodines, punto final ni \
+                        direcciones IP. Los nombres con otras letras se escriben como xn--…"
+                    ),
+                    format!(
+                        "\"{text}\" is not valid in \"network\". Each site is its full name, such \
+                        as api.example.com, without https://, port, path, wildcards, final dot or \
+                        IP addresses. Names with other letters are written as xn--…"
+                    ),
+                )
+            }
+            Flaw::TooManySites(most) => self.pick(
+                format!("«network» lleva más de {most} sitios"),
+                format!("\"network\" has more than {most} sites"),
             ),
             Flaw::Files => self
                 .pick(
@@ -271,6 +295,13 @@ impl Lang {
                     format!("it could not be isolated and did not run{why}"),
                 )
             }
+            Trouble::Network(why) => {
+                let why = detail(why);
+                self.pick(
+                    format!("no se ha podido limitar su red y no se ha ejecutado{why}"),
+                    format!("its network could not be limited and it did not run{why}"),
+                )
+            }
             Trouble::Limits => self
                 .pick(
                     "el sistema no aplica los límites de memoria y procesos, y no se ha ejecutado",
@@ -350,6 +381,45 @@ impl Lang {
         self.pick("su nombre no se puede pasar al módulo", "its name cannot be given to the module")
     }
 
+    pub(super) fn refused(self, name: &str, refused: &Refused) -> Option<String> {
+        let one = |(place, why): &(String, Why)| {
+            let why = match why {
+                Why::NotListed => self.pick("no está en su lista", "not in its list"),
+                Why::NotSecure => self.pick("no era HTTPS", "it was not HTTPS"),
+                Why::Nearby => self.pick(
+                    "lleva a este equipo o a una red local",
+                    "it leads to this computer or to a local network",
+                ),
+                Why::OtherName => self.pick(
+                    "pedido dentro de la conexión a otro sitio",
+                    "asked for inside the connection to another site",
+                ),
+                Why::HiddenName => {
+                    self.pick("la conexión escondía su nombre", "the connection hid its name")
+                }
+                Why::Odd => {
+                    self.pick("petición que no se entiende", "a request that is not understood")
+                }
+            };
+            match place.is_empty() {
+                true => why.to_string(),
+                false => format!("{} ({why})", clean::text(place)),
+            }
+        };
+        let mut list: Vec<_> = refused.seen.iter().map(one).collect();
+        if refused.more > 0 {
+            let more = refused.more;
+            list.push(self.pick(format!("{more} intentos más"), format!("{more} more attempts")));
+        }
+        let list = list.join(", ");
+        (!list.is_empty()).then(|| {
+            self.pick(
+                format!("Conexiones que se han negado al módulo {name}: {list}."),
+                format!("Connections refused to the module {name}: {list}."),
+            )
+        })
+    }
+
     pub(super) fn new_approval(self, name: &str) -> String {
         self.pick(
             format!(
@@ -397,12 +467,27 @@ impl Lang {
     pub(super) fn warnings(self, offer: &Offer) -> Vec<String> {
         let ready = offer.ready;
         let mut warnings = Vec::new();
-        if ready.own.network {
+        if let Some(sites) = ready.own.network.sites() {
+            let sites = sites.join(", ");
+            warnings.push(self.pick(
+                format!(
+                    "Quien esté detrás de estos nombres recibe lo que el módulo envíe, que puede \
+                    ser el código que revisa: {sites}. Y puede devolverle cosas que ejecute y que \
+                    nadie puede enseñarte ahora."
+                ),
+                format!(
+                    "Whoever is behind these names receives what the module sends, which can be \
+                    the code it reviews: {sites}. And can answer with things that it runs and \
+                    that nobody can show you now."
+                ),
+            ));
+        }
+        if ready.own.network == Network::Open {
             warnings.push(
                 self.pick(
-                    "Tiene red: puede enviar fuera el código que revisa, y descargar y ejecutar \
+                    "Tiene toda la red: puede enviar fuera el código que revisa, y descargar y ejecutar \
                     otras cosas que nadie puede enseñarte ahora.",
-                    "It has network: it can send away the code it reviews, and download and run \
+                    "It has the whole network: it can send away the code it reviews, and download and run \
                     other things that nobody can show you now.",
                 )
                 .to_string(),
@@ -509,8 +594,15 @@ impl Lang {
             false => self.some(&places),
         };
         tell(self.pick("Qué lee", "What it reads"), reads);
-        let network = if own.network { self.pick("sí", "yes") } else { "no" };
-        tell(self.pick("Red", "Network"), network.to_string());
+        let network = match &own.network {
+            Network::None => "no".to_string(),
+            Network::Sites(sites) => {
+                let sites = sites.join(", ");
+                self.pick(format!("solo {sites}, por HTTPS"), format!("only {sites}, over HTTPS"))
+            }
+            Network::Open => self.pick("sí, todo internet", "yes, the whole internet").to_string(),
+        };
+        tell(self.pick("Red", "Network"), network);
         let memory = size(MEMORY);
         tell(
             self.pick("Límites", "Limits"),

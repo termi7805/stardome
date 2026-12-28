@@ -196,7 +196,9 @@ pub fn review(
                             outside: not_its_own,
                             remarks: told,
                             doubts,
+                            refused,
                         } = report;
+                        remarks.extend(refused);
                         found.extend(findings.into_iter().map(|finding| (name.clone(), finding)));
                         if !is_before {
                             outside.extend(not_its_own);

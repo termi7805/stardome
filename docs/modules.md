@@ -68,7 +68,7 @@ New fields can appear at any time and must be ignored. `format` changes only if 
 | `/usr` | The programs installed in the system |
 | `/tmp` | An empty folder to write in, up to 256 MiB, that is deleted at the end. It is also its `HOME` |
 
-Everything except `/tmp` is read-only. There is nothing else: no home folder, no rest of the project, no `.git`, no variables of the person and, unless allowed, no network. With network, it reaches the internet but not this computer or the local network.
+Everything except `/tmp` is read-only. There is nothing else: no home folder, no rest of the project, no `.git`, no variables of the person and, unless allowed, no network. With `network = true`, it reaches the internet but not this computer or the local network. With a list of sites, [only those](#using-the-network).
 
 | Limit | Value |
 |---|---|
@@ -77,6 +77,26 @@ Everything except `/tmp` is read-only. There is nothing else: no home folder, no
 | Processes and threads | 256 |
 | Answer | 4 MiB |
 | Findings | 1000 |
+
+## Using the network
+With `network = ["api.example.com"]` there is no route to anywhere and no DNS. The only way out is a proxy of Stardome in `http://127.0.0.1:3128`, already set in `HTTPS_PROXY` and `HTTP_PROXY` (and in lowercase). Programs that follow them need nothing else:
+
+```python
+import urllib.request
+urllib.request.urlopen("https://api.example.com/check", data=b"...")
+```
+
+```
+curl https://api.example.com/check
+```
+
+- **A program that ignores those variables does not connect.** Give it the proxy with its own option. It has to use `CONNECT`, as usual for HTTPS.
+- **Do not look up the names.** The proxy does it. Inside, no name can be resolved.
+- **Only HTTPS, on port 443 and IPv4,** with the name of the site in the connection (SNI), as all usual tools do. A connection that hides it (ECH) is refused.
+- **32 connections at once.** The others wait.
+- What is refused gets a 403 with the reason, and the review mentions it. If the site cannot be reached, a 502. An attempt that does not go through the proxy fails at once, and the review does not know about it.
+
+The programs that keep the way open count for the [limits](#where-it-runs): one process, and two threads for each connection.
 
 ## What it answers
 [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) in the standard output, and code 0, also when there are findings. Many tools can already write it. From each of `runs[].results[]`, Stardome uses:
@@ -112,7 +132,9 @@ A module that others can bring with `stardome add user/module` is a public GitHu
 
 ```toml
 command = "python3 review.py"
-network = false
+network = ["api.example.com"]
 ```
+
+`network` is optional. `stardome add` copies it to `stardome.toml`, where the person can narrow it before approving.
 
 The whole repository is its `/module`, up to 2000 files and 64 MiB, without links or submodules.

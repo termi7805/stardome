@@ -8,6 +8,7 @@ use std::thread;
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item, Table, value};
 
+use crate::config::own::Network;
 use crate::config::personal::{self, Personal, put};
 use crate::config::{self, IGNORED, Layer, Mistake, Origin, PROFILE, Settings, Source, rules};
 use crate::dependencies::download::{self, Event};
@@ -212,7 +213,7 @@ fn own_names(folder: &Path, modules: Modules, limits: &Limits) -> Vec<String> {
 }
 
 pub fn pin(
-    (name, from, commit, network): (&str, &str, &str, bool),
+    (name, from, commit, network): (&str, &str, &str, &Network),
     repo: &Repo,
     modules: Modules,
     limits: &Limits,
@@ -239,8 +240,13 @@ pub fn pin(
         if let Some(own) = table.get_mut(name).and_then(Item::as_table_like_mut) {
             own.insert("from", value(from));
             own.insert("commit", value(commit));
-            if network && own.get("network").is_none() {
-                own.insert("network", value(true));
+            let network = match network {
+                Network::None => None,
+                Network::Sites(sites) => Some(value(sites.iter().collect::<toml_edit::Array>())),
+                Network::Open => Some(value(true)),
+            };
+            if let Some(network) = network.filter(|_| own.get("network").is_none()) {
+                own.insert("network", network);
             }
         }
     })?;

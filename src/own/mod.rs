@@ -1,7 +1,16 @@
 mod exchange;
 mod fetch;
+#[cfg(unix)]
+mod gate;
+#[cfg(not(unix))]
+#[path = "nowhere.rs"]
+mod gate;
+#[cfg(unix)]
+mod relay;
 mod sandbox;
 mod serve;
+#[cfg_attr(not(unix), allow(dead_code))]
+mod sites;
 mod store;
 mod texts;
 
@@ -13,7 +22,7 @@ use std::{fs, io};
 
 use serde_json::{Value, json};
 
-use crate::config::own::{Own, Source, is_commit, is_origin, name_of};
+use crate::config::own::{Network, Own, Source, is_commit, is_origin, name_of};
 use crate::config::pattern::Pattern;
 use crate::config::{self, Applied, Layer};
 use crate::content::{Change, RepoPath};
@@ -25,8 +34,14 @@ use crate::texts::{Lang, Problem};
 use crate::{Limits, clean, history, manage};
 pub use exchange::FORMAT;
 pub use fetch::Trouble as FetchTrouble;
+#[cfg(not(unix))]
+pub use gate::relay;
+#[cfg(unix)]
+pub use relay::relay;
 use sandbox::{Lack, Program};
 pub use serve::serve;
+use sites::Refused;
+pub use sites::{Internet, Outside};
 use store::{Approval, Store};
 
 const CODE: usize = 16;
@@ -68,7 +83,14 @@ struct Runner {
     state: Result<Ready, Hold>,
     is_from_today: bool,
     only_changes: bool,
+    way: Way,
     lang: Lang,
+}
+
+#[derive(Clone)]
+pub struct Way {
+    pub program: Option<PathBuf>,
+    pub outside: Arc<dyn Outside>,
 }
 
 impl Hold {
@@ -102,7 +124,7 @@ fn get_ready(
     tip: Option<&str>,
     store: &Store,
 ) -> Result<Ready, Hold> {
-    if let Some(lack) = sandbox::lack(own.network) {
+    if let Some(lack) = sandbox::lack(own.network == Network::Open) {
         return Err(Hold::Lack(lack));
     }
     let (words, pieces, left_out) = match &own.source {
@@ -156,16 +178,12 @@ fn get_ready(
     };
     let (format, count) = (FORMAT.to_string(), command.len().to_string());
     let real = real.unwrap_or_default();
-    let head = [
-        &format[..],
-        &own.name[..],
-        from,
-        commit,
-        if own.network { "network" } else { "" },
-        &real,
-        &content,
-        &count,
-    ];
+    let network = match &own.network {
+        Network::None => String::new(),
+        Network::Sites(sites) => format!("only {}", sites.join(" ")),
+        Network::Open => "network".to_string(),
+    };
+    let head = [&format[..], &own.name[..], from, commit, &network, &real, &content, &count];
     let parts = head.into_iter().chain(command.iter().map(String::as_str)).map(str::as_bytes);
     let parts = parts.chain(pieces.iter().flat_map(|(path, bytes)| [path.as_bytes(), bytes]));
     let digest = store::digest(parts);
@@ -216,7 +234,8 @@ pub fn with_own(
             }
         };
         let is_from_today = day == Some(history::today());
-        all.push(Arc::new(Runner { own: own.clone(), state, is_from_today, only_changes, lang }));
+        let (own, way) = (own.clone(), limits.way.clone());
+        all.push(Arc::new(Runner { own, state, is_from_today, only_changes, way, lang }));
     }
     Ok(all)
 }
@@ -242,12 +261,22 @@ impl Module for Runner {
                 command: &ready.command,
                 pieces: &ready.pieces,
                 request: &request,
-                network: self.own.network,
+                network: &self.own.network,
+                way: &self.way,
                 language: lang.pick("es", "en"),
             };
-            let answer = sandbox::run(&job, deadline).map_err(|one| lang.not_run(&one))?;
-            let read = exchange::answer(&answer, name, change, covers, lang);
-            report = read.map_err(|trouble| lang.odd_answer(&trouble))?;
+            let mut refused = Refused::default();
+            let answer = sandbox::run(&job, deadline, &mut refused);
+            let refused = lang.refused(name, &refused);
+            let read = answer.map_err(|one| lang.not_run(&one)).and_then(|answer| {
+                let read = exchange::answer(&answer, name, change, covers, lang);
+                read.map_err(|trouble| lang.odd_answer(&trouble))
+            });
+            report = read.map_err(|why| match &refused {
+                Some(refused) => format!("{why}. {refused}"),
+                None => why,
+            })?;
+            report.refused = refused;
         }
         let skipped = request.skipped.into_iter();
         report.unreviewed.extend(skipped.map(|path| (path, lang.not_given().to_string())));
@@ -455,7 +484,8 @@ fn offered(offer: &Offer, lang: Lang) -> Value {
         "files": files.collect::<Vec<_>>(),
         "leftOut": ready.left_out.iter().map(RepoPath::shown).collect::<Vec<_>>(),
         "changed": changed,
-        "network": ready.own.network,
+        "network": ready.own.network != Network::None,
+        "sites": ready.own.network.sites(),
         "in": ready.own.places.iter().map(|(text, _)| clean::text(text)).collect::<Vec<_>>(),
         "warnings": lang.warnings(offer),
         "code": code,
@@ -507,8 +537,8 @@ pub fn add(
     }
     let url = url(limits, from);
     let commit = fetch::bring(&place, &url, commit, &known.repo, limits.git)?;
-    let network = fetch::load(&place, &commit).is_ok_and(|found| found.network);
-    manage::pin((&name, from, &commit, network), &known.repo, modules, limits, lang)?;
+    let network = fetch::load(&place, &commit).map(|found| found.network).unwrap_or_default();
+    manage::pin((&name, from, &commit, &network), &known.repo, modules, limits, lang)?;
     Ok(lang.added(&name, &url, &commit))
 }
 
