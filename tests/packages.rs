@@ -325,6 +325,92 @@ fn a_private_package_is_never_asked() {
             &[],
             r#"{"require": {"company/inner": "1"}, "repositories": [{"type": "vcs", "url": "https://h.example"}]}"#,
         ),
+        (
+            "composer.json",
+            &[],
+            r#"{"require": {"company/inner": "1"}, "repositories": [{"type": "composer", "url": "https://c.example", "only": ["company/*"]}]}"#,
+        ),
+        (
+            "package.json",
+            &[(
+                "yarn.lock",
+                "# yarn lockfile v1\n\nother@^1:\n  resolved \"https://n.example/other/-/other-1.tgz\"\n",
+            )],
+            r#"{"dependencies": {"inner": "1"}}"#,
+        ),
+        (
+            "package.json",
+            &[
+                (".gitignore", "yarn.lock\n"),
+                (
+                    "yarn.lock",
+                    "# yarn lockfile v1\n\nother@^1:\n  resolved \"https://n.example/other.tgz\"\n",
+                ),
+            ],
+            r#"{"dependencies": {"inner": "1"}}"#,
+        ),
+        (
+            "package.json",
+            &[(
+                "sub/package-lock.json",
+                r#"{"dependencies": {"other": {"resolved": "https://n.example/other.tgz"}}}"#,
+            )],
+            r#"{"dependencies": {"inner": "1"}}"#,
+        ),
+        (
+            "package.json",
+            &[("pnpm-lock.yaml", "<<<<<<< HEAD\n")],
+            r#"{"dependencies": {"inner": "1"}}"#,
+        ),
+        ("package.json", &[("bun.lockb", "\u{1}")], r#"{"dependencies": {"inner": "1"}}"#),
+        (
+            "pyproject.toml",
+            &[(
+                "uv.lock",
+                "[[package]]\nname = \"other\"\nsource = { registry = \"https://p.example\" }\n",
+            )],
+            "[project]\ndependencies = [\"inner\"]\n",
+        ),
+        (
+            "requirements.txt",
+            &[("Pipfile.lock", r#"{"_meta": {"sources": [{"url": "https://p.example"}]}}"#)],
+            "inner\n",
+        ),
+        (
+            "Cargo.toml",
+            &[(
+                "Cargo.lock",
+                "[[package]]\nname = \"other\"\nsource = \"sparse+https://c.example/\"\n",
+            )],
+            "[dependencies]\ninner = \"1\"\n",
+        ),
+        (
+            "Cargo.toml",
+            &[("lib/Cargo.toml", "[package]\nname = \"the_inner\"\n")],
+            "[dependencies]\nthe-inner = \"1\"\n",
+        ),
+        (
+            "requirements.txt",
+            &[("libs/a/setup.py", "from setuptools import setup\nsetup(name=\"The_inner\")\n")],
+            "the-inner\n",
+        ),
+        (
+            "requirements.txt",
+            &[("libs/a/setup.py", "from setuptools import setup\nsetup(name=read())\n")],
+            "inner==1\n",
+        ),
+        ("requirements.txt", &[("a/setup.cfg", "[metadata]\nname = inner\n")], "inner\n"),
+        (
+            "package.json",
+            &[("pnpm-workspace.yaml", "catalog:\n  inner: link:../inner\n")],
+            r#"{"dependencies": {"inner": "catalog:"}}"#,
+        ),
+        (
+            "package.json",
+            &[("pnpm-workspace.yaml", "catalog:\n  inner: npm:other@1\n")],
+            r#"{"dependencies": {"inner": "catalog:"}}"#,
+        ),
+        ("package.json", &[], r#"{"dependencies": {"inner": "catalog:tools"}}"#),
     ];
     for (file, before, text) in cases {
         let desk = Desk::new(before);
@@ -348,6 +434,176 @@ fn a_change_cannot_get_a_private_name_sent_by_removing_its_registry() {
         Desk::new(&[("package.json", &npm(&[])), (".npmrc", "registry=https://n.example\n")]);
     desk.project.remove(".npmrc");
     desk.project.write("package.json", npm(&["inner"]));
+    assert_eq!((found(&desk.check().1).len(), desk.asked().len()), (0, 0));
+}
+
+#[test]
+fn a_change_cannot_open_what_a_lockfile_of_the_base_closes() {
+    let lock = |host: &str| {
+        format!("# yarn lockfile v1\n\nother@^1:\n  resolved \"https://{host}/other.tgz\"\n")
+    };
+    let mine = lock("n.example");
+    for after in [None, Some(lock("registry.yarnpkg.com")), Some(String::new())] {
+        let desk = Desk::new(&[("package.json", &npm(&[])), ("yarn.lock", &mine)]);
+        match after {
+            Some(text) => desk.project.write("yarn.lock", text),
+            None => desk.project.remove("yarn.lock"),
+        }
+        desk.project.write("package.json", npm(&["inner"]));
+        assert_eq!((found(&desk.check().1).len(), desk.asked().len()), (0, 0));
+    }
+    let desk = Desk::new(&[("package.json", &npm(&[]))]);
+    desk.project.write("yarn.lock", &mine);
+    desk.project.write("package.json", npm(&["inner"]));
+    assert_eq!((found(&desk.check().1).len(), desk.asked().len()), (0, 0));
+}
+
+#[test]
+fn a_lockfile_of_the_base_that_is_too_large_closes_its_ecosystem() {
+    let large = format!(
+        "# yarn lockfile v1\n\na@1:\n  resolved \"https://n.example/a.tgz\"\n{}",
+        "#\n".repeat(6 << 20)
+    );
+    for after in [Some("# yarn lockfile v1\n"), None] {
+        let desk = Desk::new(&[("package.json", &npm(&[])), ("yarn.lock", &large)]);
+        match after {
+            Some(text) => desk.project.write("yarn.lock", text),
+            None => desk.project.remove("yarn.lock"),
+        }
+        desk.project.write("package.json", npm(&["inner"]));
+        let (_, told) = desk.check();
+        assert_eq!((found(&told).len(), desk.asked().len()), (0, 0), "{told}");
+    }
+}
+
+#[test]
+fn a_change_cannot_open_packagist_with_its_own_lockfile() {
+    let manifest = |name: &str| json!({"require": {name: "1"}, "repositories": [{"type": "vcs", "url": "https://h.example/a/b"}]});
+    let lock = json!({"packages": [{"name": "other/name", "source": {"url": "https://h.example/a/b"},
+        "notification-url": "https://packagist.org/downloads/"}]});
+    let desk = Desk::new(&[("composer.json", &manifest("other/name").to_string())]);
+    desk.project.write("composer.json", manifest("company/inner").to_string());
+    desk.project.write("composer.lock", lock.to_string());
+    let (code, told) = desk.check();
+    assert_eq!((code, desk.asked().len()), (0, 0), "{told}");
+}
+
+#[test]
+fn a_usual_lockfile_does_not_close_anything() {
+    for (file, text, lock, body) in [
+        ("package.json", npm(&["made-up-thing"]), "yarn.lock", "# yarn lockfile v1\n\na@^1:\n  resolved \"https://registry.yarnpkg.com/a/-/a-1.tgz\"\n"),
+        ("pyproject.toml", "[project]\ndependencies = [\"made-up-thing\"]\n".into(), "uv.lock", "[[package]]\nname = \"a\"\nsource = { registry = \"https://pypi.org/simple\" }\nwheels = [{ url = \"https://files.pythonhosted.org/a.whl\" }]\n"),
+        ("Cargo.toml", "[dependencies]\nmade-up-thing = \"1\"\n".into(), "Cargo.lock", "[[package]]\nname = \"a\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"),
+        ("composer.json", r#"{"require": {"made/up": "1"}, "repositories": [{"type": "vcs", "url": "https://github.com/fork/thing"}]}"#.into(), "composer.lock", r#"{"packages": [{"name": "real/thing", "source": {"url": "https://github.com/fork/thing.git"}}]}"#),
+    ] {
+        let desk = Desk::new(&[(lock, body)]);
+        desk.project.write(file, text);
+        let (code, told) = desk.check();
+        assert_eq!((code, found(&told)), (1, vec![(ABSENT, "high")]), "{file} {told}");
+    }
+}
+
+#[test]
+fn loose_text_is_neither_sent_nor_reported() {
+    let desk = Desk::new(&[("a.txt", "a\n")]);
+    desk.project.write("doc/output-requirements.txt", "0123456789abcdef0123456789abcdef\n");
+    desk.project.write("functional-requirements.txt", "Introduction\nPython (3.11 or later)\n");
+    let (code, told) = desk.check();
+    assert_eq!((code, desk.asked().len(), found(&told).len()), (0, 0, 0), "{told}");
+    assert_eq!(told["complete"], true, "{told}");
+    assert!(texts(&told, "remarks").contains("functional-requirements.txt"), "{told}");
+}
+
+#[test]
+fn a_package_of_packagist_without_a_stable_version_exists() {
+    let desk = Desk::new(&[("a.txt", "a\n")]);
+    desk.page("/Packagist/p2/some/thing.json", 200, json!({"packages": {"some/thing": []}}));
+    desk.project.write("composer.json", r#"{"require": {"some/thing": "dev-main"}}"#);
+    let (code, told) = desk.check();
+    assert_eq!((code, found(&told).len()), (0, 0), "{told}");
+    assert_eq!(told["complete"], true, "{told}");
+}
+
+#[test]
+fn the_names_of_a_catalog_are_asked() {
+    let catalog = "packages:\n  - a/*\n\ncatalog:\n  made-up-one: ^1.0.0 # see https://x.example\ncatalogs:\n  tools:\n    '@types/made-up': '*'\n";
+    let desk = Desk::new(&[("pnpm-workspace.yaml", catalog)]);
+    let wanted =
+        r#"{"dependencies": {"made-up-one": "catalog:", "@types/made-up": "catalog:tools"}}"#;
+    desk.project.write("package.json", wanted);
+    let (code, told) = desk.check();
+    assert_eq!((code, found(&told)), (1, vec![(ABSENT, "high"); 2]), "{told}");
+    assert_eq!(desk.asked().len(), 3);
+}
+
+#[test]
+fn an_old_typo_that_npm_withdrew_blocks() {
+    let page = |latest: Value| {
+        json!({"name": "loadsh", "dist-tags": {"latest": "0.0.1-security"},
+            "versions": {"0.0.1-security": latest}, "time": {"created": date(3000)}})
+    };
+    let held = json!({"repository": {"url": "git+https://github.com/npm/security-holder.git"}});
+    let moved = json!({"deprecated": "Use lodash instead"});
+    for (latest, code, severity) in [(held, 1, "high"), (moved, 0, "medium"), (json!({}), 0, "low")]
+    {
+        let desk = Desk::new(&[("package.json", &npm(&[]))]);
+        desk.page("/npm/loadsh", 200, page(latest));
+        desk.project.write("package.json", npm(&["loadsh"]));
+        let (got, told) = desk.check();
+        assert_eq!((got, found(&told)), (code, vec![(SIMILAR, severity)]), "{told}");
+    }
+}
+
+#[test]
+fn a_package_in_several_files_is_told_once_and_exceptions_still_count() {
+    let files = ["a/package.json", "b/package.json", "c/package.json"];
+    let exception =
+        |action: &str| format!("[[exceptions]]\nin = \"a/**\"\naction = \"{action}\"\n");
+    for (settings, path, others) in [
+        (String::new(), files[0], vec![files[1], files[2]]),
+        (exception("off"), files[1], vec![files[2]]),
+        (exception("warn"), files[1], vec![files[0], files[2]]),
+    ] {
+        let desk = Desk::new(&[("stardome.toml", &settings)]);
+        files.iter().for_each(|file| desk.project.write(file, npm(&["made-up-thing"])));
+        let (code, told) = desk.check();
+        assert_eq!((code, found(&told)), (1, vec![(ABSENT, "high")]), "{told}");
+        let places = told["findings"][0]["places"].as_array().unwrap();
+        assert_eq!((places.len(), &places[0]["path"]), (1, &json!(path)), "{told}");
+        let text = told.to_string();
+        assert!(others.iter().all(|file| text.contains(file)), "{told}");
+    }
+    let desk = Desk::new(&[("stardome.toml", &exception("off"))]);
+    desk.project.write(files[0], npm(&["made-up-thing"]));
+    assert_eq!(desk.check().0, 0);
+}
+
+#[test]
+fn dismissing_a_package_covers_the_other_files_of_the_change() {
+    let desk = Desk::new(&[("a.txt", "a\n")]);
+    ["a/package.json", "b/package.json"]
+        .iter()
+        .for_each(|file| desk.project.write(file, npm(&["made-up-thing"])));
+    desk.project.commit("packages");
+    let (code, told) = desk.check();
+    assert_eq!((code, found(&told).len()), (1, 1), "{told}");
+    let id = told["findings"][0]["places"][0]["id"].as_str().unwrap().to_string();
+    let answer = desk.run(&["ignore", &id, "--reason", "it is ours"]);
+    assert_eq!(answer.code, 0, "{}", answer.err);
+    desk.project.git(&["checkout", "--quiet", "main"]);
+    desk.project.commit("dismissal");
+    desk.project.git(&["checkout", "--quiet", "work"]);
+    let (code, told) = desk.check();
+    assert_eq!((code, found(&told).len()), (0, 0), "{told}");
+}
+
+#[test]
+fn a_file_left_out_of_a_sparse_folder_closes_its_ecosystem() {
+    let desk =
+        Desk::new(&[("a/package.json", &npm(&[])), ("b/.npmrc", "registry=https://n.example\n")]);
+    desk.project.git(&["update-index", "--skip-worktree", "b/.npmrc"]);
+    fs::remove_file(desk.project.root.join("b/.npmrc")).unwrap();
+    desk.project.write("a/package.json", npm(&["inner"]));
     assert_eq!((found(&desk.check().1).len(), desk.asked().len()), (0, 0));
 }
 

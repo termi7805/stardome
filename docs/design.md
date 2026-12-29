@@ -171,12 +171,15 @@ STARDOME_DATA=<folder that has stardome/ inside> \
 
 ## How new packages are looked up
 1. **Names.** The files that ask for dependencies are read as in `stardome:dependencies`. Only names that no file of the project had count.
-2. **What is private.** `src/packages/sources.rs` looks for other registries, and `declared.rs` for what comes from another place. What is left, and is not a well-known name, is asked.
+2. **What is private.** `src/packages/sources.rs` looks for other registries, and `locks.rs` for the ones that only a lockfile names, `setup.rs` for the names in `setup.py`, and `declared.rs` for what comes from another place. What is left, and is not a well-known name, is asked.
 3. **Requests.** `curl` runs once for each name, a few at a time, with limits of time and size and without the settings of `curl` itself. The name must have the usual characters of its registry before it becomes part of an address.
 4. **Check of the answer.** It must be about that package. If there is a 404, one more request asks for a package that exists: a network that answers 404 to everything is not believed.
 
 - **The date is the one the registry writes.** Packagist also gives the date of the commit, which its author chooses: it is not used.
 - **Settings only close.** The worst that a project can do with its files is to keep a name from being looked up, and that is always said.
+- **Lockfiles are read before and after the change,** with limits of size for each one and for all of them. The only thing in them that avoids closing is which package a `vcs` repository of Composer provides, and for that only a lockfile that the change has not touched counts.
+- **Old typos of npm are raised only by what the registry says,** in the same answer that gives the date. The age, the number of versions or the lack of a description do not tell a trap from a small honest package.
+- **A package is told once** by `findings::group`, after the settings and dismissals of each place are known. If the module did it, an exception for one folder could hide the package in another.
 - **The person turns it on, and nobody else.** `Settings::consents` only looks at the default settings of the person. The settings of a project count for everything else, but those of a repository that was just cloned were written by someone else, and here they would make this computer send something.
 - **The list of well-known names is our own.** It is in `data/known-packages.toml`, written by hand. A name in it is taken as existing, so only add names you are sure of. Similar names are only looked for from five characters on, and not within the same scope or vendor.
 

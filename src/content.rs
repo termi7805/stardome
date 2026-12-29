@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Component, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -207,6 +207,7 @@ pub struct Change {
     pub files: Vec<File>,
     pub undated: bool,
     pub starting: bool,
+    pub skipped: BTreeSet<RepoPath>,
     places: BTreeMap<(Side, RepoPath), usize>,
 }
 
@@ -220,7 +221,7 @@ impl Change {
                 }
             }
         }
-        Self { files, undated: false, starting: false, places }
+        Self { files, places, ..Self::default() }
     }
 
     pub fn file(&self, side: Side, path: &RepoPath) -> Option<&File> {

@@ -344,8 +344,11 @@ fn compare(collector: &mut Collector, base: &Tree) -> Result<Scope, Problem> {
 
     let staged = if diverged.is_empty() { Vec::new() } else { staged };
     let blobs = collector.load(worktree.iter().chain(&staged))?;
-    let worktree = collector.change(worktree, &blobs);
-    let index = collector.change(staged, &blobs);
+    let mut worktree = collector.change(worktree, &blobs);
+    let mut index = collector.change(staged, &blobs);
+    let skipped = collector.unreviewed.iter().filter_map(|item| item.path.clone());
+    worktree.skipped = skipped.collect();
+    index.skipped = worktree.skipped.clone();
     Ok(Scope {
         only_changes: false,
         base: None,

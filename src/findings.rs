@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use sha2::{Digest, Sha256};
@@ -282,6 +283,35 @@ pub fn add(notices: &mut Vec<Notice>, more: Vec<Notice>, origin: Origin) {
     });
     notices.extend(more.map(|notice| Notice { origin, ..notice }));
     notices.sort_by(|one, other| order(one).cmp(&order(other)));
+}
+
+pub fn group(
+    notices: &mut Vec<Notice>,
+    module: &str,
+    also: impl Fn(&BTreeSet<RepoPath>) -> String,
+) {
+    let key = |notice: &Notice| (notice.finding.rule.clone(), notice.finding.detail.clone());
+    let is_one = |notice: &Notice| notice.module == module && notice.new != Some(false);
+    let worth =
+        |notice: &Notice| (notice.is_dismissed(), notice.blocks(), notice.blocks_from.is_some());
+    let mut groups: HashMap<_, Vec<usize>> = HashMap::new();
+    for (index, notice) in notices.iter().enumerate().filter(|(_, notice)| is_one(notice)) {
+        groups.entry(key(notice)).or_default().push(index);
+    }
+    let mut gone = HashSet::new();
+    for group in groups.into_values().filter(|group| group.len() > 1) {
+        let best = group.iter().copied().max_by_key(|at| (worth(&notices[*at]), Reverse(*at)));
+        let Some(best) = best else { continue };
+        let mine = notices[best].finding.location.path.clone();
+        let others = group.iter().map(|at| notices[*at].finding.location.path.clone());
+        let others: BTreeSet<_> = others.filter(|path| *path != mine).collect();
+        if !others.is_empty() {
+            notices[best].finding.explanation += &also(&others);
+        }
+        gone.extend(group.into_iter().filter(|at| *at != best));
+    }
+    let mut index = 0..;
+    notices.retain(|_| index.next().is_none_or(|index| !gone.contains(&index)));
 }
 
 type Order<'a> = (&'a RepoPath, Side, Option<Place>, &'a str, &'a str, &'a str);
