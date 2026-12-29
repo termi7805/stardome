@@ -60,22 +60,6 @@ pub fn understood(reader: Reader, bytes: &[u8]) -> Option<Declared> {
     }
 }
 
-pub fn requirements(text: &str) -> Declared {
-    let mut declared = Declared::default();
-    let Pinned { text, loose } = pinned(text);
-    for line in text.lines().chain(loose.iter().map(String::as_str)).map(str::trim) {
-        let is_name = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
-        let after = line.trim_start_matches(is_name).trim_start().chars().next();
-        let starts = line.starts_with(|c: char| c.is_ascii_alphanumeric());
-        if starts && after.is_none_or(|next| "[<>=!~;@(".contains(next)) {
-            requirement(line, &mut declared);
-        } else if !line.is_empty() && !line.starts_with('-') {
-            *declared.lines.entry(line.to_string()).or_default() += 1;
-        }
-    }
-    declared
-}
-
 fn lines(text: &str, marks: &[&str]) -> Declared {
     let mut declared = Declared::default();
     let comment = |line: &&str| {
@@ -379,7 +363,7 @@ fn python(table: &DeTable, declared: &mut Declared) {
     }
 }
 
-fn requirement(text: &str, declared: &mut Declared) {
+pub fn requirement(text: &str, declared: &mut Declared) {
     let text = text.trim();
     let end = text.find(|c: char| !c.is_ascii_alphanumeric() && !"-_.".contains(c));
     let (name, wanted) = text.split_at(end.unwrap_or(text.len()));

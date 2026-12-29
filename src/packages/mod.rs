@@ -1,5 +1,8 @@
 mod calendar;
+mod locks;
 mod registry;
+mod requirements;
+mod setup;
 mod similar;
 mod sources;
 mod texts;
@@ -18,7 +21,8 @@ use crate::git::Repo;
 use crate::module::{Finding, Location, Module, Report, Severity};
 use crate::programs;
 use crate::texts::{Lang, Problem};
-use registry::{Asked, Client, Found, Trouble};
+use registry::{Asked, Client, Found, Mark, Trouble};
+use requirements::Read;
 use sources::Sources;
 
 pub const NAME: &str = "stardome:packages";
@@ -57,6 +61,8 @@ enum Kept {
     Elsewhere,
     OtherRegistry,
     MaybePrivate,
+    Unclear,
+    Unread,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -69,7 +75,7 @@ enum Unread {
 enum Told<'a> {
     Absent { near: Option<&'a str> },
     Recent { days: u64, date: String },
-    Similar { near: &'a str, since: Option<(u64, String)> },
+    Similar { near: &'a str, since: Option<(u64, String)>, mark: Option<Mark> },
 }
 
 struct New {
@@ -84,12 +90,12 @@ struct View {
     new: Vec<New>,
     unread: BTreeMap<(RepoPath, Unread), BTreeSet<String>>,
     outside: BTreeSet<RepoPath>,
+    texts: BTreeSet<RepoPath>,
 }
 
 #[derive(Default)]
 struct Surroundings {
     sources: Sources,
-    elsewhere: BTreeMap<&'static str, BTreeSet<String>>,
     used: BTreeMap<&'static str, BTreeSet<String>>,
 }
 
@@ -127,10 +133,17 @@ fn supported(path: &RepoPath) -> Option<(&'static str, Option<Reader>)> {
     }
 }
 
-fn read(reader: Option<Reader>, bytes: &[u8]) -> Option<Declared> {
+fn read(path: &RepoPath, reader: Option<Reader>, bytes: &[u8]) -> Option<Read> {
     match reader {
-        Some(reader) => declared::understood(reader, bytes),
-        None => Some(declared::requirements(str::from_utf8(bytes).ok()?)),
+        Some(reader) => declared::understood(reader, bytes).map(Read::List),
+        None => requirements::read(path, bytes),
+    }
+}
+
+fn list(path: &RepoPath, reader: Option<Reader>, bytes: &[u8]) -> Declared {
+    match read(path, reader, bytes) {
+        Some(Read::List(declared)) => declared,
+        _ => Declared::default(),
     }
 }
 
@@ -163,7 +176,7 @@ impl Packages {
                 continue;
             };
             let Some((ecosystem, reader)) = supported(&version.path) else { continue };
-            let declared = read(reader, version.bytes()).unwrap_or_default();
+            let declared = list(&version.path, reader, version.bytes());
             let names: &mut BTreeSet<String> = gone.entry(ecosystem).or_default();
             names.extend(declared.named.into_keys());
             old.insert(&version.path, declared.lines);
@@ -177,21 +190,21 @@ impl Packages {
                 }
                 continue;
             };
-            let declared = read(reader, version.bytes()).filter(|_| !version.symlink);
-            let Some(declared) = declared else {
-                view.unread.entry((path.clone(), Unread::NotUnderstood)).or_default();
-                continue;
+            let declared = match read(path, reader, version.bytes()) {
+                Some(Read::List(declared)) if !version.symlink => declared,
+                Some(Read::Text { usual_name: false }) => {
+                    view.texts.insert(path.clone());
+                    continue;
+                }
+                _ => {
+                    view.unread.entry((path.clone(), Unread::NotUnderstood)).or_default();
+                    continue;
+                }
             };
             if reader.is_none() {
                 let known = old.get(path);
                 let is_new = |line: &&String| known.is_none_or(|old| !old.contains_key(*line));
-                let lines: BTreeSet<_> = declared
-                    .lines
-                    .keys()
-                    .filter(is_new)
-                    .filter(|line| !is_place(line))
-                    .cloned()
-                    .collect();
+                let lines: BTreeSet<_> = declared.lines.keys().filter(is_new).cloned().collect();
                 if !lines.is_empty() {
                     view.unread.insert((path.clone(), Unread::NotUnderstood), lines);
                 }
@@ -218,17 +231,23 @@ impl Packages {
             }
         }
         let files = || changes.iter().flat_map(|change| &change.files);
-        let versions = files().flat_map(|file| [&file.before, &file.after]).flatten();
-        let mut changed = BTreeSet::new();
-        for version in versions {
+        let (mut changed, mut touched) = (BTreeSet::new(), BTreeSet::new());
+        for (version, is_before) in files().flat_map(|file| {
+            let before = file.before.iter().map(|version| (version, true));
+            before.chain(file.after.iter().map(|version| (version, false)))
+        }) {
+            touched.insert(version.path.clone());
             if let Some(path) = version.path.inside().filter(|path| sources::matters(path)) {
-                sources.look_at_text(&path, version.bytes());
+                sources.look_at_text(&repo.root.join(path), version.bytes(), is_before);
             }
             if let Some((ecosystem, reader)) = supported(&version.path) {
-                let names = read(reader, version.bytes()).unwrap_or_default().elsewhere;
-                around.elsewhere.entry(ecosystem).or_default().extend(names);
+                let names = list(&version.path, reader, version.bytes()).elsewhere;
+                names.iter().for_each(|name| sources.add(ecosystem, name));
                 changed.insert(version.path.clone());
             }
+        }
+        for path in changes.iter().flat_map(|change| &change.skipped) {
+            path.inside().iter().for_each(|path| sources.is_missing(path));
         }
         let folders: BTreeSet<_> =
             [repo.root.clone()]
@@ -238,7 +257,9 @@ impl Packages {
                 }))
                 .collect();
         folders.iter().for_each(|folder| sources.look_around(folder));
-        let known = repo.index()?.entries.into_keys().chain(repo.untracked()?.files);
+        let index = repo.index()?;
+        let known = index.entries.into_keys().chain(index.conflicts);
+        let known: BTreeSet<_> = known.chain(repo.untracked()?.files).collect();
         let mut count = 0;
         for path in known {
             let Some(place) = path.inside() else { continue };
@@ -248,38 +269,50 @@ impl Packages {
             }
             count += 1;
             if count > MOST_MANIFESTS {
-                sources.closed.extend([NPM, PYPI, CRATES, PACKAGIST]);
+                sources.unread.extend([NPM, PYPI, CRATES, PACKAGIST]);
                 break;
             }
             let place = repo.root.join(place);
-            sources.look_at(&place);
+            if index.sparse.contains(&path) && place.symlink_metadata().is_err() {
+                sources.is_missing(&place);
+                continue;
+            }
+            sources.look_at_known(&place, !touched.contains(&path));
             let Some((ecosystem, reader)) = kind else { continue };
             let Some(bytes) = sources::bytes(&place) else { continue };
-            let declared = read(reader, &bytes).unwrap_or_default();
-            around.elsewhere.entry(ecosystem).or_default().extend(declared.elsewhere);
+            let declared = list(&path, reader, &bytes);
+            declared.elsewhere.iter().for_each(|name| sources.add(ecosystem, name));
             around.used.entry(ecosystem).or_default().extend(declared.named.into_keys());
         }
+        let inside = folders.iter().flat_map(|folder| folder.ancestors());
+        let inside: BTreeSet<_> = inside.filter(|folder| folder.starts_with(&repo.root)).collect();
+        inside.into_iter().for_each(|folder| sources.look_at_locks(folder));
+        sources.settle();
         Ok(around)
     }
 
     fn finding(&self, new: &New, near: Option<&str>, found: Option<&Found>) -> Option<Finding> {
         let since = match found {
-            Some(Found::Since(day)) => {
+            Some(Found::Since(day, _)) => {
                 let days = calendar::today().saturating_sub(*day);
                 Some((days, crate::dismissals::day(*day).to_string()))
             }
             _ => None,
         };
         let days = since.as_ref().map(|(days, _)| *days);
+        let mark = match found {
+            Some(Found::Since(_, mark)) => *mark,
+            _ => None,
+        };
         let (rule, severity, told) = match (found, near) {
             (Some(Found::Nothing), near) => (0, Severity::High, Told::Absent { near }),
             (_, Some(near)) => {
-                let severity = match days {
-                    Some(..RECENT) => Severity::High,
-                    Some(SETTLED..) => Severity::Low,
+                let severity = match (days, mark) {
+                    (Some(..RECENT), _) | (_, Some(Mark::Withdrawn)) => Severity::High,
+                    (Some(SETTLED..), None) => Severity::Low,
                     _ => Severity::Medium,
                 };
-                (2, severity, Told::Similar { near, since })
+                (2, severity, Told::Similar { near, since, mark })
             }
             (_, None) => {
                 let (days, date) = since.filter(|(days, _)| *days < RECENT)?;
@@ -319,26 +352,35 @@ fn asks_for_more(before: Option<&Version>, after: &Version) -> bool {
     }
 }
 
-fn is_place(line: &str) -> bool {
-    line.contains("://") || line.starts_with(['.', '/'])
-}
-
 impl Surroundings {
     fn why_kept(&self, new: &New) -> Option<Kept> {
         let New { ecosystem, name, wanted, .. } = new;
-        let has = |all: &BTreeMap<&str, BTreeSet<String>>| {
-            let same = |other: &String| crate::dependencies::same_name(ecosystem, other, name);
-            all.get(ecosystem).is_some_and(|names| names.iter().any(same))
-        };
+        let sources = &self.sources;
         let scope = name.split_once('/').map(|(scope, _)| scope.to_lowercase());
         let scope = scope.filter(|_| *ecosystem == NPM);
-        let is_usual = wanted.iter().all(|wanted| is_from_registry(ecosystem, wanted));
-        let has_own_registry = self.sources.closed.contains(ecosystem)
-            || scope.as_ref().is_some_and(|scope| self.sources.scopes.contains(scope));
-        if !is_usual || has(&self.elsewhere) || has(&self.sources.elsewhere) {
+        let (listed, written): (Vec<_>, Vec<_>) =
+            wanted.iter().partition(|wanted| *ecosystem == NPM && wanted.starts_with("catalog:"));
+        let listed = listed.iter().flat_map(|_| match sources.catalogs.get(name) {
+            Some(several) => several.iter().map(String::as_str).collect(),
+            None => vec![""],
+        });
+        let listed: Vec<_> = listed.collect();
+        let is_odd = |one: &&str| one.is_empty() || one.starts_with(['&', '*', '{', '|', '>']);
+        let is_usual = |wanted: &str| is_from_registry(ecosystem, wanted);
+        let is_alias = |one: &&str| one.starts_with("npm:");
+        let has_own_registry = sources.closed.contains(ecosystem)
+            || *ecosystem == PACKAGIST && sources.may_provide(name)
+            || scope.as_ref().is_some_and(|scope| sources.scopes.contains(scope));
+        if !written.iter().all(|one| is_usual(one)) || sources.has_elsewhere(ecosystem, name) {
+            Some(Kept::Elsewhere)
+        } else if listed.iter().any(|one| is_odd(one) && *one != "*" || is_alias(one)) {
+            Some(Kept::Unclear)
+        } else if !listed.iter().all(|one| is_usual(one)) {
             Some(Kept::Elsewhere)
         } else if has_own_registry {
             Some(Kept::OtherRegistry)
+        } else if sources.unread.contains(ecosystem) {
+            Some(Kept::Unread)
         } else if scope.is_some_and(|scope| !similar::is_public_scope(&scope)) {
             Some(Kept::MaybePrivate)
         } else {
@@ -409,7 +451,7 @@ impl Module for Packages {
 impl Packages {
     fn report(
         &self,
-        View { new, mut unread, outside }: View,
+        View { new, mut unread, outside, texts }: View,
         around: &Surroundings,
         found: &BTreeMap<Asked, Found>,
     ) -> Report {
@@ -424,7 +466,7 @@ impl Packages {
             if let Some(why) = why {
                 kept.entry((why, ecosystem)).or_default().insert(name.clone());
             }
-            if why == Some(Kept::Elsewhere) {
+            if matches!(why, Some(Kept::Elsewhere | Kept::Unclear)) {
                 continue;
             }
             let answer = found.get(&(*ecosystem, name.clone())).filter(|_| why.is_none());
@@ -448,6 +490,9 @@ impl Packages {
         report.remarks.extend(told);
         if !outside.is_empty() {
             report.remarks.push(self.lang.other_kinds(&outside));
+        }
+        if !texts.is_empty() {
+            report.remarks.push(self.lang.not_lists(&texts));
         }
         let mut asked = BTreeMap::<&str, usize>::new();
         for ((ecosystem, _), _) in found.iter().filter(|(_, found)| found.is_told()) {

@@ -7,6 +7,7 @@ use crate::content::{Change, RepoPath, Side};
 use crate::dismissals::{self, Dismissals, Entry};
 use crate::findings::{self, Notice, Origin};
 use crate::module::{self, Failure, Finding, Module, Need, Refusal, Report};
+use crate::packages;
 use crate::scope::{Base, Collected, Scope, Unreviewed};
 use crate::texts::{Lang, Reason};
 
@@ -265,6 +266,7 @@ pub fn review(
             && !unreviewed.iter().any(|item| item.path.as_ref() == Some(&path))
     };
     let (expired, unmatched) = dismissals.leftovers(was_judged);
+    findings::group(&mut notices, packages::NAME, |paths| lang.also_in(paths));
     Outcome {
         config,
         dismissals,

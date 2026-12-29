@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::registry::Trouble;
+use super::registry::{Mark, Trouble};
 use super::{Kept, Told, Unread};
 use crate::clean;
 use crate::content::RepoPath;
@@ -71,7 +71,7 @@ impl Lang {
                 )
                 .to_string(),
             ),
-            Told::Similar { near, since } => {
+            Told::Similar { near, since, mark } => {
                 let mut text = self.pick(
                     format!(
                         "«{name}» se escribe casi igual que «{near}», un paquete muy conocido de \
@@ -90,6 +90,17 @@ impl Lang {
                             " It is not known how long it has existed.",
                         )
                         .to_string(),
+                };
+                text += match mark {
+                    Some(Mark::Withdrawn) => self.pick(
+                        " Consta en el registro como suplantación o retirado por seguridad.",
+                        " Its registry shows it as a typosquat or withdrawn for security.",
+                    ),
+                    Some(Mark::PointsToNear) => self.pick(
+                        " Está en desuso, y su autor remite al conocido.",
+                        " It is deprecated, and its author points to the well-known one.",
+                    ),
+                    None => "",
                 };
                 let fix = self.pick(
                     format!("comprueba si querías «{near}»."),
@@ -158,6 +169,15 @@ impl Lang {
             Kept::MaybePrivate => {
                 self.pick("su ámbito puede ser privado", "their scope may be private")
             }
+            Kept::Unclear => self.pick(
+                "su catálogo no deja claro de dónde salen",
+                "their catalog does not make clear where they come from",
+            ),
+            Kept::Unread => self.pick(
+                "no se puede leer un archivo que puede nombrar otro registro o un paquete del \
+                 proyecto",
+                "a file that may name another registry or a package of the project cannot be read",
+            ),
         };
         self.pick(
             format!("Sin consultar en {ecosystem}, porque {why}: {names}."),
@@ -177,6 +197,19 @@ impl Lang {
                  in {paths} were not."
             ),
         )
+    }
+
+    pub(super) fn not_lists(self, paths: &BTreeSet<RepoPath>) -> String {
+        let paths = listed(paths.iter().map(RepoPath::shown));
+        self.pick(
+            format!("Parecen texto y no listas de paquetes, y no se han mirado: {paths}."),
+            format!("These look like text and not like lists of packages, and were not looked at: {paths}."),
+        )
+    }
+
+    pub(crate) fn also_in(self, paths: &BTreeSet<RepoPath>) -> String {
+        let paths = listed(paths.iter().map(RepoPath::shown));
+        self.pick(format!(" También en {paths}."), format!(" Also in {paths}."))
     }
 
     pub(super) fn were_asked(self, asked: &BTreeMap<&str, usize>) -> String {

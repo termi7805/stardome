@@ -7,12 +7,32 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use toml::de::{DeTable, DeValue};
 
-use super::{CRATES, NPM, PACKAGIST, PYPI};
+use super::locks::Lock;
+use super::{CRATES, NPM, PACKAGIST, PYPI, setup};
 use crate::dependencies::declared::replaced_name;
 
 const LARGEST: u64 = 4 << 20;
 const LARGEST_LOCK: u64 = 32 << 20;
-const OFFICIAL: [&str; 7] = [
+const LARGEST_SEEN: u64 = 10 << 20;
+const MOST_READ: u64 = 512 << 20;
+const MOST_REPOSITORIES: usize = 200;
+const MOST_FOLDERS: usize = 2000;
+const LOCKS: [&str; 13] = [
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lock",
+    "bun.lockb",
+    "uv.lock",
+    "poetry.lock",
+    "pdm.lock",
+    "pylock.toml",
+    "Pipfile.lock",
+    "Cargo.lock",
+    "composer.lock",
+];
+const OFFICIAL: [&str; 10] = [
     "registry.npmjs.org",
     "registry.npmjs.com",
     "registry.yarnpkg.com",
@@ -20,13 +40,26 @@ const OFFICIAL: [&str; 7] = [
     "pypi.python.org",
     "files.pythonhosted.org",
     "index.crates.io",
+    "static.crates.io",
+    "packagist.org",
+    "repo.packagist.org",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sources {
     pub closed: BTreeSet<&'static str>,
+    pub unread: BTreeSet<&'static str>,
     pub scopes: BTreeSet<String>,
     pub elsewhere: BTreeMap<&'static str, BTreeSet<String>>,
+    pub catalogs: BTreeMap<String, Vec<String>>,
+    vendors: Vec<String>,
+    others: BTreeMap<&'static str, BTreeSet<String>>,
+    repositories: BTreeSet<String>,
+    provided: BTreeMap<String, BTreeSet<String>>,
+    read: u64,
+    listed: usize,
+    seen: BTreeSet<PathBuf>,
+    accepted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +69,8 @@ enum Form {
     Bun,
     Pnpm,
     Package,
-    NpmLock,
+    Lock(Lock),
+    Setup,
     Pip,
     Uv,
     Project,
@@ -56,7 +90,7 @@ impl Form {
             "bunfig.toml" | ".bunfig.toml" => Self::Bun,
             "pnpm-workspace.yaml" => Self::Pnpm,
             "package.json" => Self::Package,
-            "package-lock.json" | "npm-shrinkwrap.json" => Self::NpmLock,
+            "setup.py" => Self::Setup,
             "pip.conf" | "pip.ini" | "setup.cfg" => Self::Pip,
             "uv.toml" => Self::Uv,
             "pyproject.toml" => Self::Project,
@@ -66,24 +100,27 @@ impl Form {
             "config.json" if folder.to_string_lossy().to_lowercase().contains("composer") => {
                 Self::Composer
             }
-            _ if name.contains("requirements") || folder == "requirements" => {
-                [".txt", ".in"].iter().any(|end| name.ends_with(end)).then_some(Self::Pip)?
+            _ if (name.contains("requirements") || folder == "requirements")
+                && [".txt", ".in"].iter().any(|end| name.ends_with(end)) =>
+            {
+                Self::Pip
             }
-            _ => return None,
+            _ => Self::Lock(Lock::of(name)?),
         })
     }
 
     fn ecosystem(self) -> &'static str {
         match self {
-            Self::Rc | Self::Yarn | Self::Bun | Self::Pnpm | Self::Package | Self::NpmLock => NPM,
-            Self::Pip | Self::Uv | Self::Project | Self::Pipfile => PYPI,
+            Self::Rc | Self::Yarn | Self::Bun | Self::Pnpm | Self::Package => NPM,
+            Self::Lock(lock) => lock.ecosystem(),
+            Self::Setup | Self::Pip | Self::Uv | Self::Project | Self::Pipfile => PYPI,
             Self::Cargo => CRATES,
             Self::Composer => PACKAGIST,
         }
     }
 
     fn largest(self) -> u64 {
-        if self == Self::NpmLock { LARGEST_LOCK } else { LARGEST }
+        if matches!(self, Self::Lock(_)) { LARGEST_LOCK } else { LARGEST }
     }
 }
 
@@ -114,18 +151,71 @@ impl Sources {
         }
     }
 
+    pub fn look_at_locks(&mut self, folder: &Path) {
+        LOCKS.iter().for_each(|name| self.look_at(&folder.join(name)));
+    }
+
     fn look_as(&mut self, path: &Path, form: Form) {
-        match read(path, form.largest()) {
+        if matches!(form, Form::Lock(_)) && !self.seen.insert(path.to_path_buf()) {
+            return;
+        }
+        let largest = form.largest().min(MOST_READ.saturating_sub(self.read));
+        match read(path, largest) {
             Ok(None) => {}
-            Ok(Some(bytes)) => self.read(&String::from_utf8_lossy(&bytes), form),
-            Err(()) => self.close(form.ecosystem()),
+            Ok(Some(bytes)) => {
+                self.read += bytes.len() as u64;
+                self.read(&bytes, form, path);
+            }
+            Err(()) => _ = self.unread.insert(form.ecosystem()),
         }
     }
 
-    pub fn look_at_text(&mut self, path: &Path, bytes: &[u8]) {
+    pub fn look_at_text(&mut self, path: &Path, bytes: &[u8], is_accepted: bool) {
         if let Some(form) = Form::of(path) {
-            self.read(&String::from_utf8_lossy(bytes), form);
+            self.accepted = is_accepted;
+            self.read(bytes, form, path);
+            self.accepted = false;
         }
+    }
+
+    pub fn look_at_known(&mut self, path: &Path, is_accepted: bool) {
+        let is_visible = || path.metadata().is_ok_and(|one| one.len() <= LARGEST_SEEN);
+        self.accepted = is_accepted && is_visible();
+        self.look_at(path);
+        self.accepted = false;
+    }
+
+    pub fn is_missing(&mut self, path: &Path) {
+        if let Some(form) = Form::of(path) {
+            self.unread.insert(form.ecosystem());
+        }
+    }
+
+    pub fn settle(&mut self) {
+        for (ecosystem, names) in std::mem::take(&mut self.others) {
+            let is_told = |name: &String| {
+                let scope = name.split_once('/').map(|(scope, _)| scope.to_lowercase());
+                ecosystem == NPM && scope.is_some_and(|scope| self.scopes.contains(&scope))
+            };
+            if !names.iter().all(is_told) {
+                self.closed.insert(ecosystem);
+            }
+        }
+        for address in std::mem::take(&mut self.repositories) {
+            match self.provided.get(&address).cloned() {
+                Some(names) => names.iter().for_each(|name| self.add(PACKAGIST, name)),
+                None => self.close(PACKAGIST),
+            }
+        }
+    }
+
+    pub fn has_elsewhere(&self, ecosystem: &str, name: &str) -> bool {
+        self.elsewhere.get(ecosystem).is_some_and(|names| names.contains(&key(ecosystem, name)))
+    }
+
+    pub fn may_provide(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        self.vendors.iter().any(|pattern| fits(pattern, &name))
     }
 
     pub fn look_at_home(&mut self, home: &Path) {
@@ -226,11 +316,16 @@ impl Sources {
         }
     }
 
-    fn add(&mut self, ecosystem: &'static str, name: &str) {
-        self.elsewhere.entry(ecosystem).or_default().insert(name.to_string());
+    pub fn add(&mut self, ecosystem: &'static str, name: &str) {
+        let name = key(ecosystem, name);
+        self.elsewhere.entry(ecosystem).or_default().insert(name);
     }
 
-    fn read(&mut self, text: &str, form: Form) {
+    fn read(&mut self, bytes: &[u8], form: Form, path: &Path) {
+        if let Form::Lock(lock) = form {
+            return self.lock(lock, bytes);
+        }
+        let text = String::from_utf8_lossy(bytes);
         let text = text.trim_start_matches('\u{feff}');
         let lines = || text.lines().map(str::trim).filter(|line| !line.starts_with(['#', ';']));
         match form {
@@ -254,30 +349,59 @@ impl Sources {
                     let value = line.split_once(':').map_or("", |(_, value)| value);
                     self.check(NPM, value);
                 }
+                self.pnpm(text, false);
             }
-            Form::Pnpm => self.pnpm(text),
+            Form::Pnpm => self.pnpm(text, true),
+            Form::Lock(_) => {}
+            Form::Setup => {
+                let named = setup::script(text);
+                named.names.iter().for_each(|name| self.add(PYPI, name));
+                if named.is_unclear {
+                    self.unread.insert(PYPI);
+                }
+            }
             Form::Pip => {
+                if path.ends_with("setup.cfg")
+                    && let Some(name) = setup::settings(text)
+                {
+                    self.add(PYPI, &name);
+                }
                 if lines().any(is_closed_by_pip) {
                     self.close(PYPI);
                 }
             }
-            Form::Package | Form::NpmLock | Form::Composer => match serde_json::from_str(text) {
-                Ok(value) => self.json(&value, form),
-                Err(_) if form == Form::Composer => self.close(PACKAGIST),
+            Form::Package | Form::Composer => match serde_json::from_str(text) {
+                Ok(value) if form == Form::Composer => self.composer(&value, path),
+                Ok(value) => self.package(&value),
+                Err(_) if form == Form::Composer => _ = self.unread.insert(PACKAGIST),
                 Err(_) => {}
             },
             Form::Bun | Form::Uv | Form::Project | Form::Pipfile | Form::Cargo => {
                 match DeTable::parse(text) {
                     Ok(table) => self.toml(table.get_ref(), form),
-                    Err(_) => self.close(form.ecosystem()),
+                    Err(_) => _ = self.unread.insert(form.ecosystem()),
                 }
             }
         }
     }
 
-    fn pnpm(&mut self, text: &str) {
-        let mut registries = false;
+    fn lock(&mut self, lock: Lock, bytes: &[u8]) {
+        let ecosystem = lock.ecosystem();
+        let Some(told) = lock.read(bytes) else {
+            self.unread.insert(ecosystem);
+            return;
+        };
+        told.elsewhere.iter().for_each(|name| self.add(ecosystem, name));
+        self.others.entry(ecosystem).or_default().extend(told.others);
+        for (address, name) in told.repositories.into_iter().filter(|_| self.accepted) {
+            self.provided.entry(repository(&address)).or_default().insert(name);
+        }
+    }
+
+    fn pnpm(&mut self, text: &str, is_whole: bool) {
+        let (mut registries, mut catalogs) = (false, false);
         for line in text.lines().filter(|line| !line.trim_start().starts_with('#')) {
+            let line = line.split(" #").next().unwrap_or_default();
             let Some((key, value)) = line.split_once(": ").or(line.trim_end().split_once(':'))
             else {
                 continue;
@@ -287,44 +411,95 @@ impl Sources {
             let value = value.trim().trim_matches(['"', '\'']);
             if !is_inside {
                 registries = key.starts_with("registr");
+                catalogs = ["catalog", "catalogs"].contains(&key);
             }
-            if registries && (is_inside || !value.is_empty()) {
+            if catalogs && is_inside {
+                if !value.is_empty() {
+                    self.catalogs.entry(key.to_string()).or_default().push(value.to_string());
+                }
+            } else if registries && is_whole && (is_inside || !value.is_empty()) {
                 self.check(NPM, value);
-            } else if value.contains([':', '/']) {
+            } else if is_whole && value.contains([':', '/']) {
                 self.add(NPM, replaced_name(key));
             }
         }
     }
 
-    fn json(&mut self, value: &Value, form: Form) {
-        match form {
-            Form::Package => {
-                if let Some(address) = value["publishConfig"]["registry"].as_str() {
-                    self.check(NPM, address);
+    fn package(&mut self, value: &Value) {
+        if let Some(address) = value["publishConfig"]["registry"].as_str() {
+            self.check(NPM, address);
+        }
+        for place in [value, &value["workspaces"]] {
+            let several = place["catalogs"].as_object().into_iter().flat_map(|all| all.values());
+            for catalog in several.chain([&place["catalog"]]) {
+                for (name, wanted) in catalog.as_object().into_iter().flatten() {
+                    let wanted = wanted.as_str().unwrap_or_default().to_string();
+                    self.catalogs.entry(name.clone()).or_default().push(wanted);
                 }
             }
-            Form::NpmLock => {
-                for (place, entry) in value["packages"].as_object().into_iter().flatten() {
-                    let Some((_, name)) = place.rsplit_once("node_modules/") else { continue };
-                    let from = entry["resolved"].as_str();
-                    let is_other = from.is_some_and(|from| !is_official(from));
-                    if is_other || entry["link"] == true {
-                        self.add(NPM, entry["name"].as_str().unwrap_or(name));
+        }
+    }
+
+    fn composer(&mut self, value: &Value, path: &Path) {
+        for (name, _) in value["replace"].as_object().into_iter().flatten() {
+            self.add(PACKAGIST, name);
+        }
+        for list in [&value["repositories"], &value["config"]["repositories"]] {
+            match list {
+                Value::Null => {}
+                Value::Array(list) => list.iter().for_each(|one| match one.as_object() {
+                    Some(only) if only.len() == 1 && only.values().all(Value::is_boolean) => {
+                        self.close(PACKAGIST);
+                    }
+                    _ => self.repository(one, path),
+                }),
+                Value::Object(list) => list.values().for_each(|one| self.repository(one, path)),
+                _ => self.close(PACKAGIST),
+            }
+        }
+    }
+
+    fn repository(&mut self, one: &Value, path: &Path) {
+        self.listed += 1;
+        if self.listed > MOST_REPOSITORIES {
+            self.unread.insert(PACKAGIST);
+            return;
+        }
+        if let Some(only) = one["only"].as_array().filter(|only| !only.is_empty()) {
+            let names = only.iter().map(|name| name.as_str().unwrap_or("*").to_lowercase());
+            self.vendors.extend(names);
+            return;
+        }
+        let address = one["url"].as_str().unwrap_or_default();
+        match one["type"].as_str().unwrap_or_default() {
+            "composer" => self.check(PACKAGIST, address),
+            "path" => match folders(path.parent().unwrap_or(path), address) {
+                Some(folders) => {
+                    for folder in folders {
+                        let bytes = bytes(&folder.join("composer.json")).unwrap_or_default();
+                        let own: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                        match own["name"].as_str() {
+                            Some(name) => self.add(PACKAGIST, name),
+                            None => _ = self.unread.insert(PACKAGIST),
+                        }
+                    }
+                }
+                None => _ = self.unread.insert(PACKAGIST),
+            },
+            "package" => {
+                let packages = &one["package"];
+                let several = packages.as_array().map_or(std::slice::from_ref(packages), |all| all);
+                for package in several {
+                    match package["name"].as_str() {
+                        Some(name) => self.add(PACKAGIST, name),
+                        None => self.close(PACKAGIST),
                     }
                 }
             }
-            _ => {
-                let lists = [&value["repositories"], &value["config"]["repositories"]];
-                let is_empty = |list: &Value| match list {
-                    Value::Null => true,
-                    Value::Array(list) => list.is_empty(),
-                    Value::Object(list) => list.is_empty(),
-                    _ => false,
-                };
-                if !lists.into_iter().all(is_empty) {
-                    self.close(PACKAGIST);
-                }
+            "vcs" | "git" | "github" | "gitlab" | "bitbucket" | "git-bitbucket" | "svn" | "hg" => {
+                self.repositories.insert(repository(address));
             }
+            _ => self.close(PACKAGIST),
         }
     }
 
@@ -406,6 +581,81 @@ impl Sources {
     }
 }
 
+fn key(ecosystem: &str, name: &str) -> String {
+    let name = name.to_lowercase();
+    match ecosystem {
+        PYPI => name
+            .split(['-', '_', '.'])
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-"),
+        CRATES => name.replace('_', "-"),
+        _ => name,
+    }
+}
+
+fn fits(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = name.strip_prefix(first) else { return false };
+    let mut parts = parts.peekable();
+    if parts.peek().is_none() {
+        return rest.is_empty();
+    }
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            return rest.ends_with(part);
+        }
+        match rest.find(part) {
+            Some(at) => rest = &rest[at + part.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
+fn repository(address: &str) -> String {
+    let address = address.trim().to_lowercase();
+    let address = address.split_once("://").map_or(&address[..], |(_, rest)| rest);
+    let (host, path) = address.split_once(['/', ':']).unwrap_or((address, ""));
+    let host = host.rsplit('@').next().unwrap_or(host);
+    let path = path.trim_matches('/');
+    format!("{host}/{}", path.strip_suffix(".git").unwrap_or(path))
+}
+
+fn folders(from: &Path, pattern: &str) -> Option<Vec<PathBuf>> {
+    let is_plain = |part: &str| part == "*" || !part.contains(['*', '?', '[', '{', '\\', '$', '~']);
+    let is_inside = !pattern.starts_with('/') && !pattern.contains(':');
+    if pattern.is_empty() || !is_inside || !pattern.split('/').all(is_plain) {
+        return None;
+    }
+    let mut found = vec![from.to_path_buf()];
+    for part in pattern.split('/').filter(|part| !["", "."].contains(part)) {
+        if part != "*" {
+            found = found
+                .into_iter()
+                .map(|folder| match part {
+                    ".." => folder.parent().map(Path::to_path_buf),
+                    _ => Some(folder.join(part)),
+                })
+                .collect::<Option<_>>()?;
+            continue;
+        }
+        let mut inner = Vec::new();
+        for folder in found {
+            for entry in fs::read_dir(folder).ok()?.flatten() {
+                inner.push(entry.path());
+                if inner.len() > MOST_FOLDERS {
+                    return None;
+                }
+            }
+        }
+        found = inner;
+    }
+    found.retain(|folder| folder.join("composer.json").is_file());
+    (!found.is_empty()).then_some(found)
+}
+
 pub fn bytes(path: &Path) -> Option<Vec<u8>> {
     read(path, LARGEST).ok()?
 }
@@ -463,7 +713,8 @@ mod tests {
     fn seen(path: &str, text: &str) -> Sources {
         let mut sources = Sources::default();
         assert!(matters(Path::new(path)), "{path}");
-        sources.look_at_text(Path::new(path), text.as_bytes());
+        sources.look_at_text(Path::new(path), text.as_bytes(), false);
+        sources.settle();
         sources
     }
 
@@ -500,7 +751,6 @@ mod tests {
             (".yarnrc", "registry \"https://npm.example\"", NPM),
             (".yarnrc.yml", "npmScopes:\n  a:\n    npmRegistryServer: \"https://n.example\"", NPM),
             ("bunfig.toml", "[install]\nregistry = { url = \"https://n.example\" }", NPM),
-            ("bunfig.toml", "[broken", NPM),
             ("pnpm-workspace.yaml", "registries:\n  default: https://n.example/", NPM),
             ("package.json", r#"{"publishConfig": {"registry": "https://n.example"}}"#, NPM),
             ("pip.conf", "[global]\nindex-url = https://p.example/simple", PYPI),
@@ -516,6 +766,23 @@ mod tests {
             (".cargo/config.toml", "[source.crates-io]\nreplace-with = \"x\"", CRATES),
             ("composer.json", r#"{"repositories": [{"type": "vcs", "url": "x"}]}"#, PACKAGIST),
             ("composer.json", r#"{"repositories": {"packagist.org": false}}"#, PACKAGIST),
+            ("composer.json", r#"{"repositories": [{"packagist.org": false}]}"#, PACKAGIST),
+            ("composer.json", r#"{"repositories": [{"type": "artifact", "url": "x"}]}"#, PACKAGIST),
+            (
+                "composer.json",
+                r#"{"repositories": {"a": {"type": "composer", "url": "https://c.example"}}}"#,
+                PACKAGIST,
+            ),
+            (
+                "yarn.lock",
+                "# yarn lockfile v1\na@1:\n  resolved \"https://n.example/a.tgz\"\n",
+                NPM,
+            ),
+            (
+                "Cargo.lock",
+                "[[package]]\nname = \"a\"\nsource = \"registry+https://c.example\"",
+                CRATES,
+            ),
         ] {
             assert_eq!(seen(path, text).closed, BTreeSet::from([ecosystem]), "{path} {text}");
         }
@@ -534,8 +801,16 @@ mod tests {
             ("pyproject.toml", "[[tool.poetry.source]]\nname = \"PyPI\""),
             (".cargo/config.toml", "[registries.company]\nindex = \"x\""),
             ("composer.json", r#"{"repositories": []}"#),
+            (
+                "composer.json",
+                r#"{"repositories": [{"type": "composer", "url": "https://repo.packagist.org"}]}"#,
+            ),
         ] {
-            assert_eq!(seen(path, text), Sources::default(), "{path} {text}");
+            assert_eq!(
+                Sources { listed: 0, catalogs: BTreeMap::new(), ..seen(path, text) },
+                Sources::default(),
+                "{path} {text}"
+            );
         }
     }
 
@@ -553,7 +828,9 @@ mod tests {
         let lock = r#"{"packages": {"node_modules/a": {"resolved": "https://n.example/a.tgz"},
             "node_modules/b": {"resolved": "https://registry.npmjs.org/b.tgz"},
             "node_modules/@s/c": {"resolved": "packages/c", "link": true}}}"#;
-        assert_eq!(names(seen("package-lock.json", lock)), ["@s/c", "a"]);
+        let found = seen("package-lock.json", lock);
+        assert_eq!(found.closed, BTreeSet::from([NPM]));
+        assert_eq!(names(found), ["@s/c", "a"]);
         let pnpm = "overrides:\n  \"a>b\": \"file:../b\"\n  c: ^1\n";
         assert_eq!(names(seen("pnpm-workspace.yaml", pnpm)), ["b"]);
         let cargo = "[patch.crates-io]\nx = { package = \"y\", path = \"y\" }";
@@ -587,6 +864,74 @@ mod tests {
         fs::write(folder.path().join(".npmrc"), "x".repeat(LARGEST as usize + 1)).unwrap();
         let mut sources = Sources::default();
         sources.look_at_home(folder.path());
-        assert_eq!(sources.closed, BTreeSet::from([NPM]));
+        assert_eq!(sources.unread, BTreeSet::from([NPM]));
+        for (path, text) in [("bunfig.toml", "[broken"), ("yarn.lock", "<<<<<<< a")] {
+            assert_eq!(seen(path, text).unread, BTreeSet::from([NPM]), "{path}");
+        }
+        sources.read = MOST_READ;
+        fs::write(folder.path().join("Cargo.lock"), "\n").unwrap();
+        sources.look_at_locks(folder.path());
+        assert!(sources.unread.contains(CRATES));
+    }
+
+    #[test]
+    fn a_repository_of_composer_closes_only_what_it_can_provide() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let place = folder.path().join("composer.json");
+        for name in ["a", "b"] {
+            let inner = folder.path().join("libs").join(name);
+            fs::create_dir_all(&inner).unwrap();
+            fs::write(inner.join("composer.json"), format!(r#"{{"name": "own/{name}"}}"#)).unwrap();
+        }
+        let lock = r#"{"packages": [{"name": "real/name", "source": {"type": "git",
+            "url": "https://github.com/Fork/Thing.git"}, "dist": {"type": "zip",
+            "url": "https://api.github.com/repos/Fork/Thing/zipball/a"}}]}"#;
+        let given = |repository: &str, lock: &str, is_accepted: bool| {
+            let mut sources = Sources::default();
+            let text = format!(r#"{{"repositories": [{repository}]}}"#);
+            sources.look_at_text(&place, text.as_bytes(), false);
+            sources.look_at_text(Path::new("composer.lock"), lock.as_bytes(), is_accepted);
+            sources.settle();
+            sources
+        };
+        let of = |repository: &str, lock: &str| given(repository, lock, true);
+        for address in ["git@github.com:fork/thing", "https://github.com/fork/thing.git/"] {
+            let found = of(&format!(r#"{{"type": "vcs", "url": "{address}"}}"#), lock);
+            assert!(found.closed.is_empty() && found.has_elsewhere(PACKAGIST, "Real/Name"));
+            let found = given(&format!(r#"{{"type": "vcs", "url": "{address}"}}"#), lock, false);
+            assert!(found.closed.contains(PACKAGIST));
+        }
+        assert!(
+            of(r#"{"type": "vcs", "url": "https://github.com/fork/other"}"#, lock)
+                .closed
+                .contains(PACKAGIST)
+        );
+        let found = of(r#"{"type": "path", "url": "./libs/*"}"#, "");
+        assert!(found.closed.is_empty() && found.unread.is_empty());
+        assert!(found.has_elsewhere(PACKAGIST, "own/a") && found.has_elsewhere(PACKAGIST, "own/b"));
+        for address in ["other/*", "/srv/x", "libs/{a,b}", "~/x", ""] {
+            let found = of(&format!(r#"{{"type": "path", "url": "{address}"}}"#), "");
+            assert!(found.unread.contains(PACKAGIST), "{address}");
+        }
+        let found = of(r#"{"type": "package", "package": {"name": "x/y"}}"#, "");
+        assert!(found.closed.is_empty() && found.has_elsewhere(PACKAGIST, "x/y"));
+        let found = of(
+            r#"{"type": "composer", "url": "https://c.example", "only": ["mine/*", "one/two"]}"#,
+            "",
+        );
+        assert!(found.closed.is_empty() && !found.may_provide("other/x"));
+        assert!(found.may_provide("Mine/x") && found.may_provide("one/two"));
+        assert!(!found.may_provide("one/two-more"));
+    }
+
+    #[test]
+    fn a_scope_with_its_own_registry_closes_only_the_scope() {
+        let mut sources = Sources::default();
+        let lock =
+            r#"{"packages": {"node_modules/@s/a": {"resolved": "https://n.example/a.tgz"}}}"#;
+        sources.look_at_text(Path::new("package-lock.json"), lock.as_bytes(), false);
+        sources.look_at_text(Path::new(".npmrc"), b"@s:registry=https://n.example\n", false);
+        sources.settle();
+        assert!(sources.closed.is_empty() && sources.scopes.contains("@s"));
     }
 }

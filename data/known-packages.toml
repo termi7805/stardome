@@ -7,14 +7,14 @@ redux redux-thunk redux-saga reselect immer immutable mobx mobx-react zustand jo
 express express-session express-validator express-rate-limit koa koa-router fastify restify connect body-parser cookie-parser cookie-session cors helmet morgan multer compression serve-static
 lodash lodash-es underscore ramda async bluebird rxjs moment moment-timezone dayjs date-fns luxon uuid nanoid
 axios request got node-fetch cross-fetch isomorphic-fetch superagent undici ky form-data follow-redirects
-chalk colors kleur picocolors ansi-styles strip-ansi supports-color commander yargs yargs-parser minimist inquirer prompts ora figlet boxen
+chalk colors colord kleur picocolors ansi-styles strip-ansi supports-color commander yargs yargs-parser minimist inquirer prompts ora figlet boxen
 debug winston pino bunyan log4js dotenv dotenv-expand cross-env cross-spawn execa shelljs rimraf mkdirp glob globby minimatch micromatch chokidar fs-extra graceful-fs
 typescript ts-node ts-jest ts-loader tslib tslint tsx tsup eslint eslint-config-prettier eslint-plugin-import eslint-plugin-react eslint-plugin-react-hooks eslint-plugin-prettier prettier husky lint-staged
 webpack webpack-cli webpack-dev-server webpack-merge rollup vite vitest esbuild parcel gulp grunt browserify terser uglify-js nodemon concurrently turbo lerna
 babel-loader babel-jest babel-eslint css-loader style-loader sass-loader file-loader url-loader html-webpack-plugin mini-css-extract-plugin
 jest jest-environment-jsdom mocha chai sinon ava karma jasmine cypress playwright puppeteer nock supertest jsdom cheerio nyc
 sass node-sass less stylus postcss postcss-loader autoprefixer tailwindcss tailwind-merge bootstrap styled-components classnames clsx
-mongoose mongodb mysql mysql2 pg pg-promise sqlite3 better-sqlite3 redis ioredis sequelize typeorm knex prisma drizzle-orm
+mongoose mongodb mysql mysql2 mssql pg pg-promise sqlite3 better-sqlite3 redis ioredis sequelize typeorm knex prisma drizzle-orm
 jsonwebtoken passport passport-local passport-jwt bcrypt bcryptjs crypto-js validator joi yup zod ajv
 socket.io socket.io-client ws graphql graphql-tag apollo-server apollo-client openai langchain ethers web3
 electron electron-builder sharp jimp canvas three chart.js d3 leaflet marked markdown-it highlight.js prismjs handlebars mustache ejs pug nunjucks
@@ -25,29 +25,34 @@ core-js regenerator-runtime framer-motion formik axios-retry axios-mock-adapter 
 """
 
 npm_scopes = """
-@angular @angular-devkit @anthropic-ai @apollo @astrojs @aws-cdk @aws-sdk @azure @babel @chakra-ui @commitlint @emotion @eslint @expo @faker-js
-@fastify @floating-ui @fortawesome @google-cloud @grpc @headlessui @heroicons @hookform @jest @langchain @mui @nestjs @next @ngrx @nuxt @octokit
-@opentelemetry @playwright @prisma @radix-ui @reduxjs @remix-run @rollup @sentry @smithy @storybook @stripe @supabase @sveltejs @swc @tailwindcss
-@tanstack @testing-library @trpc @types @typescript-eslint @vercel @vitejs @vitest @vue @vueuse
+@angular @angular-devkit @anthropic-ai @apollo @astrojs @aws-cdk @aws-sdk @azure @babel @base-ui @biomejs @bull-board @chakra-ui @changesets
+@codemirror @commitlint @cucumber @dagrejs @docusaurus @electron @electron-forge @emnapi @emotion @esbuild @eslint @expo @faker-js
+@fast-check @fastify @floating-ui @fontsource @fontsource-variable @fortawesome @google-cloud @graphql-codegen @graphql-tools @grpc @hapi
+@headlessui @heroicons @hono @hookform @iconify @iconify-json @img @inertiajs @jest @jridgewell @koa @langchain @lexical @lezer @lit @mdx-js
+@modelcontextprotocol @mswjs @mui @napi-rs @nestjs @next @ngrx @noble @nodelib @nuxt @octokit @opentelemetry @orpc @oxc-project @parcel
+@phosphor-icons @pinia @playwright @popperjs @preact @prisma @radix-ui @react-aria @react-spring @react-stately @react-three @react-types
+@reduxjs @remix-run @rollup @scure @semantic-release @sentry @smithy @socket.io @solidjs @standard-schema @storybook @stripe @supabase
+@sveltejs @svgr @swc @t3-oss @tabler @tailwindcss @tanstack @tauri-apps @testcontainers @testing-library @tiptap @trpc @tsconfig @turf @types
+@typescript-eslint @unhead @unocss @vercel @visx @vitejs @vitest @vue @vuepress @vueuse @wdio @webassemblyjs @xstate @xterm @xyflow
 """
 
 PyPI = """
-requests urllib3 httpx aiohttp httplib2 certifi charset-normalizer idna chardet websockets websocket-client grpcio
-numpy pandas scipy matplotlib seaborn plotly bokeh scikit-learn scikit-image statsmodels sympy networkx numba cython polars pyarrow dask xarray
+requests urllib3 httpx httpx2 aiohttp httplib2 certifi charset-normalizer idna chardet websockets websocket-client grpcio
+numpy pandas scipy scapy matplotlib seaborn plotly bokeh scikit-learn scikit-image statsmodels sympy networkx numba cython polars pyarrow dask xarray
 torch torchvision torchaudio tensorflow keras jax transformers datasets tokenizers accelerate diffusers huggingface-hub sentence-transformers spacy nltk gensim xgboost lightgbm catboost
 openai anthropic langchain tiktoken
 django djangorestframework django-cors-headers django-filter django-environ django-redis django-allauth flask flask-cors flask-login flask-sqlalchemy flask-wtf flask-migrate flask-restful
 fastapi starlette uvicorn gunicorn tornado bottle sanic pyramid werkzeug jinja2 markupsafe itsdangerous click typer rich colorama tqdm termcolor tabulate
-sqlalchemy alembic psycopg psycopg2 psycopg2-binary asyncpg pymysql mysqlclient mysql-connector-python pymongo redis celery kombu peewee
+sqlalchemy alembic psycopg psycopg2 psycopg2-binary asyncpg pymysql pymssql mysqlclient mysql-connector-python pymongo redis celery kombu peewee
 pydantic pydantic-settings marshmallow attrs cattrs jsonschema orjson ujson simplejson pyyaml toml tomli tomlkit lxml beautifulsoup4 html5lib defusedxml xmltodict
 pytest pytest-cov pytest-mock pytest-asyncio pytest-xdist pytest-django tox nox coverage mock hypothesis faker factory-boy responses freezegun selenium playwright scrapy
-black isort flake8 pylint mypy ruff bandit autopep8 pycodestyle pyflakes pre-commit
+black isort usort flake8 pylint mypy ruff bandit autopep8 pycodestyle pyflakes pre-commit
 setuptools wheel pip virtualenv pipenv poetry build twine packaging six typing-extensions
-boto3 botocore s3transfer awscli google-cloud-storage google-auth google-api-python-client azure-storage-blob azure-identity stripe twilio sendgrid slack-sdk
+boto3 boto botocore s3transfer awscli google-cloud-storage google-auth google-api-python-client azure-storage-blob azure-identity stripe twilio sendgrid slack-sdk
 cryptography pycryptodome pycryptodomex pynacl paramiko bcrypt passlib pyjwt python-jose oauthlib requests-oauthlib authlib
 python-dateutil python-dotenv python-multipart python-telegram-bot pytz tzdata arrow pendulum pillow opencv-python opencv-python-headless imageio reportlab pypdf pypdf2 openpyxl xlrd xlsxwriter python-docx
-psutil watchdog schedule apscheduler loguru structlog sentry-sdk tenacity cachetools joblib cloudpickle pygments markdown docutils sphinx mkdocs mkdocs-material
-jupyter jupyterlab notebook ipython ipykernel ipywidgets nbconvert gradio streamlit pygame pyinstaller pywin32 pyserial pyzmq fabric ansible docker kubernetes discord
+psutil watchdog schedule apscheduler loguru structlog sentry-sdk tenacity cachetools joblib cloudpickle pygments markdown markdown2 docutils sphinx mkdocs mkdocs-material
+jupyter jupyterlab notebook ipython spython ipykernel ipywidgets nbconvert gradio streamlit pygame pyinstaller pywin32 pyserial pyzmq fabric ansible docker kubernetes discord
 """
 
 "crates.io" = """
@@ -57,7 +62,7 @@ reqwest hyper hyper-util hyper-rustls hyper-tls http http-body tower tower-http 
 clap clap_derive structopt argh lexopt anyhow thiserror eyre color-eyre miette
 log env_logger tracing tracing-subscriber tracing-log fern slog pretty_env_logger
 rand rand_core rand_chacha getrandom uuid chrono time humantime regex regex-syntax aho-corasick memchr nom pest pest_derive logos
-syn quote proc-macro2 proc-macro-error darling paste cfg-if bitflags lazy_static once_cell itertools either smallvec arrayvec indexmap hashbrown ahash fxhash rustc-hash dashmap parking_lot crossbeam crossbeam-channel crossbeam-utils rayon
+syn quote proc-macro2 proc-macro-error proc-macro-error2 proc-macro-error3 darling paste pastey cfg-if bitflags lazy_static once_cell itertools either smallvec arrayvec indexmap hashbrown ahash fxhash rustc-hash dashmap parking_lot crossbeam crossbeam-channel crossbeam-utils rayon
 bytes byteorder libc nix winapi windows windows-sys rustix tempfile walkdir globset ignore glob dirs which notify semver url percent-encoding base64 hex
 sha1 sha2 md-5 hmac digest aes aes-gcm chacha20poly1305 ed25519-dalek curve25519-dalek rsa ring rustls openssl openssl-sys native-tls webpki-roots argon2 bcrypt jsonwebtoken secp256k1
 sqlx diesel rusqlite postgres tokio-postgres redis mongodb sea-orm

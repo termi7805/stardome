@@ -34,10 +34,17 @@ pub enum Trouble {
     Slow,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Withdrawn,
+    PointsToNear,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {
     Nothing,
-    Since(u64),
+    Undated,
+    Since(u64, Option<Mark>),
     Unknown(Trouble),
 }
 
@@ -117,7 +124,7 @@ impl Client<'_> {
         let doubtful = [NPM, PYPI, CRATES, PACKAGIST].into_iter().filter(absent);
         let checks: Vec<_> = doubtful.map(well_known).collect();
         for ((ecosystem, _), answer) in self.ask_all(&checks, deadline) {
-            if !matches!(answer, Found::Since(_)) {
+            if !matches!(answer, Found::Since(..)) {
                 let wrong = found
                     .iter_mut()
                     .filter(|(one, found)| one.0 == ecosystem && **found == Found::Nothing);
@@ -194,13 +201,13 @@ impl Client<'_> {
 }
 
 fn read(asked: &Asked, body: &[u8]) -> Found {
-    let since = match asked.0 {
-        CRATES => crates(&asked.1, body),
-        PYPI => python(&asked.1, body),
+    let known = match asked.0 {
+        CRATES => crates(&asked.1, body).map(|day| Found::Since(day, None)),
+        PYPI => python(&asked.1, body).map(|day| Found::Since(day, None)),
         PACKAGIST => packagist(&asked.1, body),
         _ => npm(&asked.1, body),
     };
-    since.map_or(Found::Unknown(Trouble::Odd), Found::Since)
+    known.unwrap_or(Found::Unknown(Trouble::Odd))
 }
 
 type Fields<'a> = BTreeMap<String, &'a RawValue>;
@@ -213,11 +220,33 @@ fn earliest<'a>(dates: impl Iterator<Item = &'a Value>) -> Option<u64> {
     dates.filter_map(|date| calendar::days(date.as_str()?)).min()
 }
 
-fn npm(name: &str, body: &[u8]) -> Option<u64> {
+fn npm(name: &str, body: &[u8]) -> Option<Found> {
     let fields: Fields = serde_json::from_slice(body).ok()?;
     let is_it = field(&fields, "name")?.as_str()?.eq_ignore_ascii_case(name);
-    let time = field(&fields, "time").filter(|_| is_it && fields.contains_key("versions"))?;
-    earliest([&time["created"]].into_iter())
+    let versions = fields.get("versions")?;
+    let time = field(&fields, "time").filter(|_| is_it)?;
+    let since = earliest([&time["created"]].into_iter())?;
+    let latest = field(&fields, "dist-tags").unwrap_or_default();
+    let latest = latest["latest"].as_str().unwrap_or_default();
+    let versions: Fields = serde_json::from_str(versions.get()).unwrap_or_default();
+    let latest = (latest, field(&versions, latest).unwrap_or_default());
+    Some(Found::Since(since, mark(name, latest)))
+}
+
+fn mark(name: &str, (version, latest): (&str, Value)) -> Option<Mark> {
+    let is_held = version.starts_with("0.0.") && version.contains("-security");
+    if is_held && latest["repository"].to_string().contains("npm/security-holder") {
+        return Some(Mark::Withdrawn);
+    }
+    let near = super::similar::near(NPM, name)?;
+    let notice = latest["deprecated"].as_str()?.to_lowercase();
+    let is_word = |c: char| c.is_ascii_alphanumeric() || "-_@/".contains(c);
+    let mut words = notice.split(|c| !is_word(c));
+    if notice.contains("typosquat") {
+        Some(Mark::Withdrawn)
+    } else {
+        words.any(|word| word == near).then_some(Mark::PointsToNear)
+    }
 }
 
 fn python(name: &str, body: &[u8]) -> Option<u64> {
@@ -238,10 +267,15 @@ fn crates(name: &str, body: &[u8]) -> Option<u64> {
     earliest(dates.iter())
 }
 
-fn packagist(name: &str, body: &[u8]) -> Option<u64> {
+fn packagist(name: &str, body: &[u8]) -> Option<Found> {
     let fields: Fields = serde_json::from_slice(body).ok()?;
     let packages = field(&fields, "packages")?;
-    earliest(packages[name].as_array()?.iter().map(|one| &one["published-time"]))
+    let versions = packages[name].as_array()?;
+    if versions.is_empty() {
+        return Some(Found::Undated);
+    }
+    let since = earliest(versions.iter().map(|one| &one["published-time"]))?;
+    Some(Found::Since(since, None))
 }
 
 #[cfg(test)]
@@ -278,26 +312,53 @@ mod tests {
         let odd = Found::Unknown(Trouble::Odd);
         let npm = r#"{"name": "a", "readme": "\"time\":{}", "versions": {"1.0.0": {"time":
             {"created": "2001-01-01"}}}, "time": {"created": "1970-01-11T00:00:00.000Z"}}"#;
-        assert_eq!(of(NPM, "a", npm), Found::Since(10));
+        assert_eq!(of(NPM, "a", npm), Found::Since(10, None));
         assert_eq!(of(NPM, "b", npm), odd);
         let gone = r#"{"name": "a", "time": {"created": "1970-01-11", "unpublished": {}}}"#;
         assert_eq!(of(NPM, "a", gone), odd);
         let python = r#"{"name": "A.b", "files": [{"upload-time": "1970-02-01T00:00:00Z"},
             {"upload-time": "1970-01-02T00:00:00Z"}]}"#;
-        assert_eq!(of(PYPI, "a-b", python), Found::Since(1));
+        assert_eq!(of(PYPI, "a-b", python), Found::Since(1, None));
         assert_eq!(of(PYPI, "a-b", r#"{"name": "a-b", "files": []}"#), odd);
         let crates = "{\"name\":\"a\",\"pubtime\":\"1970-01-03T00:00:00Z\"}\n\
             {\"name\":\"a\",\"pubtime\":\"1970-01-02T00:00:00Z\"}\n";
-        assert_eq!(of(CRATES, "a", crates), Found::Since(1));
+        assert_eq!(of(CRATES, "a", crates), Found::Since(1, None));
         assert_eq!(of(CRATES, "a", "{\"name\":\"a\"}\n"), odd);
         let packagist = r#"{"packages": {"a/b": [{"published-time": "1970-01-02T00:00:00+00:00",
             "time": "1970-01-01"}, {}]}}"#;
-        assert_eq!(of(PACKAGIST, "a/b", packagist), Found::Since(1));
+        assert_eq!(of(PACKAGIST, "a/b", packagist), Found::Since(1, None));
         assert_eq!(of(PACKAGIST, "a/c", packagist), odd);
+        assert_eq!(of(PACKAGIST, "a/b", r#"{"packages": {"a/b": []}}"#), Found::Undated);
+        assert_eq!(of(PACKAGIST, "a/b", r#"{"packages": []}"#), odd);
         for body in ["", "<html>", "null", "[]", "{}"] {
             for ecosystem in [NPM, PYPI, CRATES, PACKAGIST] {
                 assert_eq!(of(ecosystem, "a", body), odd, "{ecosystem} {body}");
             }
         }
+    }
+
+    #[test]
+    fn npm_tells_which_packages_it_withdrew() {
+        let of = |name: &str, version: &str, latest: Value| {
+            let body = serde_json::json!({"name": name, "dist-tags": {"latest": version},
+                "versions": {version: latest}, "time": {"created": "1970-01-11"}});
+            match read(&(NPM, name.to_string()), body.to_string().as_bytes()) {
+                Found::Since(10, mark) => mark,
+                other => panic!("{other:?}"),
+            }
+        };
+        let held = serde_json::json!({"repository": {"url": "git+https://github.com/npm/security-holder.git"}});
+        let says = |text: &str| serde_json::json!({"deprecated": text});
+        assert_eq!(of("crossenv", "0.0.2-security", held.clone()), Some(Mark::Withdrawn));
+        assert_eq!(of("crossenv", "7.0.0", held), None);
+        assert_eq!(of("crossenv", "0.0.2-security", Value::Null), None);
+        let text = "This is a typosquat on the popular Lodash package.";
+        assert_eq!(of("loadsh", "0.0.4", says(text)), Some(Mark::Withdrawn));
+        assert_eq!(of("loadsh", "1.0.0", says("Use 'lodash' instead")), Some(Mark::PointsToNear));
+        for text in ["No longer supported", "Use lodash-es", ""] {
+            assert_eq!(of("loadsh", "1.0.0", says(text)), None, "{text}");
+        }
+        assert_eq!(of("some-thing", "1.0.0", says("typosquat")), None);
+        assert_eq!(of("loadsh", "1.0.0", serde_json::json!({"deprecated": false})), None);
     }
 }
