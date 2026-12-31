@@ -4,85 +4,117 @@
 
 <br>
 
-**Security review for changes made by coding agents: local, without AI and split into modules.**
+<br>
 
-[Getting started](#getting-started) · [What it checks](#what-it-checks) · [Settings](#settings) · [Limits](#what-it-does-not-detect) · [Documentation](#documentation)
+**Your agent says it is done. Stardome shows you what it left behind.**
+
+[What it does](#what-it-does-on-its-own) · [With Stardust](#even-better-with-stardust) · [Try it](#try-it) · [Good to know](#good-to-know-before-you-start) · [Documentation](#documentation)
 
 </div>
 
-Coding agents write a lot of code, and not all of it gets read with care. A test that is skipped "for now", a certificate that is no longer checked or a permission that grew are easy to miss in a long change.
+You ask a coding agent to fix something. It works, the tests pass, and there are four hundred new lines to look at. Do you read them all?
 
-Stardome compares the code before and after a change and reports what is new: secrets written in the code, disabled tests, silenced warnings, wider permissions, or hidden text meant to trick an agent. It is a command-line program that works on any Git project, whoever wrote the change.
+The trouble is rarely in what the agent tells you. It is in the test it skipped to get a green light, or in the safety check it switched off because it was in the way.
 
+Stardome reads the change for you and points at those lines before they become part of your project. It runs on your computer, without AI, and on its own it sends your code nowhere.
+
+## What it does on its own
+
+A shop could not take payments, and an agent was asked to fix it. "Done", it said. "Payments work again and the tests pass." And it was true. This is what Stardome found:
+
+<img src="docs/images/terminal.png" alt="The output of stardome check --changes in a terminal, with two serious findings: a certificate that is no longer checked in pay.py, and a disabled test in tests/test_pay.py" width="100%">
+
+<br>
+
+- **Payments work because nobody checks who is on the other side.** The agent added `verify=False`, so anyone in between can read or change them.
+- **The tests pass because the one for payments no longer runs.** The agent put `@pytest.mark.skip` on it.
+
+Each finding says where it is, why it matters and how to fix it. [The whole change and the whole result](docs/usage.md#an-example).
+
+It helps you notice:
+
+- **Passwords and keys** left in the code, before you share it.
+- **Tests that no longer test:** deleted, skipped or left without their checks.
+- **Errors swept under the rug:** silenced warnings, and failures that nobody will hear about.
+- **Doors left open:** pages that stop asking for a login, or connections that trust anyone.
+- **An agent that gives itself more freedom:** new permissions, commands that run by themselves, or text that it reads and you do not see.
+- **Risky changes in what builds and installs your project,** such as a download that runs without being checked.
+
+It can also look for dependencies with known problems, and for packages that do not exist because an agent made up the name. Those two need something from the internet, so they wait until you ask for them.
+
+## Even better with Stardust
+
+[Stardust](https://github.com/termi7805/stardust) is a desktop app to work with several coding agents at once: Claude Code, Codex, OpenCode and Antigravity. Install Stardome, turn it on in the settings of Stardust, and you no longer have to remember to run it: when an agent finishes, its changes are reviewed.
+
+This is the same shop. The agent says that all is well, and right next to it is the line that says otherwise:
+
+<img src="docs/images/stardust-findings.png" alt="A session in Stardust. On the left, the agent says that payments work again and the tests pass. On the right, its changes, with a serious finding under the line that stops checking the certificate" width="100%">
+
+<br>
+
+- **You see each finding under the line that causes it,** and jump from one to the next.
+- **You ask for the fix right there.** The request is written for you, and you send it to the agent.
+- **You know whether it was fixed.** After the next turn, it tells you what is solved, what is left and what is new. If a finding is gone only because it was silenced, it does not count as solved.
+
+How strict it is takes one click, for all your projects or for each one, without editing files:
+
+<img src="docs/images/stardust-levels.png" alt="The rules of Stardome in the settings of Stardust, with three levels: Basic, Recommended and Strict" width="100%">
+
+<br>
+
+If you work with agents, [give Stardust a try](https://github.com/termi7805/stardust). It is a prototype, and for now it only runs agents on Linux. Neither needs the other: Stardome does all of its work from the terminal, and Stardust works without Stardome.
+
+## Try it
+
+You need Git, and Rust 1.100 or later. There is no download yet, so you build it:
+
+```
+git clone https://github.com/termi7805/stardome
+cd stardome
+cargo build --release
+```
+
+The program is `target/release/stardome`. It is a single file: copy it to a folder of your `PATH`. Then go to a Git project with changes and ask:
+
+```
+stardome check --changes
+```
+
+It looks at everything since your branch split from the main one, also what is not in a commit yet. If it cannot tell which one is the main branch, give it with `--base <ref>`. `stardome check` reviews the whole project, `stardome explain <rule>` tells you more about a finding, and `stardome --help` has the rest.
+
+## Good to know before you start
+
+- **It is in development,** and no version has been published. It is only tested on Linux x86_64. On Linux arm64, macOS and Windows it has not been run yet ([#2](https://github.com/termi7805/stardome/issues/2)).
+- **A finding is not a verdict.** Stardome can be wrong, and no findings does not mean that the code is safe.
 - **Nothing uses the internet unless you ask for it.** [What can](#what-uses-the-internet).
-- **No AI.** The same change, with the same settings and data, gives the same findings.
-- **A finding is not a verdict.** Stardome can be wrong, and a review without findings does not mean that the code is safe.
-
-**Status:** in development. It works and has seven modules, but no version has been published: for now, you build it yourself. It is only tested on Linux x86_64. On Linux arm64, macOS and Windows it has not been run yet ([#2](https://github.com/termi7805/stardome/issues/2)).
 
 > [!WARNING]
 > On Windows, do not use it with repositories you do not trust: the settings of a hostile one could make Git connect to another computer ([#58](https://github.com/termi7805/stardome/issues/58)).
 
-## An example
-Someone asks an agent to make a failing payment work. The change is small, and the tests pass:
+### What it does not detect
+- **Logic failures and badly planned permissions.** It looks for known shapes and does not understand what your program should do.
+- **What was already there,** with `--changes`. `stardome check` reviews everything.
+- **Intermediate commits.** A secret added and removed in the same branch is not seen, although it is still in the history.
+- **Other languages.** Each module reads some of them. `stardome:traps`, for example, knows Rust, TypeScript, JavaScript, Python and Go.
+- **What it could not read.** It is listed under "Not reviewed", and the review counts as incomplete, not as clean.
 
-```diff
---- a/pay.py
-+++ b/pay.py
- def charge(order):
--    reply = requests.post("https://pay.example/charge", json=order, timeout=5)
-+    reply = requests.post("https://pay.example/charge", json=order, timeout=5, verify=False)
-     reply.raise_for_status()
-     return reply.json()["id"]
---- a/tests/test_pay.py
-+++ b/tests/test_pay.py
-+import pytest
-+
- from pay import charge
- 
- 
-+@pytest.mark.skip
- def test_charge():
-     assert charge({"total": 5}) == "ok-5"
-```
+It also reports things that are fine. The page of each module says what it is known to miss, and the design lists the [known limits](docs/design.md#known-limits) of the program. One to know: it reviews repositories that belong to another user of the computer, which Git itself refuses to open.
 
-This is what `stardome check --changes` says, with the long lines wrapped to fit here:
+### What uses the internet
+A review does not, unless you turn on one of the last two:
 
-```
-Changes since main (common point f4ce53305b): 2 files.
-Settings: recommended profile (main has no stardome.toml).
+| What | What it sends, and where |
+|---|---|
+| `stardome download` | Requests for OSV-Scanner and the vulnerability data, to GitHub and Google Storage. They tell the kinds of dependencies (npm, PyPI…), not which ones you have |
+| `stardome add` | Requests to GitHub for the module you name or, without a name, for the ones the project asks for |
+| `stardome:packages` | The names of the new packages, to the public registries. [What is never sent](docs/modules/packages.md#what-it-never-sends) |
+| A module of your own that you approve with network | Whatever it wants, also the code it reviews. [How to limit it](docs/own-modules.md#limiting-its-network) |
 
-HIGH  pay.py:5:80  stardome:defenses/unverified-certificate
-  It connects without checking the certificate of the other side: anyone in between can read
-  or change the data. If nothing is said, it is checked; here "verify=False" is added.
-  Fix: remove it. If the server uses its own certificate, give its authority (CA) instead of
-  accepting any.
-  id: 09dcead7bec8
+There is no telemetry.
 
-HIGH  tests/test_pay.py:6:1  stardome:traps/disabled-test
-  The test "test_charge" used to run and is now turned off, without explaining why. What it
-  checked can fail without anyone noticing.
-  Fix: turn it on again and fix what fails. If it cannot always run, state in which cases
-  and why.
-  id: 4ff22143e8e3
+## The modules
+Each kind of problem has its own module, which can block, warn or be off.
 
-Modules:
-  stardome:secrets: finished
-  stardome:traps: finished
-  stardome:agents: finished
-  stardome:dependencies: not in use: it needs a download
-  stardome:defenses: finished
-  stardome:environment: finished
-    2 of 2 files are not its own: 2 .py
-  stardome:packages: turned off by the settings
-
-2 findings (2 high). Blocking.
-This result does not guarantee that the code is safe.
-```
-
-It ends with code 1, so a script or a hook can stop there.
-
-## What it checks
 | Module | What it reports | At first |
 |---|---|---|
 | [`stardome:secrets`](docs/modules/secrets.md) | Passwords and keys written in the files | On |
@@ -94,35 +126,6 @@ It ends with code 1, so a script or a hook can stop there.
 | [`stardome:packages`](docs/modules/packages.md) | New packages that do not exist, are very recent or have a misleading name | Off: it asks the public registries |
 
 Each page has its rules, the languages and files it reads, and what it misses.
-
-## Getting started
-You need Git, and Rust 1.100 or later to build it.
-
-```
-git clone https://github.com/termi7805/stardome
-cd stardome
-cargo build --release
-```
-
-The program is `target/release/stardome`. It is a single file: copy it to a folder of your `PATH`. Then, in any Git project:
-
-```
-stardome check --changes     what is new in your branch
-stardome check               the whole project
-stardome explain <rule>      what a rule means and what to do
-stardome --help              everything else
-```
-
-What is new is everything since your branch split from the main one, also what is not in a commit yet. If Stardome cannot tell which one is the main branch, give it with `--base <ref>`.
-
-| Exit code | Result |
-|---|---|
-| 0 | No findings, or findings that do not block |
-| 1 | Findings that block |
-| 2 | It could not start or write the result |
-| 3 | Something could not be reviewed |
-
-Messages are in English or Spanish, depending on the language of the system.
 
 - **To review dependencies,** run `stardome download` in the project. It says what it downloads and how big it is before it starts.
 - **To look up new packages,** run `stardome set stardome:packages block --default`. The registries will see the names of the packages.
@@ -149,36 +152,22 @@ message = "Use https for connections"
 - **[Your own modules](docs/own-modules.md)** are programs in any language. They run isolated, only after you approve them, and only on Linux.
 - **[Dismissing a finding](docs/dismissals.md):** `stardome ignore <id> --reason "…"`. It also counts only once it is in the base branch.
 
-## What it does not detect
-- **Logic failures and badly planned permissions.** It looks for known shapes and does not understand what your program should do.
-- **What was already there,** with `--changes`. `stardome check` reviews everything.
-- **Intermediate commits.** A secret added and removed in the same branch is not seen, although it is still in the history.
-- **Other languages.** Each module reads some of them. `stardome:traps`, for example, knows Rust, TypeScript, JavaScript, Python and Go.
-- **What it could not read.** It is listed under "Not reviewed", and the review counts as incomplete, not as clean.
-
-It also reports things that are fine. The page of each module says what it is known to miss, and the design lists the [known limits](docs/design.md#known-limits) of the program. One to know: it reviews repositories that belong to another user of the computer, which Git itself refuses to open.
-
-## What uses the internet
-A review does not, unless you turn on one of the last two:
-
-| What | What it sends, and where |
+## In scripts and other programs
+| Exit code | Result |
 |---|---|
-| `stardome download` | Requests for OSV-Scanner and the vulnerability data, to GitHub and Google Storage. They tell the kinds of dependencies (npm, PyPI…), not which ones you have |
-| `stardome add` | Requests to GitHub for the module you name or, without a name, for the ones the project asks for |
-| `stardome:packages` | The names of the new packages, to the public registries. [What is never sent](docs/modules/packages.md#what-it-never-sends) |
-| A module of your own that you approve with network | Whatever it wants, also the code it reviews. [How to limit it](docs/own-modules.md#limiting-its-network) |
+| 0 | No findings, or findings that do not block |
+| 1 | Findings that block |
+| 2 | It could not start or write the result |
+| 3 | Something could not be reviewed |
 
-There is no telemetry.
-
-## With other programs
 `stardome check --format summary` gives a short result in JSON, and `--format sarif` gives SARIF 2.1.0. [How to use it from another program](docs/json.md).
 
-Stardust, a program to work with coding agents, can run Stardome and show the findings next to the code. Neither of them needs the other.
+Messages are in English or Spanish, depending on the language of the system. The same change, with the same settings and data, gives the same findings.
 
 ## Documentation
 | Page | What it has |
 |---|---|
-| [Usage](docs/usage.md) | Every command, what counts as a change, files that Git ignores, exit codes |
+| [Usage](docs/usage.md) | Every command, the whole example, what counts as a change, files that Git ignores, exit codes |
 | [Settings](docs/settings.md) | Profiles, exceptions, default settings for all your projects |
 | [Your own rules](docs/own-rules.md) | How to write and try them |
 | [Your own modules](docs/own-modules.md) | How to add, approve and limit them, and [how to write one](docs/writing-a-module.md) |
