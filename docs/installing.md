@@ -13,6 +13,7 @@ Each version will be published in the [releases of this repository](https://gith
 | macOS | Intel | `stardome-<version>-macos-x86_64` |
 | Windows | x86_64 | `stardome-<version>-windows-x86_64.exe` |
 | Windows | arm64 | `stardome-<version>-windows-aarch64.exe` |
+| All | | `stardome-<version>-LICENSES.txt` |
 | All | | `stardome-<version>-SHA256SUMS` |
 
 The address is always the same, with a `v` before the version in the folder but not in the file:
@@ -21,7 +22,7 @@ The address is always the same, with a `v` before the version in the folder but 
 https://github.com/termi7805/stardome/releases/download/v<version>/<file>
 ```
 
-These names do not change between versions, so that other programs can rely on them. `SHA256SUMS` has one line per executable: the SHA-256 sum, two spaces and the file name. A system that is not in that list has no executable in that version.
+These names do not change between versions, so that other programs can rely on them. `SHA256SUMS` has one line for each of the other files: the SHA-256 sum, two spaces and the file name. A system that is not in that list has no executable in that version.
 
 The executables are not signed. The sum tells you that the file arrived whole and is the one in the release, not who made it. The Linux ones do not depend on the libraries of the system, so they also work in old distributions.
 
@@ -87,6 +88,8 @@ The program ends up in `target/release/stardome`, or `target\release\stardome.ex
 scripts/package 0.1.0
 ```
 
-It needs Python 3.11 or later. It builds the executable of the computer where it runs, checks that the version is the one in `Cargo.toml`, and leaves the executable and the list of sums in `dist/` with the names of [Installing](#installing). It publishes nothing and creates no tags.
+It needs Python 3.11 or later. It builds the executable of the computer where it runs, checks that the version is the one in `Cargo.toml`, tries it with a small project, and leaves the executable and the list of sums in `dist/` with the names of [Installing](#installing). It publishes nothing and creates no tags.
 
 On Linux it needs the Rust target `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`. With `--target` it builds for another one, if its Rust target and linker are there. To put together what several computers have built, gather the executables in `dist/` and run `scripts/package 0.1.0 --sums`, which makes the list again.
+
+With `--test` it also runs all the tests first. How a version is published is in [Publishing a version](releasing.md).
