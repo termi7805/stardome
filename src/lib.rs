@@ -404,6 +404,7 @@ fn info(modules: &[Arc<dyn Module>]) -> String {
 
 fn licenses() -> String {
     let notices = [
+        ("Stardome", "termi7805/stardome", include_str!("../LICENSE")),
         ("Betterleaks", "betterleaks/betterleaks", include_str!("../data/LICENSE-betterleaks")),
         ("tiktoken", "openai/tiktoken", include_str!("../data/LICENSE-tiktoken")),
     ];

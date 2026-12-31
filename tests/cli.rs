@@ -68,12 +68,19 @@ fn wrong_orders_are_explained() {
 }
 
 #[test]
-fn the_notices_of_others_come_inside() {
+fn the_license_and_the_notices_of_others_come_inside() {
     let project = Project::empty();
     let output = stardome(&project, &["licenses"]);
     let out = String::from_utf8(output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(0));
-    for text in ["Betterleaks", "Zachary Rice", "tiktoken", "Shantanu Jain"] {
+    assert!(out.starts_with("Stardome, "), "{out}");
+    for text in [
+        include_str!("../LICENSE").trim_end(),
+        "Betterleaks",
+        "Zachary Rice",
+        "tiktoken",
+        "Shantanu Jain",
+    ] {
         assert!(out.contains(text), "{out}");
     }
 }

@@ -155,7 +155,8 @@ Uso:
   stardome download [ecosistema…]         descarga lo necesario para revisar dependencias
   stardome download --remove              borra todo lo que se descargó
   stardome tools                          dice qué hay descargado y de cuándo es, en JSON
-  stardome licenses                       muestra los avisos de lo que incluye de otros
+  stardome licenses                       muestra la licencia de Stardome y los avisos de lo
+                                          que incluye de otros
   stardome ignore <id> --reason <texto>   descarta un aviso, con el motivo
   stardome restore <huella>               quita un descarte
   stardome settings                       muestra la configuración y los descartes, en JSON
@@ -214,7 +215,8 @@ Usage:
   stardome download [ecosystem…]          downloads what is needed to review dependencies
   stardome download --remove              deletes everything that was downloaded
   stardome tools                          tells what is downloaded and how old it is, in JSON
-  stardome licenses                       shows the notices of what it includes from others
+  stardome licenses                       shows the license of Stardome and the notices of
+                                          what it includes from others
   stardome ignore <id> --reason <text>    dismisses a finding, with the reason
   stardome restore <fingerprint>          removes a dismissal
   stardome settings                       shows the settings and dismissals, in JSON

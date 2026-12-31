@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 description = "Security review of the changes made by coding agents: local, without AI and by modules"
+license = "MIT"
 publish = false
 
 [dependencies]
