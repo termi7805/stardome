@@ -7,7 +7,7 @@ Existing tools already do a good job of finding secrets and vulnerable dependenc
 
 ## Principles
 1. **No AI for detection.** The same change always gives the same findings.
-2. **Local.** The code never leaves the computer. Whatever needs the internet says so, and is off until it is turned on.
+2. **Local.** The review is done on the computer, and nothing of Stardome sends the code anywhere. Whatever needs the internet says so, and is off until it is asked for. The exception is a module of your own: if you approve it with network, it can [send away the code it receives](own-modules.md#what-a-module-can-still-do).
 3. **Only what is new.** Stardome reports what the change introduces. What was there before is reviewed on request.
 4. **The agent does not judge itself.** It cannot relax the rules or silence its own findings.
 5. **No false guarantees.** Stardome says what it has reviewed and what it has not. It never says that the code is safe.
@@ -48,7 +48,7 @@ stardome add user/module  brings a module from Git, with its version pinned
 | `stardome:patterns` | Injection, weak cryptography and similar | Opengrep |
 | `stardome:packages` | New dependencies that do not exist, are very recent or have a misleading name | Our own, with internet |
 
-The first version has `stardome:secrets`, `stardome:traps`, `stardome:agents` and `stardome:dependencies`. Those four, `stardome:defenses`, `stardome:environment` and `stardome:packages` already work: [`stardome:secrets`](../README.md#the-stardomesecrets-module), [`stardome:traps`](../README.md#the-stardometraps-module), [`stardome:agents`](../README.md#the-stardomeagents-module), [`stardome:dependencies`](../README.md#the-stardomedependencies-module), [`stardome:defenses`](../README.md#the-stardomedefenses-module), [`stardome:environment`](../README.md#the-stardomeenvironment-module) and [`stardome:packages`](../README.md#the-stardomepackages-module). Their rules are in the README.
+The first version has `stardome:secrets`, `stardome:traps`, `stardome:agents` and `stardome:dependencies`. Those four, `stardome:defenses`, `stardome:environment` and `stardome:packages` already work: [`stardome:secrets`](modules/secrets.md), [`stardome:traps`](modules/traps.md), [`stardome:agents`](modules/agent-settings.md), [`stardome:dependencies`](modules/dependencies.md), [`stardome:defenses`](modules/defenses.md), [`stardome:environment`](modules/environment.md) and [`stardome:packages`](modules/packages.md). Their rules are in those pages.
 
 **Names.** The `stardome:` prefix is reserved for the official modules: Stardome refuses to start with any other module that uses it. A rule is named after its module, as in `stardome:traps/empty-test`. The names of rules and settings are always in English; the messages, in the language of the person.
 
@@ -93,7 +93,7 @@ A `.gitignore` that is itself ignored has no date, and neither do `.git/info/exc
 **What is looked for.** Git gives the ignored files and the folders that are ignored as a whole, without going into them. Stardome only goes into those of agents, without following links or entering other repositories or `node_modules`, shallowest first and with a limit of 100,000 files.
 
 ## Dismissals
-They are explained in the [README](../README.md#dismissals). These are the reasons behind them.
+They are explained in the [Dismissals](dismissals.md) page. These are the reasons behind them.
 
 **Only the base branch counts.** An agent can run `stardome ignore` and write a convincing reason. What it cannot do is make it count in its own change: it is reported with a high finding, and whoever takes it to the base branch accepts it. Without a clear base branch none is applied, unlike the settings, because there is no way to know who wrote them.
 
@@ -145,7 +145,7 @@ STARDOME_BETTERLEAKS=<program> STARDOME_SAMPLES=<project>,<project> \
   cargo test --release --lib finds_nothing -- --ignored --nocapture
 ```
 
-Samples can be Git projects or `.jsonl` files with an `input` and a `path` in each line. Then change the version in the README.
+Samples can be Git projects or `.jsonl` files with an `input` and a `path` in each line. Then change the version in the page of [`stardome:secrets`](modules/secrets.md).
 
 ## How dependencies are reviewed
 1. **Files.** The name of each changed file says whether it is a lockfile, a file that asks for dependencies, or a kind that is not reviewed. Without lockfiles or `package.json`, nothing else is started.
@@ -184,7 +184,7 @@ STARDOME_DATA=<folder that has stardome/ inside> \
 - **The list of well-known names is our own.** It is in `data/known-packages.toml`, written by hand. A name in it is taken as existing, so only add names you are sure of. Similar names are only looked for from five characters on, and not within the same scope or vendor.
 
 ## Settings
-Profiles, modules, exceptions, [your own rules](../README.md#your-own-rules) and [your own modules](../README.md#your-own-modules) are in the [README](../README.md#settings).
+Profiles, modules and exceptions are in [Settings](settings.md), and there is a page for [your own rules](own-rules.md) and another for [your own modules](own-modules.md).
 
 ```toml
 profile = "recommended"
@@ -242,7 +242,7 @@ They are one more module, `rules`, that only exists if the project has any. It i
 - **Only in projects.** In the default settings of a person, their findings would not be explained by anything in the repository.
 
 ### How your own modules work
-What they receive and answer is in [Writing a module](modules.md). In a review, each one is one more module, so what is new, levels, exceptions and dismissals need nothing special.
+What they receive and answer is in [Writing a module](writing-a-module.md). In a review, each one is one more module, so what is new, levels, exceptions and dismissals need nothing special.
 
 **What it has to resist:**
 
@@ -282,7 +282,7 @@ What they receive and answer is in [Writing a module](modules.md). In a review, 
 | Giving it the whole project | It is easier for some tools, but it hands over ignored files and code that nobody approved |
 
 ## How the history works
-What is kept and how it counts is in the [README](../README.md#history-and-guidelines). This is the reason for it.
+What is kept and how it counts is in [History and guidelines](history.md). This is the reason for it.
 
 - **Off until it is turned on.** A review leaves nothing on the computer unless the person asks. The switch is a file in the folder of the history and not a setting of `stardome.toml`: a project must not be able to turn it on or off, and an older Stardome would refuse default settings with a key it does not know.
 - **It counts per rule and branch, not per finding.** Telling findings apart needs a fingerprint of the line, and that lets someone check whether they guessed a short password, also after the secret is gone from the repository. With only the number of findings of each rule, there is nothing to check. In exchange, one that is fixed at the same time as another appears is not noticed: it counts less, never more.
@@ -301,9 +301,9 @@ What is kept and how it counts is in the [README](../README.md#history-and-guide
 - An incomplete review counts as incomplete, not as clean.
 
 ## With Stardust
-Stardome detects. [Stardust](https://github.com/termi7805/project-stardust/issues/117) knows which agent made each change, shows the findings next to the line, asks for the fixes and repeats the review. With the [history](#how-the-history-works) that Stardome keeps, it shows which failures repeat and lets the person accept guidelines.
+Stardome detects. Stardust, a program to work with coding agents, knows which agent made each change, shows the findings next to the line, asks for the fixes and repeats the review. With the [history](#how-the-history-works) that Stardome keeps, it shows which failures repeat and lets the person accept guidelines.
 
-Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust only runs it and shows its [short result](../README.md#using-it-from-another-program) next to the code, so it stays light. Stardust works the same without Stardome, and Stardome does not depend on Stardust.
+Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust only runs it and shows its [short result](json.md) next to the code, so it stays light. Stardust works the same without Stardome, and Stardome does not depend on Stardust.
 
 ## Known limits
 - It is not good at finding logic failures or badly planned permissions.
@@ -312,8 +312,10 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 - Whoever can write in the configuration folder can change the default settings, also to turn on `stardome:packages`. Every review says what they lower. A repository that holds that folder, such as one with the personal settings of a computer, does not get a finding for it.
 - Whoever can write in the data folder of Stardome can change the vulnerability data together with its written sum and date. That sum tells damage, not deceit. OSV-Scanner itself cannot be changed that way: its sum is inside Stardome.
 - Whoever can write in the data folder can also change the history, and accept guidelines. Nothing in the project can.
-- On Windows, the project configuration can make Git open a network path. This is unsolved.
-- A module of your own that you have approved is code that runs on your computer. [What it can still do](../README.md#what-a-module-can-still-do) is in the README. The isolation depends on the system.
+- On Windows, the `.git/config` that comes inside a hostile folder could make Git open a network path, and Windows could then send the name of the person and the hash of their password. This is deduced, not tested, and unsolved ([#58](https://github.com/termi7805/stardome/issues/58)). Until it is, do not use Stardome on Windows with repositories you do not trust.
+- Stardome calls Git with `--git-dir=.git`, and with that Git does not check who owns the repository (`safe.directory`). A repository of another user that `git status` refuses to open is reviewed without a warning. What its configuration could launch is overridden, as explained in [Security of the tool itself](#security-of-the-tool-itself).
+- The tests have only been run on Linux x86_64. On Linux arm64, macOS and Windows, Stardome has not been run ([#2](https://github.com/termi7805/stardome/issues/2)).
+- A module of your own that you have approved is code that runs on your computer. [What it can still do](own-modules.md#what-a-module-can-still-do) has a section of its own. The isolation depends on the system.
 - Whoever can write in the data folder can approve a module. Nothing in the project can.
 
 ## Decisions
@@ -344,7 +346,7 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 | `stardome:packages` does not make the review incomplete for private names | It would never be complete in a project that has them. What was not asked is still said |
 | Data that is more than 30 days old makes the review incomplete | New vulnerabilities appear every day: with old data, "nothing found" says little |
 | `stardome:defenses` and `stardome:environment` compare the whole change, not file by file | Moving code would look like removing a protection in one place and adding a weakness in another |
-| Access checks are recognised by the marks of the frameworks and by their name | Understanding what each program does is not possible without running it. A few well-known marks give few false alarms, and the README says what is left out |
+| Access checks are recognised by the marks of the frameworks and by their name | Understanding what each program does is not possible without running it. A few well-known marks give few false alarms, and [its page](modules/defenses.md#what-stardomedefenses-misses) says what is left out |
 | `stardome:defenses` and `stardome:environment` have their own rules | Rules written to review a whole project report what was already there. These need to know what there was before |
 | Our own YAML reader for `stardome:environment` | It needs the position of each value and to go on after an odd line, and it limits depth and size. It reads what those files use, without aliases |
 | `regex`, `aho-corasick` and `memchr` | They are the usual Rust libraries to search text, and their time grows with the size of the text whatever the pattern: a file cannot block the review |
@@ -355,6 +357,5 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 | Using existing tools for secrets, dependencies and patterns | They already do it well |
 
 ## To be decided
-- The license, and when the repository becomes public.
 - How versions are published.
 - Whether to go on, depending on the [measurements in real projects](https://github.com/termi7805/stardome/issues/8).

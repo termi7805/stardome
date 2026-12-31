@@ -1,6 +1,6 @@
 # Writing a module
 
-A module is a program, in any language, that receives the changes and answers with its findings. This is **format 1**; `stardome info` gives it in `moduleFormat`. How to add one to a project and approve it is in the [README](../README.md#your-own-modules).
+A module is a program, in any language, that receives the changes and answers with its findings. This is **format 1**; `stardome info` gives it in `moduleFormat`. How to add one to a project and approve it is in [Your own modules](own-modules.md).
 
 ## An example
 `security/review.py`:
