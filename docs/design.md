@@ -295,10 +295,31 @@ What is kept and how it counts is in [History and guidelines](history.md). This 
 ## Security of the tool itself
 - It reviews code that may be hostile: it does not build it, does not run it and does not trust the settings that the change brings.
 - It reads the repository with basic `git` commands, which do not run filters or diff programs, and overrides whatever its configuration could launch. Stardome reads the files itself, without following links.
+- On Windows, it does not run Git in a repository that leads to [another computer](#network-paths-on-windows).
 - It cleans the text that comes from the repository so that it cannot alter the terminal or change the order of what is read.
 - OSV-Scanner, the only external tool of the official modules, has a pinned version and is checked to be the authentic one every time. The internet is only used by `stardome download`, `stardome add`, `stardome:packages` if you turn it on, and your own modules that you let use it.
 - Secrets that are found are always shown masked.
 - An incomplete review counts as incomplete, not as clean.
+
+### Network paths on Windows
+When a program opens a path such as `//server/share`, Windows may sign in to that server on its own, and send it the name of the person and the hash of their password. The `.git` that comes inside a hostile folder can make Git do it. Cloning does not bring those settings.
+
+That is why, on Windows, Stardome looks at the repository before running Git, and reads its settings and links without opening where they lead:
+
+- `include.path` and `includeIf`, with everything they include, whatever their condition.
+- `core.hooksPath`, `core.attributesFile`, `core.excludesFile`, `core.worktree`, `core.fsmonitor`, and any other setting with a network path, except those Git only keeps as an address, such as `remote.origin.url`.
+- `config.worktree`, `commondir`, the alternates, the other worktrees and a `.git` file that points elsewhere.
+- Every link in the project and in its `.git`, also when it goes through others.
+- The repositories inside the project.
+
+If anything leads to another computer, it reviews nothing, says what and where, and ends with [code 2](usage.md#exit-codes), without a result. It does the same if it cannot read or understand something of the above. A project in a network folder that you have chosen, also one of WSL such as `\\wsl.localhost\Ubuntu\home`, is reviewed, and it can lead to that same shared folder but not to another.
+
+What it does not cover:
+
+- A letter such as `Z:` that you have connected to a network folder counts as part of your computer. It only leads to the server you chose.
+- Your own Git settings, outside the project, are not looked at.
+- A program that changes the repository after it has been looked at.
+- Inside WSL, Stardome is the Linux program and does not look: there, `//server/share` is an ordinary folder. What Windows does with a link of a disk such as `/mnt/c` that leads to another computer has not been checked.
 
 ## With Stardust
 Stardome detects. Stardust, a program to work with coding agents, knows which agent made each change, shows the findings next to the line, asks for the fixes and repeats the review. With the [history](#how-the-history-works) that Stardome keeps, it shows which failures repeat and lets the person accept guidelines.
@@ -312,9 +333,9 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 - Whoever can write in the configuration folder can change the default settings, also to turn on `stardome:packages`. Every review says what they lower. A repository that holds that folder, such as one with the personal settings of a computer, does not get a finding for it.
 - Whoever can write in the data folder of Stardome can change the vulnerability data together with its written sum and date. That sum tells damage, not deceit. OSV-Scanner itself cannot be changed that way: its sum is inside Stardome.
 - Whoever can write in the data folder can also change the history, and accept guidelines. Nothing in the project can.
-- On Windows, the `.git/config` that comes inside a hostile folder could make Git open a network path, and Windows could then send the name of the person and the hash of their password. This is deduced, not tested, and unsolved ([#58](https://github.com/termi7805/stardome/issues/58)). Until it is, do not use Stardome on Windows with repositories you do not trust.
+- The defense against [network paths on Windows](#network-paths-on-windows) has limits, and has not been tried on a real Windows yet ([#58](https://github.com/termi7805/stardome/issues/58)).
 - Stardome calls Git with `--git-dir=.git`, and with that Git does not check who owns the repository (`safe.directory`). A repository of another user that `git status` refuses to open is reviewed without a warning. What its configuration could launch is overridden, as explained in [Security of the tool itself](#security-of-the-tool-itself).
-- The tests have only been run on Linux x86_64. On Linux arm64, macOS and Windows, Stardome has not been run ([#2](https://github.com/termi7805/stardome/issues/2)).
+- The tests have only been run on Linux x86_64 ([#2](https://github.com/termi7805/stardome/issues/2)).
 - A module of your own that you have approved is code that runs on your computer. [What it can still do](own-modules.md#what-a-module-can-still-do) has a section of its own. The isolation depends on the system.
 - Whoever can write in the data folder can approve a module. Nothing in the project can.
 

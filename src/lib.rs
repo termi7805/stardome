@@ -14,6 +14,7 @@ mod history;
 mod ignored;
 mod manage;
 mod module;
+mod network;
 mod outcome;
 mod own;
 mod packages;

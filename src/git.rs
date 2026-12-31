@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use std::{env, thread};
 
 use crate::content::RepoPath;
-use crate::programs;
 use crate::texts::Problem;
+use crate::{network, programs};
 
 const SETTINGS: [&str; 11] = [
     "core.fsmonitor=false",
@@ -95,6 +95,9 @@ impl Repo {
     pub fn find(folder: &Path, limit: Duration) -> Result<Self, Problem> {
         let root =
             root(folder).ok_or_else(|| Problem::NotARepository(folder.display().to_string()))?;
+        if cfg!(windows) {
+            network::check(root, limit)?;
+        }
         let program = programs::find("git", root).ok_or(Problem::NoGit)?;
         Ok(Self { root: root.to_path_buf(), program, limit })
     }
