@@ -42,6 +42,8 @@ pub enum Problem {
     NoGit,
     Git(String),
     GitTooSlow(Duration),
+    NetworkPlace { cause: String, target: String },
+    UnclearPlace(String),
     BrokenHead,
     Temporary(String),
     NoBase,
@@ -386,6 +388,35 @@ impl Lang {
                 self.pick(
                     format!("Git no ha respondido en {limit} segundos."),
                     format!("Git did not answer in {limit} seconds."),
+                )
+            }
+            Problem::NetworkPlace { cause, target } => {
+                let (cause, target) = (clean::text(cause), clean::text(target));
+                self.pick(
+                    format!(
+                        "no se ha revisado nada: {cause} lleva a «{target}», en otro ordenador. \
+                         Si Git lo abriera, Windows podría enviarle tu nombre de usuario y el hash \
+                         de tu contraseña. Si no lo has puesto tú, no te fíes de esta carpeta."
+                    ),
+                    format!(
+                        "nothing has been reviewed: {cause} leads to \"{target}\", on another \
+                         computer. If Git opened it, Windows could send it your user name and the \
+                         hash of your password. If you did not put it there, do not trust this \
+                         folder."
+                    ),
+                )
+            }
+            Problem::UnclearPlace(cause) => {
+                let cause = clean::text(cause);
+                self.pick(
+                    format!(
+                        "no se ha revisado nada: no se puede leer o entender {cause}, y podría \
+                         hacer que Git se conectara a otro ordenador."
+                    ),
+                    format!(
+                        "nothing has been reviewed: {cause} cannot be read or understood, and it \
+                         could make Git connect to another computer."
+                    ),
                 )
             }
             Problem::BrokenHead => self

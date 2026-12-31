@@ -68,7 +68,7 @@ if (Select-String -Quiet -SimpleMatch "$sum  $file" SHA256SUMS) {
 } else { "The sum does not match" }
 ```
 
-Add that folder to your `Path`. Read [the warning about repositories you do not trust](../README.md#good-to-know-before-you-start) first. Windows may warn that it does not know the program, because it is not signed.
+Add that folder to your `Path`. Windows may warn that it does not know the program, because it is not signed.
 
 ## Updating, going back and removing
 To update or to go back, put the executable of the other version in the same place. Your `stardome.toml` files and dismissals are in your projects, and your default settings and [history](history.md) in your own folders, not next to the program, and installing does not touch them. To remove it, delete the executable.

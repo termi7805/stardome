@@ -84,12 +84,10 @@ It looks at everything since your branch split from the main one, also what is n
 
 ## Good to know before you start
 
-- **It is in development,** and no version has been published. It is only tested on Linux x86_64. On Linux arm64, macOS and Windows it has not been run yet ([#2](https://github.com/termi7805/stardome/issues/2)).
+- **It is in development,** and no version has been published. So far it is only tested on Linux x86_64 ([#2](https://github.com/termi7805/stardome/issues/2)).
 - **A finding is not a verdict.** Stardome can be wrong, and no findings does not mean that the code is safe.
 - **Nothing uses the internet unless you ask for it.** [What can](#what-uses-the-internet).
-
-> [!WARNING]
-> On Windows, do not use it with repositories you do not trust: the settings of a hostile one could make Git connect to another computer ([#58](https://github.com/termi7805/stardome/issues/58)).
+- **On Windows, it does not start if the repository leads Git to another computer.** It says which setting does it. [More](docs/design.md#network-paths-on-windows).
 
 ### What it does not detect
 - **Logic failures and badly planned permissions.** It looks for known shapes and does not understand what your program should do.
