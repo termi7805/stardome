@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Writes data/licenses.txt: the license texts of everything that goes inside the executable.
+
+It takes the packages from Cargo.lock, for every system with a release, and those of the standard
+library from the sources of the same Rust, the component rust-src. It stops if a text is missing or
+if a license is not in the list of those allowed. With --check it writes nothing and only says
+whether the file is up to date.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PLACE = ROOT / "data/licenses.txt"
+KEPT = ROOT / "data/licenses"
+CARGO = os.environ.get("CARGO", "cargo")
+RUSTC = os.environ.get("RUSTC", "rustc")
+TARGETS = [f"{processor}-{system}" for system in ("unknown-linux-musl", "apple-darwin", "pc-windows-msvc")
+           for processor in ("x86_64", "aarch64")]
+PREFERRED = ["MIT", "Zlib", "Unlicense", "ISC", "BSD-3-Clause", "BSD-2-Clause", "Apache-2.0"]
+KINDS = {
+    "Unicode": ["unicode license v3", "unicode, inc. license agreement"],
+    "Apache-2.0": ["apache license version 2.0"],
+    "Unlicense": ["this is free and unencumbered software released into the public domain"],
+    "Zlib": ["altered source versions must be plainly marked as such"],
+    "BSD-3-Clause": ["neither the name of"],
+    "BSD-2-Clause": ["redistribution and use in source and binary forms"],
+    "ISC": ["permission to use, copy, modify, and/or distribute this software"],
+    "MIT": ["permission is hereby granted, free of charge"],
+}
+NAMES = re.compile(r"(licen[cs]e|copying|unlicense|notice|copyright)([-_.].*)?|.*[-_.]licen[cs]e", re.IGNORECASE)
+POINTER = 700
+
+
+def fail(text):
+    sys.exit(f"licenses: {text}")
+
+
+def kinds(text):
+    plain = " ".join(text.lower().split())
+    found = {kind for kind, marks in KINDS.items() if any(mark in plain for mark in marks)}
+    if "ISC" in found and "provided that the above copyright notice" not in plain:
+        found = found - {"ISC"} | {"0BSD"}
+    return {"Unicode"} if "Unicode" in found else found
+
+
+def chosen(expression, name):
+    words = re.findall(r"[()]|[^\s()/]+|/", expression or "")
+    words = ["OR" if word == "/" else word for word in words]
+
+    def either():
+        options = [both()]
+        while words and words[0] == "OR":
+            words.pop(0)
+            options.append(both())
+        usable = [option for option in options if all(one in PREFERRED for one in option)]
+        if not usable:
+            fail(f"{name}: {expression!r} is not in the list of allowed licenses")
+        return min(usable, key=lambda option: [max(PREFERRED.index(one) for one in option), len(option)])
+
+    def both():
+        found = one()
+        while words and words[0] == "AND":
+            words.pop(0)
+            found = found | one()
+        return found
+
+    def one():
+        word = words.pop(0) if words else ""
+        if word == "(":
+            found = either()
+            if not words or words.pop(0) != ")":
+                fail(f"{name}: {expression!r} is not understood")
+            return found
+        if words and words[0] == "WITH":
+            del words[:2]
+        return {word}
+
+    found = either()
+    if words:
+        fail(f"{name}: {expression!r} is not understood")
+    return found
+
+
+def texts(package):
+    name = f"{package['name']} {package['version']}"
+    folder = Path(package["manifest_path"]).parent
+    needed = chosen(package["license"], name)
+    declared = set(re.findall(r"[^\s()/]+", package["license"]))
+    kept, seen = [], set()
+    for place in sorted(folder.rglob("*")):
+        if not place.is_file() or not NAMES.fullmatch(place.name) or place.suffix in (".rs", ".py", ".toml"):
+            continue
+        text = place.read_text(encoding="utf-8")
+        found = kinds(text)
+        if place.name.lower().startswith("notice"):
+            kept.append((" and ".join(sorted(needed)), text))
+        elif not found:
+            if len(text) > POINTER:
+                fail(f"{name}: {place.name} is not a known license")
+        elif found & needed or not found & declared:
+            kept.append((" and ".join(sorted(found & needed or found)), text))
+            seen |= found
+    if needed - seen:
+        fail(f"{name}: there is no text for {', '.join(sorted(needed - seen))}")
+    return [(name, license, text) for license, text in kept]
+
+
+def packages(manifest, target):
+    order = [CARGO, "metadata", "--format-version", "1", "--locked", "--filter-platform", target]
+    env = dict(os.environ)
+    if manifest.parent != ROOT:
+        order += ["--offline", "--features", "backtrace panic-unwind"]
+        env["RUSTC_BOOTSTRAP"] = "1"
+    told = subprocess.run([*order, "--manifest-path", str(manifest)], cwd=manifest.parent, env=env,
+                          stdout=subprocess.PIPE, check=True).stdout
+    told = json.loads(told)
+    known = {package["id"]: package for package in told["packages"]}
+    links = {node["id"]: node["deps"] for node in told["resolve"]["nodes"]}
+    start = next(id for id, one in known.items() if Path(one["manifest_path"]) == manifest)
+    waiting, found = [start], {}
+    while waiting:
+        package = known[waiting.pop()]
+        if package["id"] in found or any("proc-macro" in part["kind"] for part in package["targets"]):
+            continue
+        found[package["id"]] = package
+        for link in links[package["id"]]:
+            if any(kind["kind"] is None for kind in link["dep_kinds"]):
+                waiting.append(link["pkg"])
+    return [package for package in found.values() if package["source"]]
+
+
+def of_all(manifest):
+    found = {}
+    for target in TARGETS:
+        found.update({(one["name"], one["version"]): one for one in packages(manifest, target)})
+    return [part for key in sorted(found) for part in texts(found[key])]
+
+
+def rust():
+    told = subprocess.run([RUSTC, "--version"], capture_output=True, text=True, check=True).stdout
+    version = told.split()[1]
+    wanted = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
+    if version != wanted:
+        fail(f"this is Rust {version}, but rust-toolchain.toml asks for {wanted}")
+    sysroot = subprocess.run([RUSTC, "--print", "sysroot"], capture_output=True, text=True, check=True).stdout.strip()
+    source = Path(sysroot) / "lib/rustlib/src/rust"
+    if not (source / "library/std/Cargo.toml").is_file():
+        fail("the component rust-src of Rust is missing")
+    return version, source
+
+
+def standard(version, source):
+    kept = lambda name: (KEPT / name).read_text(encoding="utf-8")
+    inside = lambda path: (source / path).read_text(encoding="utf-8")
+    return [
+        (f"Rust standard library {version}", "MIT", kept("rust")),
+        (f"Unicode tables of the Rust standard library {version}", "Unicode-3.0", kept("unicode")),
+        (f"backtrace, of the Rust standard library {version}", "MIT", inside("library/backtrace/LICENSE-MIT")),
+        (f"compiler-builtins and libm, of the Rust standard library {version}",
+         "MIT and Apache-2.0 WITH LLVM-exception", inside("library/compiler-builtins/LICENSE.txt")),
+        (f"LLVM libunwind, of Rust {version}, only on Linux", "Apache-2.0 WITH LLVM-exception",
+         inside("src/llvm-project/libunwind/LICENSE.TXT")),
+        ("musl 1.2.5, only on Linux", "MIT", kept("musl")),
+    ]
+
+
+def tidy(text):
+    return "\n".join(line.rstrip() for line in text.replace("\f", "\n").splitlines()).strip("\n")
+
+
+def written():
+    version, source = rust()
+    parts = of_all(ROOT / "Cargo.toml") + standard(version, source)
+    parts += of_all(source / "library/std/Cargo.toml")
+    groups = {}
+    for name, license, text in parts:
+        names = groups.setdefault(tidy(text), [])
+        line = f"{name} ({license})"
+        if line not in names:
+            names.append(line)
+    line = "=" * 78
+    head = (f"Packages that go inside the executables, with the license each one is used under.\n"
+            f"Made by scripts/licenses from Cargo.lock and Rust {version}. Not to be edited by hand.\n")
+    blocks = [f"{line}\n" + "\n".join(names) + f"\n{line}\n\n{text}\n" for text, names in groups.items()]
+    return "\n".join([head, *blocks])
+
+
+def main():
+    options = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    options.add_argument("--check", action="store_true", help="only say whether the file is up to date")
+    asked = options.parse_args()
+    text = written()
+    if not asked.check:
+        PLACE.write_text(text, encoding="utf-8", newline="\n")
+    elif not PLACE.is_file() or PLACE.read_bytes() != text.encode():
+        fail("data/licenses.txt is not up to date: run scripts/licenses")
+    print(f"licenses: {len(text.encode())} bytes, up to date")
+
+
+if __name__ == "__main__":
+    main()

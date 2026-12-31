@@ -405,7 +405,7 @@ fn broken_and_huge_ignored_files_are_not_taken_as_good() {
     let project = ignoring(".claude/\n");
     project.write(LOCAL, "{");
     let huge = fs::File::create(project.root.join(".claude/settings.json")).unwrap();
-    huge.set_len(1 << 40).unwrap();
+    huge.set_len(if cfg!(windows) { 1 << 30 } else { 1 << 40 }).unwrap();
     let start = Instant::now();
     let log = report(&project, &["--changes"]);
     assert_eq!(unreviewed(&log), [".claude/settings.json", LOCAL]);

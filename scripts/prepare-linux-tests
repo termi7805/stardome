@@ -1,0 +1,28 @@
+#!/bin/bash
+# Leaves a disposable Ubuntu machine ready for the tests of the modules of your own, which run
+# isolated. It changes the settings of the whole system: it is only for GitHub Actions.
+set -euo pipefail
+if [ "${GITHUB_ACTIONS:-}" != true ]; then
+    echo "prepare-linux-tests: only for the machines of GitHub Actions" >&2
+    exit 1
+fi
+sudo apt-get update --quiet
+sudo apt-get install --quiet --yes --no-install-recommends bubblewrap passt iproute2 curl openssl python3
+if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+    sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+fi
+if command -v aa-teardown > /dev/null; then
+    sudo aa-teardown
+fi
+sudo loginctl enable-linger "$(id -un)"
+XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export XDG_RUNTIME_DIR
+for _ in $(seq 30); do
+    if systemd-run --user --scope --quiet --collect --property=MemoryMax=1073741824 \
+        /usr/bin/bwrap --unshare-user --disable-userns --unshare-net --ro-bind / / /bin/true; then
+        exit 0
+    fi
+    sleep 1
+done
+echo "prepare-linux-tests: the modules cannot be isolated in this machine" >&2
+exit 1

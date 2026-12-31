@@ -412,7 +412,8 @@ fn licenses() -> String {
     let notices = notices.map(|(name, place, text)| {
         format!("{name}, https://github.com/{place}\n\n{}\n", text.trim_end())
     });
-    notices.join("\n\n")
+    let packages = include_str!("../data/licenses.txt");
+    format!("{}\n\n{packages}", notices.join("\n\n"))
 }
 
 fn try_rules(

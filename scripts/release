@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Prepares the files and the notes of a release from the executables gathered in dist.
+
+It adds the licenses of others, makes the list of sums again and checks it, and writes the notes in
+dist/notes.md. It publishes nothing and creates no tags. With --check it only says whether the
+version can be released.
+"""
+import argparse
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DIST = Path(os.environ.get("DIST", ROOT / "dist"))
+PLACE = "https://github.com/termi7805/stardome"
+SYSTEMS = {
+    "linux": ("Linux", {"x86_64": "x86_64", "aarch64": "arm64"}),
+    "macos": ("macOS", {"aarch64": "Apple silicon", "x86_64": "Intel"}),
+    "windows": ("Windows", {"x86_64": "x86_64", "aarch64": "arm64"}),
+}
+
+
+def fail(text):
+    sys.exit(f"release: {text}")
+
+
+def verify(version):
+    known = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    if version != known:
+        fail(f"asked for {version}, but Cargo.toml says {known}")
+    if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", version):
+        fail(f"{version} is not a version")
+    notes = ROOT / "docs/releases" / f"{version.split('-')[0]}.md"
+    if not notes.is_file():
+        fail(f"there are no notes in {notes.relative_to(ROOT)}")
+    return notes.read_text(encoding="utf-8")
+
+
+def gathered(version, systems):
+    expected = {}
+    for system in systems:
+        shown, processors = SYSTEMS[system]
+        for processor, name in processors.items():
+            file = f"stardome-{version}-{system}-{processor}" + (".exe" if system == "windows" else "")
+            expected[file] = f"{shown} {name}"
+    made = {f"stardome-{version}-LICENSES.txt", f"stardome-{version}-SHA256SUMS", "notes.md"}
+    there = {place.name for place in DIST.iterdir()} - made if DIST.is_dir() else set()
+    if there != set(expected):
+        missing, extra = sorted(set(expected) - there), sorted(there - set(expected))
+        fail(f"dist does not have what is released: missing {missing}, not expected {extra}")
+    return expected
+
+
+def licenses(version):
+    program = DIST / f"stardome-{version}-linux-x86_64"
+    program.chmod(0o755)
+    text = subprocess.run([program, "licenses"], capture_output=True, check=True).stdout
+    if (ROOT / "data/licenses.txt").read_bytes() not in text:
+        fail("the executable shows other licenses")
+    name = f"stardome-{version}-LICENSES.txt"
+    (DIST / name).write_bytes(text)
+    return name
+
+
+def rows(files, sums):
+    listed = dict(reversed(line.split("  ", 1)) for line in sums.read_text(encoding="utf-8").splitlines())
+    if set(listed) != set(files):
+        fail(f"{sums.name} does not list every file")
+    for file, system in files.items():
+        data = (DIST / file).read_bytes()
+        if hashlib.sha256(data).hexdigest() != listed[file]:
+            fail(f"the sum of {file} is not the one listed")
+        yield f"| `{file}` | {system} | {len(data):,} bytes | `{listed[file]}` |"
+
+
+def written(version, notes, table, commit):
+    windows = f"stardome-{version}-windows-x86_64.exe"
+    example = windows if f"`{windows}`" in table else f"stardome-{version}-linux-x86_64"
+    return f"""{notes.strip()}
+
+## Files
+| File | System | Size | SHA-256 |
+|---|---|---:|---|
+{table}
+
+`stardome-{version}-SHA256SUMS` has these same sums, one per file.
+
+Built by GitHub Actions from the commit [`{commit}`]({PLACE}/commit/{commit}).
+
+## Checking the sum
+Download `stardome-{version}-SHA256SUMS` to the same folder as the file. The sum shows that the file arrived whole and is the one listed here. The files are not signed.
+
+Linux:
+
+```sh
+sha256sum --check --ignore-missing stardome-{version}-SHA256SUMS
+```
+
+macOS, with the name of your file:
+
+```sh
+file=stardome-{version}-macos-aarch64
+grep "  $file\\$" stardome-{version}-SHA256SUMS | shasum -a 256 --check
+```
+
+Each file you have downloaded has to say `OK`.
+
+PowerShell, with the name of your file:
+
+```powershell
+$file = "{example}"
+$sum = (Get-FileHash $file -Algorithm SHA256).Hash
+Select-String -Quiet -SimpleMatch "$sum  $file" "stardome-{version}-SHA256SUMS"
+```
+
+It has to say `True`.
+"""
+
+
+def main():
+    options = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    options.add_argument("version", help="the version to release, as in Cargo.toml; a leading v is accepted")
+    options.add_argument("--systems", nargs="+", choices=list(SYSTEMS), default=list(SYSTEMS),
+                         help="the systems that are released: there has to be a file for each, and no others")
+    options.add_argument("--check", action="store_true", help="only check that the version can be released")
+    asked = options.parse_args()
+
+    version = asked.version.removeprefix("v")
+    notes = verify(version)
+    if asked.check:
+        return
+    files = gathered(version, asked.systems)
+    files[licenses(version)] = "All"
+    subprocess.run([sys.executable, ROOT / "scripts/package", version, "--sums"], check=True)
+    table = "\n".join(rows(files, DIST / f"stardome-{version}-SHA256SUMS"))
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True)
+    text = written(version, notes, table, commit.stdout.strip())
+    (DIST / "notes.md").write_text(text, encoding="utf-8", newline="\n")
+
+
+if __name__ == "__main__":
+    main()

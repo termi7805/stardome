@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Builds the release executable of Stardome for one system and lists its SHA-256 sum.
 
-It leaves dist/stardome-<version>-<system>-<processor> and dist/stardome-<version>-SHA256SUMS.
+It tries the executable with a small project before accepting it. With --test it also runs all the
+tests first, built the same way as what is released. It leaves dist/stardome-<version>-<system>-<processor> and dist/stardome-<version>-SHA256SUMS.
 It publishes nothing and creates no tags.
 """
 import argparse
 import hashlib
+import json
 import os
 import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -42,7 +45,7 @@ def parts(target):
     return system, processor
 
 
-def build(target, system):
+def build(target, system, tests):
     home = os.environ.get("CARGO_HOME", str(Path.home() / ".cargo"))
     flags = [f"--remap-path-prefix={home}=/cargo", f"--remap-path-prefix={ROOT}=/stardome"]
     env = dict(os.environ)
@@ -51,8 +54,44 @@ def build(target, system):
     if system == "linux":
         env.setdefault(f"CARGO_TARGET_{target.upper().replace('-', '_')}_LINKER", "rust-lld")
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
-    subprocess.run([CARGO, "build", "--locked", "--release", "--target", target], cwd=ROOT, env=env, check=True)
+    way = ["--locked", "--release", "--target", target]
+    if tests:
+        subprocess.run([CARGO, "test", *way, "--no-fail-fast"], cwd=ROOT, env=env, check=True)
+    subprocess.run([CARGO, "build", *way], cwd=ROOT, env=env, check=True)
     return BUILT / target / "release" / ("stardome.exe" if system == "windows" else "stardome")
+
+
+def attempt(program, version):
+    def run(*order, expected=0):
+        done = subprocess.run(order, cwd=project, env=env, stdin=subprocess.DEVNULL, capture_output=True)
+        out, err = (text.decode("utf-8", "replace") for text in (done.stdout, done.stderr))
+        if done.returncode != expected:
+            sys.exit(f"package: {order[1:]} ended with {done.returncode}, not {expected}\n{out}{err}")
+        return out
+
+    with tempfile.TemporaryDirectory() as home:
+        project = Path(home) / "project"
+        project.mkdir()
+        places = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
+        env = {**os.environ, **dict.fromkeys(places, home), "LC_ALL": "en_US.UTF-8",
+               "GIT_CONFIG_GLOBAL": str(ROOT / "tests/support/gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
+        said = run(program, "--version").strip()
+        if said != f"stardome {version}":
+            sys.exit(f"package: the executable says {said!r}, not version {version}")
+        test = project / "pay.test.js"
+        test.write_text("it('pays', () => pay())\n", encoding="utf-8", newline="\n")
+        for order in (["init", "--quiet"], ["add", "--all"], ["commit", "--quiet", "-m", "start"],
+                      ["checkout", "--quiet", "-b", "work"]):
+            run("git", *order)
+        review = [program, "check", "--changes", "--format", "summary"]
+        if json.loads(run(*review))["findings"]:
+            sys.exit("package: the executable finds something in a project without changes")
+        test.write_text("it.only('pays', () => pay())\n", encoding="utf-8", newline="\n")
+        found = [one["rule"] for one in json.loads(run(*review, expected=1))["findings"]]
+        if found != ["stardome:traps/focused-test"]:
+            sys.exit(f"package: the executable finds {found} in a test that leaves out the rest")
+        if "musl" not in run(program, "licenses"):
+            sys.exit("package: the executable does not show the licenses of others")
 
 
 def add_sums(version):
@@ -69,7 +108,8 @@ def main():
     options = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     options.add_argument("version", help="the version to release, as in Cargo.toml; a leading v is accepted")
     options.add_argument("--target", help="Rust target to build for, instead of the one of this computer")
-    options.add_argument("--sums", action="store_true", help="only list again the executables gathered in dist")
+    options.add_argument("--sums", action="store_true", help="only list again the files gathered in dist")
+    options.add_argument("--test", action="store_true", help="run all the tests before building")
     asked = options.parse_args()
 
     version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
@@ -81,11 +121,11 @@ def main():
     own = here()
     system, processor = parts(asked.target) if asked.target else own
     target = asked.target or f"{processor}-{SYSTEMS[system]}"
-    program = build(target, system)
+    if asked.test and (system, processor) != own:
+        sys.exit(f"package: the tests of {target} cannot run here")
+    program = build(target, system, asked.test)
     if (system, processor) == own:
-        said = subprocess.run([program, "--version"], capture_output=True, text=True, check=True).stdout.strip()
-        if said != f"stardome {version}":
-            sys.exit(f"package: the executable says {said!r}, not version {version}")
+        attempt(program, version)
     else:
         print(f"package: {target} cannot run here, so the executable has not been tried", file=sys.stderr)
 
