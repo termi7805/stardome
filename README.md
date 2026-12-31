@@ -62,7 +62,7 @@ How strict it is takes one click, for all your projects or for each one, without
 
 <br>
 
-If you work with agents, [give Stardust a try](https://github.com/termi7805/stardust). It is a prototype, and for now it only runs agents on Linux. Neither needs the other: Stardome does all of its work from the terminal, and Stardust works without Stardome.
+If you work with agents, [give Stardust a try](https://github.com/termi7805/stardust). It is a prototype for Linux, macOS and Windows, and so far only Linux has been tried. Neither needs the other: Stardome does all of its work from the terminal, and Stardust works without Stardome.
 
 ## Try it
 
