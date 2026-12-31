@@ -1,8 +1,14 @@
-<img src="docs/logo/stardome.svg" width="96" alt="">
+<div align="center">
 
-# Stardome
+<img src="docs/logo/header.svg" alt="Stardome" width="100%">
 
-Security review for changes made by coding agents: local, without AI and split into modules.
+<br>
+
+**Security review for changes made by coding agents: local, without AI and split into modules.**
+
+[Installing](#installing) · [Usage](#usage) · [Settings](#settings) · [Your own rules](#your-own-rules) · [Your own modules](#your-own-modules)
+
+</div>
 
 It compares the code before and after a change and reports what is new: secrets written in the code, disabled tests, silenced warnings, wider permissions, or hidden text meant to trick an agent.
 
