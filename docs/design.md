@@ -378,5 +378,4 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 | Using existing tools for secrets, dependencies and patterns | They already do it well |
 
 ## To be decided
-- How versions are published.
 - Whether to go on, depending on the [measurements in real projects](https://github.com/termi7805/stardome/issues/8).

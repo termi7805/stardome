@@ -185,4 +185,4 @@ cargo test
 The [work plan](https://github.com/termi7805/stardome/issues/1) is in the issues.
 
 ## License
-[MIT](LICENSE). The rules that look for secrets come from [Betterleaks](https://github.com/betterleaks/betterleaks), and a token table from [tiktoken](https://github.com/openai/tiktoken), both also MIT. `stardome licenses` shows those three. It does not list the Rust libraries that the program is built with.
+[MIT](LICENSE). The rules that look for secrets come from [Betterleaks](https://github.com/betterleaks/betterleaks), and a token table from [tiktoken](https://github.com/openai/tiktoken), both also MIT. `stardome licenses` shows those three and the ones of the Rust libraries that go inside the program.

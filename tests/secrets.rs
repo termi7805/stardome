@@ -5,6 +5,7 @@ use std::fs;
 use std::process::Command;
 
 use serde_json::Value;
+use stardome::texts::Lang;
 use support::{Answer, Project, results, unreviewed};
 
 struct Desk {
@@ -30,7 +31,6 @@ impl Desk {
             .env_remove("XDG_CONFIG_HOME")
             .env("XDG_DATA_HOME", home.join("data"))
             .env("TMPDIR", home.join("tmp"))
-            .env("LC_ALL", "es_ES.UTF-8")
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
@@ -51,6 +51,10 @@ impl Desk {
         assert_eq!(fs::read_dir(home.join("tmp")).unwrap().count(), 0);
         assert!(!home.join("data").exists());
     }
+}
+
+fn said(es: &'static str, en: &'static str) -> &'static str {
+    if Lang::system() == Lang::Es { es } else { en }
 }
 
 const ODD: (&str, &str) = if cfg!(unix) {
@@ -89,7 +93,11 @@ fn a_key_is_found_and_never_repeated() {
     let answer = desk.check(&["--changes"]);
     assert_eq!(answer.code, 1, "{}{}", answer.out, answer.err);
     assert!(answer.out.contains("a.py:4:6  stardome:secrets/hardcoded-secret"), "{}", answer.out);
-    assert!(answer.out.contains("(tipo: github-pat)"), "{}", answer.out);
+    assert!(
+        answer.out.contains(said("(tipo: github-pat)", "(type: github-pat)")),
+        "{}",
+        answer.out
+    );
     let log = desk.sarif(&["--changes"]);
     let known = ("unchanged".to_string(), "a.py".to_string(), 3);
     let added = ("new".to_string(), "a.py".to_string(), 4);
@@ -130,10 +138,18 @@ fn a_dismissed_key_is_not_written_anywhere() {
     };
     let id = id(&desk.sarif(&["--changes"]));
     let early = desk.run(&["ignore", &id, "--reason", "It is an example"]);
-    assert!(early.code == 2 && early.err.contains("Haz antes el commit"), "{}", early.err);
+    assert!(
+        early.code == 2 && early.err.contains(said("Haz antes el commit", "Commit them first")),
+        "{}",
+        early.err
+    );
     desk.project.commit("key");
     let told = desk.run(&["ignore", &id, "--reason", &format!("{key} is an example")]);
-    assert!(told.code == 2 && told.err.contains("repite la clave"), "{}", told.err);
+    assert!(
+        told.code == 2 && told.err.contains(said("repite la clave", "repeats the key")),
+        "{}",
+        told.err
+    );
     assert!(!desk.project.root.join(file).exists());
     let answer = desk.run(&["ignore", &id, "--reason", "It is an example"]);
     assert_eq!(answer.code, 0, "{}", answer.err);
@@ -158,7 +174,7 @@ fn what_is_not_read_is_said() {
     desk.project.write("a.zip", b"PK\x03\x04\n");
     let log = desk.sarif(&["--changes"]);
     assert!(unreviewed(&log).contains(&"wide.txt".to_string()));
-    assert!(log.to_string().contains("stardome:secrets: es texto UTF-16"), "{log:#}");
+    assert!(log.to_string().contains(said("es texto UTF-16", "it is UTF-16 text")), "{log:#}");
     let outside = &log["runs"][0]["properties"]["modules"][0]["notItsOwn"];
     assert_eq!(outside[0]["uri"], "a.zip");
 }
