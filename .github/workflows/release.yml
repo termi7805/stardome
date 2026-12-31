@@ -21,10 +21,10 @@ jobs:
     permissions:
       contents: read
     outputs:
-      # The only place that says which systems are released. The others are built and tested the
-      # same, but their executables are left out and their failures do not stop the release.
-      # Windows waits for https://github.com/termi7805/stardome/issues/58
-      systems: '["linux", "macos"]'
+      # The only place that says which systems are released. If the tests or the build of one of
+      # them fail, on any processor, there is no draft. A system taken out of here is built and
+      # tested the same, but its executables are left out and its failures do not stop the release.
+      systems: '["linux", "macos", "windows"]'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

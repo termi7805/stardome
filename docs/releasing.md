@@ -6,7 +6,9 @@ A tag that starts with `v` starts [`release.yml`](../.github/workflows/release.y
 2. **`build`**, on a machine of each system and processor: `scripts/package <version> --test` runs all the tests, builds the executable the same way and tries it with a small project.
 3. **`draft`**: gathers the executables, adds the licenses, makes and checks the list of sums, writes the notes with the table of files and creates the draft. If the tag already has a release or a draft, it stops: it never replaces files.
 
-The systems that are released are in one place, `systems` in the job `check`. A system that is not there is tested and built the same, but its executable is not kept and its failures do not stop the release. To add Windows, add `"windows"`, and change its row in the notes.
+The systems that are released are in one place, `systems` in the job `check`. Now they are Linux, macOS and Windows, each on x86_64 and arm64. If the tests or the build of any of the six fail, there is no draft. A system taken out of that list is tested and built the same, but its executable is not kept and its failures do not stop the release.
+
+The tests on Windows include [`tests/network.rs`](../tests/network.rs), which checks that Stardome connects to no other computer where Git would. The summary of the run has a table with the settings that make Git connect.
 
 ## Before
 - Change `version` in `Cargo.toml` and run `cargo check`, so that `Cargo.lock` changes too.
@@ -26,7 +28,23 @@ git tag v0.1.0-rc.1
 git push origin v0.1.0-rc.1
 ```
 
-It uses the notes of `0.1.0`. A version with a hyphen does not have to be in `main`, and its draft is marked as a pre-release, so it never becomes the latest one, even if it is published. Look at the draft, download its files and try them. Then delete it with its tag:
+It uses the notes of `0.1.0`. A version with a hyphen does not have to be in `main`, and its draft is marked as a pre-release, so it never becomes the latest one, even if it is published. Look at the draft, download its files and try them.
+
+WSL is tried by hand, because GitHub does not support virtual machines inside its own. On a Windows with WSL, with a project on the Windows disk and another in the WSL one, and `X` for the version:
+
+```sh
+cd /mnt/c/Users/<you>/<project>
+~/stardome-X-linux-x86_64 check --changes
+```
+
+```powershell
+cd \\wsl.localhost\<distribution>\home\<you>\<project>
+C:\Users\<you>\Downloads\stardome-X-windows-x86_64.exe check --changes
+```
+
+Both have to give the same result as `stardome` inside the system where the project is. In the first case, also put a link in the project with `cmd /c mklink link \\127.0.0.9\share\x`, and check with `netstat -n` in Windows that nothing connects to `127.0.0.9`.
+
+Then delete the draft with its tag:
 
 ```sh
 gh release delete v0.1.0-rc.1 --cleanup-tag --yes
@@ -52,9 +70,9 @@ gh release edit v0.1.0 --draft=false --latest
 
 After the first version, 0.1.0, these texts are no longer true and have to change:
 
-- In the `README.md`: "There is no download yet", in "Try it"; "no version has been published" and the systems where it has not been run, in "Good to know before you start"; and "How it will work once there are versions", in the table of the documentation.
-- The notice at the start of [`docs/installing.md`](installing.md), and there too, that there is no Windows version yet.
-- The systems where the tests have been run, in [`docs/design.md`](design.md).
+- In the `README.md`: "There is no download yet", in "Try it"; "no version has been published" and that it is only tested on Linux x86_64, in "Good to know before you start"; and "How it will work once there are versions", in the table of the documentation.
+- The notice at the start of [`docs/installing.md`](installing.md). If it has been tried in WSL, say so there and in the notes.
+- The systems where the tests have been run, in [`docs/design.md`](design.md), and that the defense against network paths has not been tried on a real Windows. With what the table of the run says, tick the rest of [#58](https://github.com/termi7805/stardome/issues/58).
 
 ## If something goes wrong
 - **A job fails before the draft.** Nothing has been published. If it was the machine, use `gh run rerun <id> --failed`. If it was the code, delete the tag with `git push origin :v0.1.0` and `git tag -d v0.1.0`, fix it in `main` and create it again.

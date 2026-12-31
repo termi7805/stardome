@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DIST = Path(os.environ.get("DIST", ROOT / "dist"))
 PLACE = "https://github.com/termi7805/stardome"
 SYSTEMS = {
-    "linux": ("Linux", {"x86_64": "x86_64", "aarch64": "arm64"}),
+    "linux": ("Linux, also inside WSL,", {"x86_64": "x86_64", "aarch64": "arm64"}),
     "macos": ("macOS", {"aarch64": "Apple silicon", "x86_64": "Intel"}),
     "windows": ("Windows", {"x86_64": "x86_64", "aarch64": "arm64"}),
 }

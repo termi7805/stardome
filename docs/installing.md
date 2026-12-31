@@ -7,8 +7,8 @@ Each version will be published in the [releases of this repository](https://gith
 
 | System | Processor | File |
 |---|---|---|
-| Linux | x86_64 | `stardome-<version>-linux-x86_64` |
-| Linux | arm64 | `stardome-<version>-linux-aarch64` |
+| Linux, also inside WSL | x86_64 | `stardome-<version>-linux-x86_64` |
+| Linux, also inside WSL | arm64 | `stardome-<version>-linux-aarch64` |
 | macOS | Apple silicon | `stardome-<version>-macos-aarch64` |
 | macOS | Intel | `stardome-<version>-macos-x86_64` |
 | Windows | x86_64 | `stardome-<version>-windows-x86_64.exe` |
@@ -24,10 +24,10 @@ https://github.com/termi7805/stardome/releases/download/v<version>/<file>
 
 These names do not change between versions, so that other programs can rely on them. `SHA256SUMS` has one line for each of the other files: the SHA-256 sum, two spaces and the file name. A system that is not in that list has no executable in that version.
 
-The executables are not signed. The sum tells you that the file arrived whole and is the one in the release, not who made it. The Linux ones do not depend on the libraries of the system, so they also work in old distributions.
+The executables are not signed. The sum tells you that the file arrived whole and is the one in the release, not who made it. The Linux ones do not depend on the libraries of the system, so they also work in old distributions and in those of WSL, whatever their version.
 
 ## Linux
-In these commands, `X.Y.Z` stands for the version you choose.
+Inside WSL it is the same, with the Linux file. In these commands, `X.Y.Z` stands for the version you choose.
 
 ```
 version=X.Y.Z
@@ -53,7 +53,7 @@ grep " $file\$" "stardome-$version-SHA256SUMS" | shasum -a 256 --check &&
 `~/.local/bin` has to be in your `PATH`. If you download it with a browser instead, macOS blocks it because it is not signed. Once you have checked the sum, allow it with `xattr -d com.apple.quarantine <file>`.
 
 ## Windows
-In PowerShell:
+In PowerShell. On an arm64 processor, change `x86_64` to `aarch64`:
 
 ```
 $version = "X.Y.Z"
