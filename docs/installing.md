@@ -1,7 +1,7 @@
 # Installing
 > **There is nothing to download yet,** because no version has been published. For now, [build it](#building). This page also describes how installing will work from the first version on.
 >
-> The Linux x86_64 executable has been built and run. The Linux arm64 and Windows x86_64 ones have been built but not run, and the macOS ones and Windows arm64 have not been built. The commands for macOS and Windows have not been tried.
+> The Linux x86_64 executable has been built and run. The Linux arm64 and Windows x86_64 ones have been built but not run, and the macOS ones and Windows arm64 have not been built. The commands for macOS and Windows have not been tried. The Linux one has not been tried in WSL.
 
 Each version will be published in the [releases of this repository](https://github.com/termi7805/stardome/releases), with one executable per system and no installer. You also need Git.
 
