@@ -24,7 +24,8 @@ struct Server {
 
 impl Server {
     fn new(group: usize, number: usize) -> Self {
-        let address = format!("127.0.{group}.{number}");
+        let network = env::var("STARDOME_TEST_NETWORK").unwrap_or_else(|_| "127.0".into());
+        let address = format!("{network}.{group}.{number}");
         let listener = TcpListener::bind(format!("{address}:445")).ok();
         let is_reached = listener.map(|listener| {
             let mark = Arc::new(AtomicBool::new(false));

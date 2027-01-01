@@ -72,6 +72,17 @@ jobs:
       - name: Install what isolates the modules
         if: matrix.system == 'linux'
         run: bash scripts/prepare-linux-tests
+      # Windows refuses to connect to the addresses of 127.0.0.0/8 that no interface has, and then
+      # tests/network.rs cannot see who tries.
+      - name: Give this computer the addresses of the network test
+        if: matrix.system == 'windows'
+        run: |
+          for group in 1 2 3; do
+            for number in {1..13}; do
+              MSYS2_ARG_CONV_EXCL='*' netsh interface ipv4 add address 1 "10.77.$group.$number" 255.255.255.255
+            done
+          done
+          echo "STARDOME_TEST_NETWORK=10.77" >> "$GITHUB_ENV"
       - name: Test, build and try
         run: |
           session="/run/user/$(id -u)"
