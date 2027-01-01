@@ -62,7 +62,7 @@ How strict it is takes one click, for all your projects or for each one, without
 
 <br>
 
-If you work with agents, [give Stardust a try](https://github.com/termi7805/stardust). It is a prototype for Linux, macOS and Windows, and so far only Linux has been tried. Neither needs the other: Stardome does all of its work from the terminal, and Stardust works without Stardome.
+If you work with agents, [give Stardust a try](https://github.com/termi7805/stardust). It is a first version for Linux, macOS and Windows, and Linux is the one that has been used most. Neither needs the other: Stardome does all of its work from the terminal, and Stardust works without Stardome.
 
 ## Try it
 
@@ -90,7 +90,7 @@ It looks at everything since your branch split from the main one, also what is n
 
 ## Good to know before you start
 
-- **It is in development,** and there are only test versions. So far it is only tested on Linux x86_64 ([#2](https://github.com/termi7805/stardome/issues/2)).
+- **It is a first version.** Its tests pass on Linux, macOS and Windows, on both processors, but outside Linux x86_64 it has hardly been used ([#2](https://github.com/termi7805/stardome/issues/2)). Settings and formats can change before 1.0.
 - **A finding is not a verdict.** Stardome can be wrong, and no findings does not mean that the code is safe.
 - **Nothing uses the internet unless you ask for it.** [What can](#what-uses-the-internet).
 - **On Windows, it does not start if the repository leads Git to another computer.** It says which setting does it. [More](docs/design.md#network-paths-on-windows).

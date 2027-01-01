@@ -68,12 +68,6 @@ Read the notes of the draft, download the files and check the sums. Then:
 gh release edit v0.1.0 --draft=false --latest
 ```
 
-After the first version, 0.1.0, these texts are no longer true and have to change:
-
-- In the `README.md`: "There is no download yet", in "Try it"; "no version has been published" and that it is only tested on Linux x86_64, in "Good to know before you start"; and "How it will work once there are versions", in the table of the documentation.
-- The notice at the start of [`docs/installing.md`](installing.md). If it has been tried in WSL, say so there and in the notes.
-- The systems where the tests have been run, in [`docs/design.md`](design.md).
-
 ## If something goes wrong
 - **A job fails before the draft.** Nothing has been published. If it was the machine, use `gh run rerun <id> --failed`. If it was the code, delete the tag with `git push origin :v0.1.0` and `git tag -d v0.1.0`, fix it in `main` and create it again.
 - **The draft is wrong.** Delete it with its tag, as in a rehearsal.

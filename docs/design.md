@@ -335,7 +335,7 @@ Stardome does the work: it reviews, groups, sorts and writes the texts. Stardust
 - Whoever can write in the data folder can also change the history, and accept guidelines. Nothing in the project can.
 - The defense against [network paths on Windows](#network-paths-on-windows) has limits. It has been tried on Windows Server 2025 and Windows 11, where Git connects with most of these settings and Stardome with none.
 - Stardome calls Git with `--git-dir=.git`, and with that Git does not check who owns the repository (`safe.directory`). A repository of another user that `git status` refuses to open is reviewed without a warning. What its configuration could launch is overridden, as explained in [Security of the tool itself](#security-of-the-tool-itself).
-- The tests have only been run on Linux x86_64 ([#2](https://github.com/termi7805/stardome/issues/2)).
+- The tests run on Linux, macOS and Windows, each on x86_64 and arm64, on the machines of GitHub. Those of your own modules only run on Linux. WSL has not been tried ([#2](https://github.com/termi7805/stardome/issues/2)).
 - A module of your own that you have approved is code that runs on your computer. [What it can still do](own-modules.md#what-a-module-can-still-do) has a section of its own. The isolation depends on the system.
 - Whoever can write in the data folder can approve a module. Nothing in the project can.
 
