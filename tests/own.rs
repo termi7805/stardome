@@ -298,14 +298,15 @@ if len([p for p in os.listdir("/proc") if p.isdigit()]) > 4: seen.append("proces
 if sorted(os.listdir("/change")) != ["after", "before"]: seen.append("change")
 if os.listdir("/module") != ["security"]: seen.append("module")
 if os.path.exists("/change/after/.env"): seen.append("env")
-import ctypes
-libc = ctypes.CDLL(None, use_errno=True)
-if libc.syscall(250, 0, -3, 0, 0, 0) != -1 or ctypes.get_errno() != 1: seen.append("keys")
-if libc.unshare(0x10000000) == 0: seen.append("user namespace")
 for fd in range(3, 64):
     try:
         os.fstat(fd); seen.append("fd %d %s" % (fd, os.readlink("/proc/self/fd/%d" % fd)))
     except OSError: pass
+import ctypes
+libc = ctypes.CDLL(None, use_errno=True)
+KEYCTL = {{"x86_64": 250, "aarch64": 219}}[os.uname().machine]
+if libc.syscall(KEYCTL, 0, -3, 0, 0, 0) != -1 or ctypes.get_errno() != 1: seen.append("keys")
+if libc.unshare(0x10000000) == 0: seen.append("user namespace")
 open("/tmp/x", "w").write("x")
 tell([result("a.js", "seen: " + ", ".join(seen))])
 "#,

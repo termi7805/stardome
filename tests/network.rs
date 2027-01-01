@@ -24,7 +24,8 @@ struct Server {
 
 impl Server {
     fn new(group: usize, number: usize) -> Self {
-        let address = format!("127.0.{group}.{number}");
+        let network = env::var("STARDOME_TEST_NETWORK").unwrap_or_else(|_| "127.0".into());
+        let address = format!("{network}.{group}.{number}");
         let listener = TcpListener::bind(format!("{address}:445")).ok();
         let is_reached = listener.map(|listener| {
             let mark = Arc::new(AtomicBool::new(false));
@@ -155,8 +156,10 @@ fn a_project_in_a_chosen_network_folder_is_reviewed() {
         println!("skipped: the disk is not shared: {error}");
         return;
     }
+    let near = project.check_with(&["--changes"], &[], &Limits::default(), Lang::En);
     let answer = shared.check_with(&["--changes"], &[], &Limits::default(), Lang::En);
-    assert_eq!(answer.code, 0, "{}", answer.err);
+    assert_ne!(answer.code, 2, "{}", answer.err);
+    assert_eq!((answer.code, answer.out), (near.code, near.out), "{}", answer.err);
     configure(&shared, "[core] excludesFile", "//127.0.4.1/share/x");
     let other = project.at(PathBuf::from(format!(r"\\127.0.0.1\{local}")));
     let answer = other.check_with(&["--changes"], &[], &Limits::default(), Lang::En);

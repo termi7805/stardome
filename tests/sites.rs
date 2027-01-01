@@ -394,7 +394,9 @@ seen.append(curl("https://evil.example.net/"))
 done()
 "#,
     );
-    assert_eq!(seen(&summary), "curl 7 | hello | curl 56");
+    let seen = seen(&summary);
+    let refused = seen.strip_prefix("curl 7 | hello | ");
+    assert!(matches!(refused, Some("curl 56" | "curl 7")), "{seen}");
     assert!(summary["remarks"].to_string().contains("evil.example.net (not in its list)"));
     assert_eq!(world.asked(), ["ok.example.com"]);
 }

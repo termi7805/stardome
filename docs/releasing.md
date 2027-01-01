@@ -8,7 +8,7 @@ A tag that starts with `v` starts [`release.yml`](../.github/workflows/release.y
 
 The systems that are released are in one place, `systems` in the job `check`. Now they are Linux, macOS and Windows, each on x86_64 and arm64. If the tests or the build of any of the six fail, there is no draft. A system taken out of that list is tested and built the same, but its executable is not kept and its failures do not stop the release.
 
-The tests on Windows include [`tests/network.rs`](../tests/network.rs), which checks that Stardome connects to no other computer where Git would. The summary of the run has a table with the settings that make Git connect.
+The tests on Windows include [`tests/network.rs`](../tests/network.rs), which checks that Stardome connects to no other computer where Git would. The summary of the run has a table with the settings that make Git connect. Windows only connects to addresses that the computer has, so the workflow adds some to it first.
 
 ## Before
 - Change `version` in `Cargo.toml` and run `cargo check`, so that `Cargo.lock` changes too.
@@ -72,7 +72,7 @@ After the first version, 0.1.0, these texts are no longer true and have to chang
 
 - In the `README.md`: "There is no download yet", in "Try it"; "no version has been published" and that it is only tested on Linux x86_64, in "Good to know before you start"; and "How it will work once there are versions", in the table of the documentation.
 - The notice at the start of [`docs/installing.md`](installing.md). If it has been tried in WSL, say so there and in the notes.
-- The systems where the tests have been run, in [`docs/design.md`](design.md), and that the defense against network paths has not been tried on a real Windows. With what the table of the run says, tick the rest of [#58](https://github.com/termi7805/stardome/issues/58).
+- The systems where the tests have been run, in [`docs/design.md`](design.md).
 
 ## If something goes wrong
 - **A job fails before the draft.** Nothing has been published. If it was the machine, use `gh run rerun <id> --failed`. If it was the code, delete the tag with `git push origin :v0.1.0` and `git tag -d v0.1.0`, fix it in `main` and create it again.
