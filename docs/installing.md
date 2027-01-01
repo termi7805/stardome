@@ -1,9 +1,20 @@
 # Installing
-> **There is nothing to download yet,** because no version has been published. For now, [build it](#building). This page also describes how installing will work from the first version on.
->
-> The Linux x86_64 executable has been built and run. The Linux arm64 and Windows x86_64 ones have been built but not run, and the macOS ones and Windows arm64 have not been built. The commands for macOS and Windows have not been tried. The Linux one has not been tried in WSL.
+On Linux, WSL and macOS:
 
-Each version will be published in the [releases of this repository](https://github.com/termi7805/stardome/releases), with one executable per system and no installer. You also need Git.
+```sh
+curl -fsSL https://raw.githubusercontent.com/termi7805/stardome/main/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/termi7805/stardome/main/install.ps1 | iex
+```
+
+They take the latest version or, while there is none, the newest test version. `STARDOME_VERSION` chooses another: `… | STARDOME_VERSION=0.1.0-rc.1 sh`, or `$env:STARDOME_VERSION = "0.1.0-rc.1"` before the Windows line. They check the SHA-256 and put the program in the same place as the steps below, which do the same by hand. The Windows one also adds the folder to your `Path`.
+
+## By hand
+Each version is published in the [releases of this repository](https://github.com/termi7805/stardome/releases), with one executable per system and no installer. You also need Git.
 
 | System | Processor | File |
 |---|---|---|
