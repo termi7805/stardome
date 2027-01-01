@@ -66,15 +66,21 @@ If you work with agents, [give Stardust a try](https://github.com/termi7805/star
 
 ## Try it
 
-You need Git, and Rust 1.100 or later. There is no download yet, so you build it:
+You need Git. On Linux, WSL and macOS:
 
-```
-git clone https://github.com/termi7805/stardome
-cd stardome
-cargo build --release
+```sh
+curl -fsSL https://raw.githubusercontent.com/termi7805/stardome/main/install.sh | sh
 ```
 
-The program is `target/release/stardome`. It is a single file: copy it to a folder of your `PATH`. Then go to a Git project with changes and ask:
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/termi7805/stardome/main/install.ps1 | iex
+```
+
+It downloads a single file from the [releases](https://github.com/termi7805/stardome/releases), checks its SHA-256 and puts it in a folder of yours. The same line updates it. [Other ways, and building it](docs/installing.md).
+
+Then go to a Git project with changes and ask:
 
 ```
 stardome check --changes
@@ -84,7 +90,7 @@ It looks at everything since your branch split from the main one, also what is n
 
 ## Good to know before you start
 
-- **It is in development,** and no version has been published. So far it is only tested on Linux x86_64 ([#2](https://github.com/termi7805/stardome/issues/2)).
+- **It is in development,** and there are only test versions. So far it is only tested on Linux x86_64 ([#2](https://github.com/termi7805/stardome/issues/2)).
 - **A finding is not a verdict.** Stardome can be wrong, and no findings does not mean that the code is safe.
 - **Nothing uses the internet unless you ask for it.** [What can](#what-uses-the-internet).
 - **On Windows, it does not start if the repository leads Git to another computer.** It says which setting does it. [More](docs/design.md#network-paths-on-windows).
@@ -172,7 +178,7 @@ Messages are in English or Spanish, depending on the language of the system. The
 | [Dismissals](docs/dismissals.md) | When they apply, when they stop counting and what is saved |
 | [History and guidelines](docs/history.md) | Remembering which failures repeat, off at first |
 | [Using it from another program](docs/json.md) | The JSON of each command |
-| [Installing](docs/installing.md) | How it will work once there are versions, and how to prepare one |
+| [Installing](docs/installing.md) | Each system, step by step, and how to build it |
 | [Design](docs/design.md) | How it works inside, and why |
 
 ## Development
